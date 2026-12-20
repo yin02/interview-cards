@@ -1,0 +1,780 @@
+{
+ "id": "a6",
+ "track": "ai",
+ "title": "模型评测平台",
+ "subtitle": "污染 · LLM judge · 显著性 · 发布门禁",
+ "prompt_en": "Design an evaluation platform for model training and release teams: every checkpoint and release candidate runs a hundred-plus benchmarks and internal eval sets, and the results act as a release gate.",
+ "prompt_zh": "给模型训练和发布团队做一个评测平台：每个 checkpoint / 候选模型要跑上百个 benchmark 和内部评测集，结果作为发布门禁。",
+ "hook": "这题考的不是「会不会跑 lm-eval-harness」。\n面试官想看三件事：\n\n1. 你知道**分数不是真相，是带噪声的估计** —— 差 0.5 分到底算不算回归，要用样本量和置信区间回答，不是凭感觉。\n2. 你知道**评测本身会坏** —— benchmark 被训练数据污染、LLM judge 有位置偏差和自我偏好、同一个模型重跑分数不一样。平台要有办法发现这些。\n3. 你会算账 —— 评测也吃 GPU，要分层（快速子集 / 全量）、要缓存；门禁要在「不漏真回归」和「不误报卡发布」之间定一个有依据的阈值。\n\n所以整场的主线是：**让每一个分数都带着「它有多可信」一起出现。**",
+ "steps": [
+  {
+   "key": "req",
+   "zh": "开场先报路线：「我先对需求和规模，再列实体和接口，画一次评测怎么从提交走到出结论，然后按功能一条条搭高层设计，最后挑几个点深挖。」\n\n### 功能需求（top 3）\n\n1. 训练 / 发布团队提交一个 checkpoint 和一个评测套件，平台自动跑出每个 benchmark、每个分桶的分数。\n2. 比较候选模型和基线：给出**带置信区间的差异**，并判定是否通过发布门禁（附原因）。\n3. 管理评测集：版本化、污染检查、内部评测集的上传和审批，任何历史结果都能追溯到当时用的数据和配置。\n\n**Out of scope**：训练本身、人工标注平台（只用它产出的校准集）、线上 A/B 实验（发布那题讲）、红队 / 安全评测的具体内容。\n\n### 非功能需求（量化）\n\n1. **速度与成本**：快速子集 15 分钟内出结果；全量 3 小时内；评测消耗的 GPU 不超过对应训练成本的 1%。\n2. **统计可靠**：门禁有统计依据：每个阈值都说得出样本量、噪声底和误报率；单个门禁的误报（把没回归的模型卡住）< 5%。\n3. **可复现**：同一 (checkpoint, 评测配置) 重跑，分数差异落在已测量的噪声范围内；任何分数都能追溯到数据版本、prompt 模板版本、judge 版本。\n4. **数据完整性**：评测集不能混进训练数据；每个新的训练数据快照 24 小时内扫完污染。\n5. **可用与可观测**：推理节点挂了不用整套重跑（已完成的题不丢）；judge 和人工标注的一致率变差时 1 天内能发现。\n\n**Out of scope**：跨团队的评测排行榜产品化、实时（秒级）评测。\n\n### 规模（先问，再报假设）\n\n- **100 个评测集**：约 60 个公开 benchmark + 40 个内部评测集，平均每个 2,000 题，共约 20 万题。\n- 平均每题输出 500 tokens → 一次全量约 **1 亿输出 tokens**。\n- 每周约 200 个 checkpoint 要跑快速层，约 15 个候选要跑全量。\n- 估算我先不做，到「评测要多少 GPU」「差多少算回归」这两个决策点再算。",
+   "en": "I'll start with the route: requirements and scale, entities and API, how one evaluation flows from submit to verdict, then the high-level design one functional requirement at a time, and a few deep dives at the end.\n\n**Functional.** One, a training or release team submits a checkpoint and an eval suite, and the platform produces scores per benchmark and per bucket. Two, compare a candidate with a baseline: give the difference with a confidence interval, and decide whether it passes the release gate, with reasons. Three, manage eval sets: versioning, contamination checks, upload and approval of internal sets, and every historical result traceable to the data and configuration used. Out of scope: training itself, the human labeling platform, online A/B tests, and the content of red-team evaluations.\n\n**Non-functional.** Speed and cost: a quick subset in 15 minutes, the full suite in 3 hours, and evaluation using no more than 1 percent of the GPUs the training cost. Statistical soundness: every gate threshold comes with a sample size, a noise floor and a false-alarm rate, and a single gate falsely blocks a non-regressed model less than 5 percent of the time. Reproducibility: re-running the same checkpoint and configuration lands within the measured noise, and any score traces back to the data version, prompt template version and judge version. Data integrity: no eval set leaks into training, and every new training snapshot is scanned within 24 hours. And availability and observability: a dead inference node doesn't force a full rerun, and if judge-human agreement degrades we see it within a day.\n\n**Scale.** I'll assume 100 eval sets, about 60 public benchmarks and 40 internal ones, averaging 2,000 items, so about 200 thousand items. At 500 output tokens each that's about 100 million output tokens per full run. Each week about 200 checkpoints need the quick tier and about 15 candidates need the full tier. I'll do the math at the cost and significance decisions."
+  },
+  {
+   "key": "ent",
+   "zh": "初版，只列名词，字段到 HLD 落库的时候再补：\n\n- **Checkpoint**：被评测的模型，用权重内容的哈希标识（不是路径）。\n- **Benchmark**：一个版本化的评测集：题目 + 标准答案 + 分桶标签 + 打分方式。**不可变**，改了就是新版本。\n- **EvalSpec**：评测配置：prompt 模板版本、解码参数（温度、max_tokens、seed、每题采样几次）、打分器 / judge 版本。\n- **EvalRun**：一次 (Checkpoint × Suite × EvalSpec) 的执行。\n- **ItemResult**：一道题的生成结果和分数，是平台里最小、也最值钱的记录。\n- **Judge**：给开放式回答打分的模型，带版本和校准记录。\n- **Gate**：一组发布门禁规则：哪些指标阻塞、容忍多大下降、要多大置信度。\n\n「ItemResult 是一等公民」「EvalSpec 单独成实体」是这题特有的：前者让增量、缓存、续跑、分桶分析都成为可能，后者是可复现的钥匙。",
+   "en": "Nouns only. Checkpoint is the model being evaluated, identified by a hash of its weights, not a path. Benchmark is a versioned eval set with items, reference answers, bucket labels and a scoring method, immutable: a change means a new version. EvalSpec is the configuration: prompt template version, decoding settings such as temperature, max tokens, seed and samples per item, and scorer or judge versions. EvalRun is one execution of a checkpoint on a suite under a spec. ItemResult is one item's generation and score, the smallest and most valuable record on the platform. Judge is a model that scores open-ended answers, with a version and calibration records. And Gate is a set of release rules: which metrics block, how much drop is tolerated and at what confidence. Making ItemResult first-class and EvalSpec its own entity are specific to this problem: the first enables incremental runs, caching, resume and bucket analysis, and the second is the key to reproducibility."
+  },
+  {
+   "key": "api",
+   "zh": "这是作业 + 报告类的题，写 REST，再补 Input / Output：\n\n```\nPOST /v1/eval-runs     {checkpoint_id, suite: \"quick\"|\"full\"|[benchmark_ids], spec_id?, baseline_run_id?}  -> 202 {run_id}\nGET  /v1/eval-runs/{id}                -> {state, done_items, total_items, cached_items}\nGET  /v1/eval-runs/{id}/report?baseline={run_id}\n     -> {benchmarks: [{name, score, ci95, delta, delta_ci95, buckets: [...]}], gate: {verdict, reasons}}\nGET  /v1/eval-runs/{id}/items?benchmark=..&bucket=..&wrong_only=true   -> 钻取到具体的错题\nPOST /v1/benchmarks    {name, items_uri, buckets, scorer}  -> {benchmark_id, version}   # 不可变\nGET  /v1/benchmarks/{id}/versions/{v}/contamination  -> {scanned_corpus_snapshot, matched_items, matched_ratio}\nPOST /v1/gates/{model_line}/check   {candidate_run, baseline_run} -> {verdict: pass|warn|block, reasons}\n```\n\n**Input**：checkpoint + 评测套件 + 评测配置。**Output**：每个 benchmark / 分桶的分数 + 置信区间 + 和基线的差异 + 门禁结论。\n\n几个要讲出来的点：\n\n- **提交是 202**：全量要几小时。\n- **每个分数都带 `ci95`，对比带 `delta_ci95`**。只返回一个裸分数的 API，是在鼓励大家拿噪声做决策。\n- **`items` 钻取到错题**：分数掉了，下一步永远是「掉的是哪些题」。\n- Benchmark **不可变**：`POST` 只能创建新版本；Run 记录引用的是版本号，不是名字。\n- 门禁的 `reasons` 必须是可读的：「core-math 下降 1.8 分，99.7% 置信区间 [-3.1, -0.5]，超过容忍的 1.0 分」。\n- 身份从 token 取。",
+   "en": "A job-plus-report problem, so REST with Input and Output. Creating an eval run takes a checkpoint, a suite, an optional spec and a baseline run, and returns 202. Get run shows state and progress including cached items. The report endpoint returns, per benchmark, the score with a 95 percent interval, the delta against the baseline with its own interval, per-bucket results, and the gate verdict with reasons. An items endpoint drills into specific wrong answers. Creating a benchmark is immutable and returns a new version. A contamination endpoint reports which training snapshot was scanned and how many items matched. And a gate check endpoint takes candidate and baseline runs and returns pass, warn or block with reasons.\n\nPoints to call out. Submission returns 202 since the full suite takes hours. Every score carries an interval and every comparison carries a delta interval; an API that returns bare scores invites decisions made on noise. Drill-down to wrong items matters because when a score drops, the next question is always which items dropped. Benchmarks are immutable and runs reference version numbers, not names. Gate reasons must be readable, like core-math dropped 1.8 points with a 99.7 percent interval from minus 3.1 to minus 0.5, beyond the 1.0 tolerance. Identity comes from the token."
+  },
+  {
+   "key": "flow",
+   "zh": "一次评测从提交到出结论，走这几步（后面所有深挖都挂在其中一步上）：\n\n1. **提交**：API 校验，把 `suite` 展开成一批 (benchmark 版本, EvalSpec) 任务，写进运行库。\n2. **查缓存**：对每一道题，用 (模型哈希, benchmark 版本, 题 id, prompt 模板, 解码参数) 算一个 key，命中的直接复用，不重新生成。\n3. **批量生成**：没命中的题交给推理池，用推理引擎的批量模式跑，每道题可采样多次；结果按题落库。\n4. **打分**：能用规则 / 执行判对错的（选择题、数学答案、代码单测）直接判；开放式回答交给 LLM judge。\n5. **聚合与比较**：按 benchmark、按分桶算分数和置信区间；和基线**配对比较**（同一批题）得到差异和它的置信区间。\n6. **门禁与报告**：按门禁规则判 pass / warn / block，写报告，所有中间结果保留，可钻取到题。",
+   "en": "Here is how one evaluation flows, and each deep dive hangs off one step. First, submit: the API validates and expands the suite into a batch of benchmark-version and spec tasks, stored in the run database. Second, cache lookup: for each item compute a key from the model hash, benchmark version, item id, prompt template and decoding settings, and reuse hits without regenerating. Third, batch generation: misses go to the inference pool in batch mode, possibly several samples per item, with results stored per item. Fourth, scoring: anything judged by rules or execution, like multiple choice, math answers and code unit tests, is scored directly; open-ended answers go to an LLM judge. Fifth, aggregate and compare: scores and intervals per benchmark and per bucket, and a paired comparison with the baseline on the same items to get a delta with its interval. Sixth, gate and report: pass, warn or block under the gate's rules, a written report, and all intermediate results kept so you can drill to items."
+  }
+ ],
+ "hld": [
+  {
+   "fr": "1) 提交 checkpoint 和评测套件，平台自动跑出每个 benchmark、分桶的分数",
+   "zh": "先搭最少的组件让它能跑：\n\n用户 → **Eval API** → **运行库**（Postgres）→ **编排器** → **推理池**（GPU，跑被评测的模型）→ **结果库**（逐题结果）。题目从**评测集库**取。\n\n**运行库里落什么**：`eval_run.id / checkpoint_hash / suite / spec_id / baseline_run_id / state`；`task.run_id / benchmark_version / state / done_items`；结果库里的 `item_result.run_id / benchmark_version / item_id / sample_idx / output / score / bucket / tokens`。\n\n**先算：评测自己吃多少 GPU**（这个数会改设计）\n- 全量：200k 题 × 500 输出 tokens = **1 亿 tokens**。\n- 假设离线大 batch 下，一个 TP=4 的 70B 副本能到约 3,000 tokens/s。1 亿 ÷ 3,000 ≈ 33,000 秒 ≈ 9.3 小时一个副本 → 约 **37 GPU 小时**（4 卡 × 9.3 小时）。\n- 16 个副本（64 卡）并行，约 **35 分钟**生成完。\n- 每周 200 个 checkpoint 都跑全量 = 200 × 37 ≈ **7,400 GPU 小时 / 周**，平均要约 44 张卡一直在跑 —— 还只是生成，没算 judge。\n\n这个账直接引出两个设计：\n1. **分层**：每个 checkpoint 只跑一个**快速子集**，候选发布才跑全量（取舍卡）。\n2. **评测怎么用 GPU**：别自己写一个 HF generate 循环，**复用推理引擎的批量能力**（continuous batching、prefix cache —— 同一个 benchmark 的题共享大量 few-shot 前缀）。评测池可以是借用推理集群的空闲卡，不一定要专用。\n\n**逐题落库**是关键：以后增量重跑、缓存、续跑、分桶分析、错题钻取全靠它。",
+   "en": "Minimum to make it run: the user, an eval API, a run database in Postgres, an orchestrator, an inference pool of GPUs serving the model under test, and a result store with per-item results. Items come from an eval set store. The run database holds runs with checkpoint hash, suite, spec, baseline and state, and tasks with benchmark version and progress. The result store holds item results with run, benchmark version, item id, sample index, output, score, bucket and token counts.\n\nFirst, how much GPU does evaluation itself use, because it changes the design. A full run is 200 thousand items times 500 output tokens, 100 million tokens. If I assume a tensor-parallel-4 replica of a 70B model reaches about 3,000 tokens a second in large offline batches, that's about 33,000 seconds, 9.3 hours for one replica, about 37 GPU hours. With 16 replicas, 64 GPUs, generation takes about 35 minutes. But running the full suite for all 200 weekly checkpoints is 200 times 37, about 7,400 GPU hours a week, around 44 GPUs busy continuously, and that's before judging.\n\nThat math drives two decisions. Tiering: every checkpoint gets only a quick subset and only release candidates get the full suite. And how we use the GPUs: don't write a custom generate loop, reuse an inference engine's batch capabilities like continuous batching and prefix caching, since items in one benchmark share long few-shot prefixes. The pool can borrow idle inference-cluster GPUs rather than being dedicated. Storing results per item is the key decision: incremental reruns, caching, resume, bucket analysis and drill-down all depend on it.",
+   "add": [
+    "user",
+    "api",
+    "meta",
+    "bench",
+    "orch",
+    "pool",
+    "cache"
+   ],
+   "edges": [
+    "user>api",
+    "api>meta:落库",
+    "api>orch:展开",
+    "orch>bench:取题",
+    "orch>cache:查缓存",
+    "orch>pool:生成",
+    "pool>cache:写结果"
+   ],
+   "choices": [
+    "c_infer",
+    "c_tier"
+   ]
+  },
+  {
+   "fr": "2) 比较候选和基线，给出带置信区间的差异和门禁结论",
+   "zh": "加五样东西：\n\n- **打分器**：规则（选择题字母、数学最终答案）+ **沙箱执行**（代码题：模型生成的代码是不可信的，放进 gVisor / Firecracker 这类沙箱，限时限内存跑单测）。\n- **Judge 服务**：给开放式回答打分的 LLM，输出结构化结论。\n- **校准集**：人工标注的样本，用来量 judge 和人的一致率（深挖 3）。\n- **统计比较**：算分数、分桶、置信区间，和基线**配对**比较。\n- **发布门禁**：按规则出 pass / warn / block + 原因。\n\n**一次比较的 trace**（假设：候选 vs 基线，GSM8K，1,319 题）\n- 基线 80.2%，候选 79.5%，差 −0.7 分。\n- 单个分数的标准误：√(0.8 × 0.2 ÷ 1,319) ≈ 1.1 分，95% 区间约 ±2.2 分。**−0.7 分完全淹没在噪声里。**\n- 配对比较：假设两个模型在 88% 的题上对错一致，只剩约 159 道题不一致：基线独对 84 题、候选独对 75 题，差 9 题 ÷ 1,319 ≈ −0.7 分。差的标准误 ≈ √159 ÷ 1,319 ≈ 0.95 分，95% 区间 ±1.9 分。\n- 对比不配对：差的标准误 √2 × 1.1 ≈ 1.6 分，区间 ±3.1 分。**配对把区间收窄了约四成**，但 −0.7 仍然不显著。\n- 结论：「候选在 GSM8K 上没有可检测的差异（−0.7，区间 [−2.6, +1.2]）」，而不是「掉了 0.7」。\n\n**门禁用什么规则**见取舍卡：不是「分数低于基线就拦」，是「**下降的置信区间下界**是否超过容忍值」，并处理多个指标同时检验的问题（深挖 2）。\n\n**打分用谁**：能用规则 / 执行就不用 judge（便宜、确定、没有偏差）；judge 只给规则判不了的开放式回答（见取舍卡）。",
+   "en": "Five additions. A scorer: rules for multiple choice and math answers, plus sandboxed execution for code, because model-generated code is untrusted, so run it in something like gVisor or Firecracker with time and memory limits. A judge service: an LLM scoring open-ended answers with structured output. A calibration set of human-labeled samples to measure judge-human agreement. A statistics component: scores, buckets, intervals and paired comparison with the baseline. And a release gate producing pass, warn or block with reasons.\n\nA trace, candidate versus baseline on GSM8K with 1,319 items. Baseline 80.2 percent, candidate 79.5 percent, a difference of minus 0.7. The standard error of one score is the square root of 0.8 times 0.2 over 1,319, about 1.1 points, so the 95 percent interval is about plus or minus 2.2. A drop of 0.7 is buried in noise. Now compare paired on the same items. Assume the two models agree on right or wrong for 88 percent of items, leaving about 159 items that differ, with the baseline alone right on 84 and the candidate alone on 75, a difference of 9 items over 1,319, about minus 0.7. The standard error of the difference is about the square root of 159 over 1,319, about 0.95 points, so plus or minus 1.9 at 95 percent. Unpaired it would be root 2 times 1.1, about 1.6, so plus or minus 3.1; pairing narrows the interval by about 40 percent, but minus 0.7 is still not significant. The conclusion is: no detectable difference on GSM8K, minus 0.7 with an interval from minus 2.6 to plus 1.2, rather than it dropped 0.7.\n\nThe gate rule isn't \"block if below baseline\"; it's whether the lower bound of the drop's interval exceeds a tolerance, handling many simultaneous tests, which I cover in a deep dive. On who scores: use rules or execution whenever possible, since they're cheap, deterministic and unbiased, and use the judge only where rules can't decide.",
+   "add": [
+    "scorer",
+    "judge",
+    "stats",
+    "gate",
+    "human"
+   ],
+   "edges": [
+    "cache>scorer:取输出",
+    "scorer>judge:需裁判",
+    "human>judge:校准",
+    "scorer>stats:分数",
+    "stats>gate:比较",
+    "gate>api:判定"
+   ],
+   "choices": [
+    "c_score",
+    "c_gate"
+   ]
+  },
+  {
+   "fr": "3) 管理评测集：版本化、污染检查，历史结果可追溯",
+   "zh": "加一个**污染扫描器**，并把评测集库的版本规则定死。\n\n**评测集库里落什么**：`benchmark.id / version / content_hash / items_uri / bucket_labels / scorer / created_by / frozen_at`；`contamination_report.benchmark_version / corpus_snapshot / matched_items / method`。\n\n**版本化规则**\n- 一个版本**不可变**：题目、答案、分桶、打分方式一旦发布就冻结，用内容哈希标识。想修一道错题 → 新版本。\n- 结果里存的是**版本号 + 哈希**，不是名字。半年后看到「GSM8K 82.1」，能知道是哪一版、哪个 prompt 模板、哪个 scorer。\n- **不同版本的分数不能直接比**：换了版本，基线也要重跑（或者用缓存里同版本的结果）。平台在比较时检查版本一致，不一致就拒绝并说明。\n\n**污染是什么**：评测题（或答案）出现在训练数据里，模型分数虚高。\n\n**怎么扫**（这个设计要说细）：\n- 反着做：**把评测集的 n-gram 放进内存哈希集合，流式扫训练语料**，而不是给训练语料建索引。评测集总共才百万量级 token，训练语料是几十万亿。\n- GPT-3 论文用的是 **13-gram** 重叠；题目比 13 个 token 短的，整串匹配。先做归一化（小写、去标点、折叠空白）。\n- 估算（假设）：1,000 个核、每核每秒扫 100 万 tokens，15 万亿 tokens ÷ 10 亿 / 秒 = 15,000 秒，约 **4 小时**；2,000 核约 2 小时。每个新的训练数据快照都扫一遍，24 小时内出报告。\n- 命中的训练文档去哪：**训练前**从数据里剔除（decontamination），或者**报告里标出**「干净子集 vs 命中子集」的分数差。\n\n要深入的点：改写、翻译、换选项顺序这类「软污染」n-gram 抓不到（深挖 5）。",
+   "en": "We add a contamination scanner and pin down the versioning rules. The eval set store holds benchmarks with version, content hash, items location, bucket labels, scorer, creator and freeze time, and contamination reports with the corpus snapshot, matched items and method.\n\nVersioning rules. A version is immutable: items, answers, buckets and scoring are frozen at publish and identified by content hash; fixing a wrong item means a new version. Results store the version and hash, not the name, so six months later a GSM8K score of 82.1 can be traced to a version, prompt template and scorer. Scores across versions aren't directly comparable, so a comparison checks that versions match and refuses otherwise, explaining why; the baseline is rerun or reused from cache for the same version.\n\nContamination means eval items or answers appear in the training data, inflating scores. How to scan: do it backwards. Put the eval set's n-grams into an in-memory hash set and stream the training corpus through it, instead of indexing the training corpus. The eval sets are around a million tokens; the training corpus is tens of trillions. The GPT-3 paper used 13-gram overlap; items shorter than 13 tokens use whole-string matching; normalize first by lowercasing, stripping punctuation and collapsing whitespace. Estimate, assuming 1,000 cores each scanning a million tokens a second: 15 trillion tokens over a billion tokens a second is 15,000 seconds, about 4 hours, or about 2 hours with 2,000 cores. Scan every new training snapshot and report within 24 hours. For matched documents, either remove them before training, called decontamination, or report the score gap between the clean and matched subsets. What n-grams miss is soft contamination, such as paraphrases, translations and reordered options, covered in a deep dive.",
+   "add": [
+    "contam"
+   ],
+   "edges": [
+    "contam>bench:标记"
+   ],
+   "choices": [
+    "c_version",
+    "c_contam"
+   ]
+  }
+ ],
+ "dives": [
+  {
+   "nfr": "速度与成本",
+   "focus": [
+    "orch",
+    "pool",
+    "cache"
+   ],
+   "q": "评测本身吃多少 GPU？怎么分层、怎么缓存？",
+   "zh": "**先算账（接着上面的估算）**\n\n- 全量：约 37 GPU 小时生成 + judge 约 5 GPU 小时（假设 20% 的题要 judge、judge 是 70B 级模型、平均输入 1,500 tokens）≈ **42 GPU 小时 / 次**。\n- 快速子集：每个评测集抽 100 题 = 1 万题 × 500 tokens = 500 万 tokens → 约 **1.9 GPU 小时 / 次**，64 卡下 3–4 分钟生成完。\n- 每周 200 个 checkpoint + 15 个候选：\n  - **全分层**：200 × 1.9 + 15 × 42 = 380 + 630 ≈ **1,000 GPU 小时 / 周**，平均约 6 张卡在跑。\n  - **每个都全量**：200 × 42 = 8,400 GPU 小时 / 周，约 50 张卡。**差 8 倍。**\n- 对比训练：70B 一次预训练约 59 万 GPU 小时（1,024 卡 × 24 天）。每 2 小时存一个 checkpoint 做快速评测，288 次 × 1.9 ≈ 550 GPU 小时，**不到训练成本的 0.1%**，满足 < 1%。\n\n**分层怎么定**\n1. **快速层（每个 checkpoint）**：每个评测集抽一个**固定的、分层抽样的子集**（保证每个分桶都有样本），目的是**抓大回归**，比如训练崩了、某个能力塌了。它的置信区间宽，所以只用来告警，不用来做发布结论。\n2. **全量层（候选发布）**：全部题、必要时多次采样，给出能支撑门禁的窄区间。\n3. **深度层（按需）**：人工评测、红队、长上下文、agent 类长任务，只给最终候选。\n\n**缓存**\n- 生成结果的 key = (模型哈希, benchmark 版本, 题 id, prompt 模板版本, 解码参数, 引擎版本)。\n- 典型命中场景：**基线模型**的结果几乎总是缓存的（基线固定，每个候选都和它比）；同一个 checkpoint 加了新评测集，只跑新增的题；评测配置没变的重跑。\n- judge 结果单独缓存：key 里要有 (judge 版本, 评分细则版本, 输入哈希, 顺序)。**judge 版本变了，缓存失效**。\n\n**反过来问一句：真的每个 checkpoint 都要评吗？** 看用途。训练中每 2 小时一次是为了**尽早发现训练出问题**（loss 看不出的能力塌陷），快速层就够；真正需要 checkpoint 级别的细评测，是做**选哪个 checkpoint 当候选**（比如最后 5 个）。其它的评了也没人看。\n\n**还有一个常被忽略的成本：拖尾**。一次评测里最慢的 benchmark（长上下文、长输出）决定总时间。做法：按输出长度预估把长任务**先**发出去，给 max_tokens 设上限，题按长度排序后分批，避免一个长尾拖整体。\n\n**怎么监控**：每次评测的 GPU 小时、缓存命中率、快速层 / 全量层的墙钟时间、评测占训练成本的比例。",
+   "en": "The accounting, continuing the estimate. A full run is about 37 GPU hours of generation plus about 5 for judging, assuming 20 percent of items need a judge that is a 70B-class model with 1,500 input tokens on average, so about 42 GPU hours. The quick subset takes 100 items per eval set, 10,000 items, 5 million tokens, about 1.9 GPU hours, generated in 3 to 4 minutes on 64 GPUs. Each week with 200 checkpoints and 15 candidates: with tiers it's 200 times 1.9 plus 15 times 42, about 1,000 GPU hours, around 6 GPUs busy on average. Running everything in full is 8,400 GPU hours a week, about 50 GPUs, eight times more. Against training: a 70B pretraining run is about 590 thousand GPU hours, 1,024 GPUs for 24 days. A quick eval every 2 hours is 288 runs times 1.9, about 550 GPU hours, under 0.1 percent, comfortably inside the 1 percent target.\n\nHow to set the tiers. The quick tier runs on every checkpoint, using a fixed stratified subset of each eval set so every bucket is represented; its job is catching big regressions, like training breaking or an ability collapsing, and since its intervals are wide it only alerts and never decides release. The full tier runs on release candidates with all items and multiple samples where needed, giving intervals narrow enough for the gate. A deep tier on demand covers human evaluation, red-teaming, long context and agentic tasks, for final candidates only.\n\nCaching. The generation key is model hash, benchmark version, item id, prompt template version, decoding settings and engine version. Typical hits: the baseline, which is almost always cached since every candidate is compared with it; adding a new eval set to an already-evaluated checkpoint, which only runs the new items; and reruns with unchanged configuration. Judge results are cached separately with judge version, rubric version, input hash and ordering in the key; a new judge version invalidates them.\n\nThe reverse question: does every checkpoint really need evaluation? It depends on purpose. Every two hours is to catch training problems early, capability collapses the loss doesn't show, and the quick tier is enough. Detailed evaluation matters when choosing which checkpoint becomes a candidate, say the last five. Evaluating others in detail is work nobody reads.\n\nOne overlooked cost is the long tail: the slowest benchmark, with long context or long outputs, sets total time. Send long tasks first using estimated output length, cap max tokens, and batch items sorted by length. Monitor GPU hours per run, cache hit rate, wall-clock for each tier, and evaluation cost as a share of training cost.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_cache"
+   ]
+  },
+  {
+   "nfr": "统计可靠",
+   "focus": [
+    "stats",
+    "gate"
+   ],
+   "q": "差 0.5 分到底算不算回归？平均没掉但某个桶掉了怎么办？",
+   "zh": "**先看单个数有多少噪声**\n\n分数是在一个有限的题集上测出来的，是一个**估计**。准确率 p、题数 n 时，标准误 ≈ √(p(1−p)/n)，95% 区间 ≈ ±1.96 × 标准误。\n- **HumanEval**（164 题）：p = 70% → 标准误 3.6 分 → 区间 **±7 分**。差 0.5 分 = 不到 1 道题，完全不可检测。\n- **GSM8K**（1,319 题）：p = 80% → ±2.2 分。\n- **MMLU**（14,042 题）：p = 70% → ±0.76 分。\n所以「差 0.5 分」要看是**哪个 benchmark**：在 HumanEval 上是噪声，在 MMLU 上也还没显著。\n\n**要检测出 0.5 分的真实差异，需要多少题**\n- 不配对（两个模型各跑各的）：差的标准误 = √(2p(1−p)/n)；要 1.96 × 标准误 ≤ 0.5 分 → n = 2 × 0.21 × (1.96 ÷ 0.005)² ≈ **6.5 万题**。\n- **配对**（同一批题，只看两个模型答案不一致的题）：假设两个模型 90% 的题对错一致，不一致率 10%，标准误 ≈ √(0.1 ÷ n) → n ≈ 0.1 × (1.96 ÷ 0.005)² ≈ **1.5 万题**。\n- 配对省了 4 倍多。（这是 Anthropic 研究员写的《Adding Error Bars to Evals》里推荐的做法之一：报告配对差异和置信区间。）\n- 不够怎么办：**同一题多采样**（降低采样噪声，不降低「题目有限」的噪声）、**扩题库**、**接受检测不了**（在报告里明说「这个 benchmark 检测不出 < 2 分的差异」）。\n\n**门禁规则：不是「低于基线就拦」**\n- 每个阻塞指标定一个**容忍值 δ**（核心指标 1 分，噪声大的 2 分）。\n- 规则：**差异置信区间的下界 < −δ** 才拦（即「我们有信心它至少掉了 δ」，非劣效检验）；区间包住 0 但很宽 → 标 warn（检测不出，不是没问题）。\n\n**多重比较：100 个指标一起测，必然有误报**\n- 单个检验 α = 5%，100 个独立指标 → 至少一个误报的概率 = 1 − 0.95¹⁰⁰ ≈ **99.4%**。期望每次有 5 个指标「显著掉了」，全是运气。\n- 即使只有 15 个阻塞指标：1 − 0.95¹⁵ ≈ **54%** 的发布会被误拦。\n- 解法：(1) 阻塞指标**只留 10–15 个**，其余只看趋势；(2) 对阻塞指标用更严的水平（Bonferroni：α ÷ 指标数，例如 0.05 ÷ 15 ≈ 0.0033，相当于 99.7% 置信）；(3) 要求**独立重跑一次也掉**再拦。\n\n**分桶：平均没掉，某个桶掉了**\n- 假设 1,000 题分 5 个桶，每桶 200。整体 +0.2，但「非英语」桶（50 题）掉了 8 分（4 题）。这 50 题上 p = 70% 的标准误是 6.5 分，区间 ±12.8 分 —— **8 分的下降在统计上不显著，却可能是真实的**。\n- 所以**评测集设计时就要保证每个关键分桶有最小样本量**：要在单桶上检测 5 分差异（配对、不一致率 10% 的话约 n ≈ 0.1 × (1.96 ÷ 0.05)² ≈ 150 题；不配对约 650 题），关键桶至少放 300 题。\n- 分桶指标进门禁：关键桶（安全、多语言、长上下文）各自是阻塞指标；其余桶只出报告。\n- 看桶要**防过度解读**：20 个桶里总有一两个看起来掉了 —— 又是多重比较。看「**多个相关桶一致地掉**」比看某一个桶更可信。\n\n**反过来问：门禁真的需要这么严吗？** 看代价。拦错一次（误报）的代价是发布晚一天；放过一次真回归的代价是线上问题。对安全类指标宁可严一点，对普通能力指标可以宽一点，而且**允许人工签字放行**并记录原因。",
+   "en": "First, how noisy is one number. A score is an estimate on a finite item set. With accuracy p on n items, the standard error is about the square root of p times 1 minus p over n, and the 95 percent interval is about 1.96 standard errors. On HumanEval, 164 items, at 70 percent: standard error 3.6 points, interval plus or minus 7. A 0.5 difference is less than one problem, undetectable. On GSM8K, 1,319 items at 80 percent: plus or minus 2.2. On MMLU, 14,042 items at 70 percent: plus or minus 0.76. So whether 0.5 points matters depends on the benchmark.\n\nHow many items to detect a true 0.5-point difference? Unpaired, the standard error of the difference is the square root of 2p(1-p) over n, and requiring 1.96 of them to be at most 0.5 points gives n of about 65 thousand. Paired on the same items, only discordant items matter: if the models agree on 90 percent, the standard error is about the square root of 0.1 over n, so n is about 15 thousand, over four times fewer. That's one of the recommendations in Evan Miller's paper Adding Error Bars to Evals: report paired differences with intervals. If it's not enough: sample each item multiple times, which reduces sampling noise but not the finite-item noise; add items; or accept it and state that this benchmark can't detect differences under about 2 points.\n\nGate rule: not block if below baseline. Set a tolerance delta per blocking metric, 1 point for core metrics and 2 for noisy ones, and block only when the lower bound of the delta's interval is below minus delta, a non-inferiority test: we're confident it dropped at least that much. An interval that includes zero but is wide gets warn, meaning undetectable, not fine.\n\nMultiple comparisons: test 100 metrics at 5 percent and the chance of at least one false alarm is 1 minus 0.95 to the 100th, 99.4 percent; you expect about 5 spurious significant drops every run. Even with 15 blocking metrics, 1 minus 0.95 to the 15th is 54 percent of releases falsely blocked. Fixes: keep only 10 to 15 blocking metrics and use the rest for trends; use a stricter level for blocking ones, Bonferroni, 0.05 over 15 is about 0.0033, roughly 99.7 percent confidence; and require that an independent rerun also shows the drop.\n\nBuckets: the average doesn't drop but one bucket does. Say 1,000 items in 5 buckets of 200; overall plus 0.2 but a non-English bucket of 50 drops 8 points, 4 items. With 50 items the standard error is 6.5 points, so plus or minus 12.8: statistically not significant but possibly real. So design eval sets with minimum bucket sizes: to detect a 5-point shift in a bucket, paired with 10 percent discordance needs about 150 items, unpaired about 650, so key buckets get at least 300. Key buckets like safety, multilingual and long context are blocking metrics on their own; other buckets are report-only. And avoid over-reading: with 20 buckets one or two always look down, again multiple comparisons; several related buckets dropping together is more credible than one.\n\nThe reverse question: does the gate really need to be this strict? Weigh costs. A false block costs a day of delay; a missed regression costs an incident. Be strict on safety metrics and looser on general ability, and allow human sign-off with a recorded reason.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_stats",
+    "c_bucket"
+   ]
+  },
+  {
+   "nfr": "统计可靠（judge 偏差）",
+   "focus": [
+    "judge",
+    "human"
+   ],
+   "q": "LLM judge 给的分数能信吗？怎么校准？真的需要它吗？",
+   "zh": "**先说 judge 会错在哪**（MT-Bench / Chatbot Arena 那篇论文系统讲过）\n\n- **位置偏差**：成对比较时，倾向于选第一个（或第二个）回答。把两个回答顺序换一下，结论就变了。\n- **长度偏好**：更长、更啰嗦的回答更容易赢。\n- **自我偏好**：judge 倾向于偏好和自己风格像的模型输出 —— 用 A 家的 judge 评 A 家的候选，分数会偏高。\n- **不会做题就瞎判**：数学、代码题 judge 自己做不对时，评分不可靠。\n\n好消息是：论文里强模型（GPT-4）做 judge 和人类标注的一致率**超过 80%，和人类之间的一致率相当**。所以 judge 能用，但**必须校准、必须量化它的不可靠**。\n\n**校准流程**（假设）\n1. **校准集**：500 个成对样本，每个 3 位标注员；多数票为金标准。覆盖各个任务类型和难度，不是随便抽。\n2. **一致率**：judge 和金标准的一致率。n = 500、一致率 85% → 标准误 1.6 分 → 95% 区间约 ±3.1 分。**要求区间下界 ≥ 80% 才上线**。\n3. **位置偏差**：每对样本两种顺序各判一次；两次结论不一致的占比（假设 15%）就是位置偏差的量，不一致的记成**平局**或再判一次，不要随机取一个。\n4. **长度**：看 judge 评分和回答长度的相关；做**长度匹配的子集**对比，或在统计里控制长度。\n5. **自我偏好**：用和被评模型**不同家族**的 judge，或者用 2–3 个 judge 的组合（多数 / 平均）；对比「judge 评自家」和「judge 评别家」的胜率差。\n\n**成对 vs 打分**（取舍卡）：做相对比较（候选 vs 基线）时，成对比较更稳；绝对打分（1–10 分）的分布会挤在中间、不同 judge 版本不可比。\n\n**评分细则（rubric）和参考答案**：给 judge 明确的评分细则和（有标准答案时）参考答案，比「请打分」稳得多。细则也要版本化。\n\n**反过来问一句：真的需要 judge 吗？** 能用规则就不用：\n- 选择题、数学最终答案、代码（跑单测）、结构化输出（JSON schema 校验）—— 规则 / 执行就能判，便宜、确定、没偏差。\n- 只有开放式生成（总结、对话、写作、指令遵循的细微质量）才需要 judge。\n- 我们 100 个评测集里，预计只有约 20% 要 judge —— 所以前面成本算的是 20%。\n- 对 judge 的**每一次使用**都问：「有没有能用规则判的子问题？」例如指令遵循里「回答不超过 100 字」可以直接数。\n\n**怎么监控**：每周用新采样的 200 对做**抽检**，算 judge 和人工的一致率趋势；judge 版本更新时重跑校准集；报告里给每个 judge 类指标标 `judge_agreement`。",
+   "en": "First, where a judge goes wrong, as systematically described in the MT-Bench and Chatbot Arena paper. Position bias: in pairwise comparison it favors the first or second answer, and swapping the order flips the verdict. Length preference: longer, wordier answers win more. Self-preference: a judge favors outputs resembling its own style, so a judge from family A inflates candidates from family A. And it judges blindly when it can't solve the problem itself, in math and code. The good news is that a strong judge like GPT-4 agreed with human labels over 80 percent of the time in that paper, comparable to human-human agreement. So judges are usable, but they must be calibrated and their unreliability quantified.\n\nCalibration, with assumptions. Build a calibration set of 500 pairs, each labeled by three annotators with majority vote as gold, covering task types and difficulty. Measure judge-gold agreement: with n of 500 and 85 percent agreement the standard error is 1.6 points, so plus or minus 3.1 at 95 percent, and I'd require the lower bound at or above 80 percent to go live. Measure position bias by judging each pair in both orders and counting inconsistent verdicts, say 15 percent; record inconsistent pairs as ties or judge again, never pick randomly. Check length by correlating scores with response length and comparing length-matched subsets. Handle self-preference by using a judge from a different family than the model under test, or a panel of two or three, and compare win rates when the judge is judging its own family versus others.\n\nPairwise versus pointwise: for relative comparison, candidate versus baseline, pairwise is steadier; absolute 1 to 10 scores bunch in the middle and aren't comparable across judge versions. Give the judge an explicit rubric and a reference answer when one exists, much better than just \"please score\", and version the rubric too.\n\nThe reverse question: do we need a judge at all? If rules can decide, skip it. Multiple choice, math final answers, code via unit tests and structured outputs via schema validation all use rules or execution: cheap, deterministic, unbiased. Only open-ended generation needs a judge, and I expect about 20 percent of our 100 eval sets, which is the share I used in the cost estimate. For every judge use, ask whether a sub-question can be decided by rules, like a response under 100 words, which you can just count.\n\nMonitoring: weekly spot checks on 200 freshly sampled pairs with human labels to track agreement, rerun the calibration set whenever the judge version changes, and show judge agreement next to every judge-based metric in the report.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_judge"
+   ]
+  },
+  {
+   "nfr": "可复现",
+   "focus": [
+    "orch",
+    "bench",
+    "cache"
+   ],
+   "q": "同一个 checkpoint 重跑，为什么分数不一样？怎么做到可复现？",
+   "zh": "**差异从哪来**（按常见程度）\n\n1. **采样噪声**：温度 > 0 时，同一题每次生成不同。数学 / 代码常用采样，一次 pass@1 就有噪声。\n2. **温度 = 0 也不完全确定**：GPU 上浮点加法顺序和 batch 大小有关，不同 batch 组合下同一题的 logits 有微小差异，贪心解码在接近并列时会选出不同 token，之后整段不同。**不要假设 temp=0 就 bit 级可复现。**\n3. **配置漂移**：prompt 模板改了一个空格 / few-shot 示例换了 / 引擎版本升级 / max_tokens 变了 —— 分数能差几分。\n4. **数据漂移**：benchmark 悄悄修了几道错题。\n5. **judge 漂移**：judge 版本换了。\n\n**怎么做到**\n- **EvalSpec 固定并哈希**：(prompt 模板版本, few-shot 选择方式和种子, 解码参数, max_tokens, stop 条件, 引擎和精度, scorer 版本, judge 版本)。Run 引用 spec_id，**所有字段都不允许原地修改**。\n- **Benchmark 不可变版本**（上一部分）。\n- **种子和 batch 无关**：每道题每次采样的 seed = hash(run 配置, 题 id, 采样序号)，不依赖它在 batch 里的位置。重跑时同一题拿到同一个 seed。\n- **多次采样取平均**：数学 / 代码用 k 次采样（比如 k = 8）报告 pass@1 的均值，把采样噪声压下去。\n- **逐题记录**：生成的完整文本、token 数、引擎版本都存下来；可以拿着任何一题复盘。\n\n**量出「噪声底」**（最关键的一步）\n- **对基线重复评测 5 次**（不同 seed），看分数的标准差。假设 GSM8K 重复 5 次的标准差 0.4 分。\n- 门禁的容忍值 δ 必须**大于噪声底**，不然天天误报。比如噪声底 0.4 分、δ 就不能设 0.3。\n- 噪声底**每个 benchmark 一个**，存进评测集库；换引擎 / 换 judge 之后重测。\n- 新的评测集上线时，先用基线跑 5 次看它**稳不稳** —— 噪声大到没法用的评测集，要么加题、要么降权。\n\n**怎么证明平台自己是可复现的**：每周自动做一次「**金丝雀回归**」：用固定的一个旧 checkpoint 重跑快速子集，分数必须落在历史范围内；不在，说明平台环境（引擎、模板、数据）变了，**比任何一次模型回归都更先该查**。\n\n**怎么监控**：金丝雀分数、各 benchmark 的噪声底、「同 spec 重跑分数差」的分布、缓存命中时的内容哈希是否一致。",
+   "en": "Where the differences come from, most common first. Sampling noise: at temperature above 0 each generation differs, and math and code often use sampling, so even one pass@1 is noisy. Temperature 0 isn't fully deterministic either: floating-point summation order on GPUs depends on batch composition, logits for the same item shift slightly with different batching, and greedy decoding picks a different token near ties, after which the whole answer differs. Don't assume temperature 0 means bit-level reproducible. Configuration drift: a changed space in the prompt template, different few-shot examples, an engine upgrade, a new max token limit can each move scores a few points. Data drift: a benchmark quietly fixed some wrong items. And judge drift: the judge version changed.\n\nHow to get reproducibility. Freeze and hash the EvalSpec: prompt template version, few-shot selection and seed, decoding settings, max tokens, stop conditions, engine and precision, scorer version, judge version; runs reference a spec id and no field is ever edited in place. Immutable benchmark versions. Seeds independent of batching: each item and sample index gets a seed hashed from the run configuration, item id and sample number, not its position in a batch, so a rerun gives the same seed. Average multiple samples, like k of 8 for math and code, to suppress sampling noise. And record per item the full output, token counts and engine version so any item can be replayed.\n\nThen measure the noise floor, the most important step. Re-evaluate the baseline five times with different seeds and look at the standard deviation; say GSM8K comes out at 0.4 points. The gate tolerance delta must exceed the noise floor or you'll false-alarm daily; with a 0.4 floor, delta can't be 0.3. Store the floor per benchmark in the eval set store, and remeasure after changing the engine or judge. When a new eval set arrives, run the baseline five times first to see whether it's stable; a benchmark too noisy to use gets more items or lower weight.\n\nTo prove the platform itself is reproducible, run a weekly canary regression: rerun the quick subset on a fixed old checkpoint, and the score must land within its historical range. If not, the platform environment, meaning engine, template or data, changed, and that's worth investigating before any model regression. Monitor the canary score, per-benchmark noise floors, the distribution of rerun differences under the same spec, and whether content hashes match on cache hits.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_repro"
+   ]
+  },
+  {
+   "nfr": "数据完整性（防污染）",
+   "focus": [
+    "contam",
+    "bench"
+   ],
+   "q": "怎么发现和防止评测集被训练数据污染？n-gram 抓不到的怎么办？",
+   "zh": "**污染有三种**\n1. **直接污染**：评测题（含答案）原文出现在训练语料里 —— 网页、GitHub、论坛里 benchmark 满天飞。\n2. **改写 / 翻译污染**：同一道题被改写、翻译成别的语言、换了选项顺序，n-gram 对不上，模型却见过。\n3. **间接污染**：合成数据 / 蒸馏数据里的题是用了 benchmark 的模型生成的，或 benchmark 的解题过程被写进博客再被爬进来。\n\n**检测手段，按成本和覆盖面**\n- **n-gram 重叠（直接污染）**：GPT-3 论文用 13-gram。我们的做法是把评测集的 n-gram 放进内存，流式扫训练语料（上面估算约 2–4 小时）。命中比例高的题标记。\n- **MinHash / 局部敏感哈希（近重复）**：抓小改动。先用 n-gram / MinHash 把候选缩到很小，再细比。\n- **嵌入相似度（改写、翻译）**：给 15 万亿 tokens 的语料逐段算嵌入不现实。做法是**两阶段**：先用 n-gram / 关键词（题里的数字、专有名词、选项）缩小候选，再对候选做嵌入相似度或让模型判断是不是同一题。\n- **模型侧探测**：对每道题，把题目前半截给模型让它续写，如果能逐字续出后半截 / 答案，很可能见过；对比同分布但**从没发布过的新题**上的表现差距。\n- **金丝雀字符串**：内部评测集里嵌入一段独特的随机字符串，训练语料里搜到它就说明评测集泄漏了。\n\n**处理手段**\n- **训练前 decontamination**：把命中评测集的文档从训练数据里去掉（按 13-gram 重叠，去掉文档或只去掉该段）。\n- **训练后报告**：对每个公开 benchmark 报告「干净子集分数 vs 全集分数」。差距大（比如 3 分以上）→ 这个 benchmark 对这个模型已经不可信。\n- **结构性防御（最有效）**：\n  - **内部评测集保密**：不上网、不发给外部；访问控制；训练数据流水线有评测集的哈希黑名单，**训练作业提交时就拦**。\n  - **轮换**：定期换新的题（版本更新），旧版本退役成「开发集」。\n  - **按时间切分**：用模型训练截止日期**之后**才出现的题（类似 LiveCodeBench 这种持续出新题的 benchmark）。\n  - **保留集**：每个关键能力留一份**只在发布前跑一次**的保留集，开发过程中不看，避免对着评测集调参。\n\n**反过来问一句：每个公开 benchmark 都值得花力气查污染吗？** 不。公开 benchmark 主要为了**和外部模型比较**、有对外口径；真正做发布决策的应该是**保密的内部评测集**。所以：公开 benchmark 做常规 n-gram 扫描 + 报告干净子集；**精力放在保护内部评测集上**，并且门禁里给内部集更高权重。\n\n**怎么监控**：每个训练快照的污染扫描结果（命中题数、命中比例）；每个 benchmark 的「干净子集 vs 全集」分数差；金丝雀字符串在语料里的命中次数；训练作业被评测黑名单拦下的次数。",
+   "en": "Three kinds of contamination. Direct: the eval items with answers appear verbatim in the training corpus, and benchmarks are all over web pages, GitHub and forums. Paraphrase or translation: the same question reworded, translated or with options reordered, which n-grams miss but the model has effectively seen. And indirect: synthetic or distilled data generated by models that saw the benchmark, or solutions written up in blogs that get crawled.\n\nDetection, by cost and coverage. N-gram overlap for direct contamination: the GPT-3 paper used 13-grams; we put the eval set's n-grams in memory and stream the training corpus through them, 2 to 4 hours by the earlier estimate, flagging items with high match rates. MinHash or locality-sensitive hashing for near duplicates, shrinking candidates with n-grams first. Embedding similarity for paraphrases and translations: embedding 15 trillion tokens isn't realistic, so go two-stage, first narrow candidates by n-grams or keywords like numbers, proper nouns and options, then compare candidates by embeddings or ask a model whether they're the same question. Model-side probing: give a model the first half of an item, see whether it completes the rest or the answer verbatim, and compare its performance with fresh items from the same distribution that were never published. And canary strings: embed a unique random string in internal eval sets, and finding it in the training corpus means the set leaked.\n\nHandling. Decontaminate before training by removing documents that match eval sets at 13-gram overlap. Report after training: for each public benchmark show the clean-subset score against the full score; a large gap, say over 3 points, means that benchmark is no longer trustworthy for this model. The most effective defenses are structural: keep internal eval sets private with access control and a hash blocklist in the training data pipeline so training jobs are blocked at submission; rotate items regularly and retire old versions into dev sets; split by time using items that appeared after the training cutoff, like continuously refreshed benchmarks such as LiveCodeBench; and keep a held-out set per key capability that's run once before release and never looked at during development, to avoid tuning to it.\n\nThe reverse question: is every public benchmark worth heavy contamination effort? No. Public benchmarks mainly give comparability with external models; release decisions should rest on the private internal sets. So run routine n-gram scans and clean-subset reporting on public ones, put the effort into protecting internal sets, and weight them more in the gate. Monitor per-snapshot scan results, per-benchmark clean-versus-full gaps, canary hits in the corpus, and the number of training jobs blocked by the blocklist.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_holdout"
+   ]
+  },
+  {
+   "nfr": "可用与可观测",
+   "focus": [
+    "orch",
+    "human",
+    "judge"
+   ],
+   "q": "推理节点挂了怎么办？怎么知道评测平台自己是不是出问题了？",
+   "zh": "**故障要分层处理**\n\n**一、推理节点挂了 / 作业被抢占**（评测池可能借的是推理集群的空闲卡，随时可能被收回）\n- 评测按**题**落库，每道题的结果是一条记录。失败后只需要重跑**没有结果的题**，已完成的不丢。\n- 任务切成**小块**（比如每块 200 题），每块独立重试；一块失败不影响别的块。\n- 重试要**幂等**：结果写入的主键是 (run_id, benchmark_version, item_id, sample_idx)，重复写入覆盖同一条。\n- 单题失败（超时、输出过长、格式不对）记成**一个明确的失败状态**，别吞掉：被吞掉的失败会让分数偏高（分母变小）。报告里给「失败率」。\n- 评测池被抢占前收到信号：把手里的块标成 pending，退出。\n\n**二、评测卡住 / 慢**（拖尾）\n- 每个 task 有心跳和预期时间；超过预期的 2–3 倍告警。\n- 限制 max_tokens，防止某个模型卡在无限重复里一直不停（这类退化输出在评测里很常见，应该记成失败，而不是等它跑完）。\n\n**三、评测平台自己悄悄坏了**（比挂了更危险）\n- **判分器 bug**：某次改了答案解析的正则，所有数学题分数掉了 10 分，而模型没变。防御：**金丝雀回归**（固定的旧 checkpoint 每周重跑，分数必须在历史范围内）；解析规则用测试用例覆盖。\n- **judge 漂移**：judge 的 API 或版本悄悄变了。防御：judge **钉版本**；每周拿新采样的 200 对和人工结果对比，一致率掉到阈值以下就告警；换版本必须重跑校准集。\n- **数据损坏**：benchmark 文件被改了。防御：内容哈希，每次读取校验。\n- **配置漂移**：靠 EvalSpec 哈希。\n\n**监控的三个问题**\n1. **评测在不在推进**：待处理题数、完成速率、每个 task 的心跳。\n2. **评测结果可信吗**：金丝雀分数、judge 一致率、失败率、各 benchmark 噪声底、重跑差异。\n3. **评测对决策有没有用**：门禁拦截率（太高 = 阈值有问题或噪声太大，太低 = 形同虚设）、**被拦的发布里最后证明是真回归的比例**（精确率）、**漏过的线上回归**（回头看哪个评测本应抓到它）。第三条是评测平台最容易忽略、却最重要的反馈环。\n\n**反过来问：每个 benchmark 的结果都要实时看板吗？** 不用。门禁和告警只盯十几个指标，其余的放报告里需要时钻取。看板上 100 个曲线没人看，反而淹没重点。",
+   "en": "Handle failures in layers. First, inference nodes dying or the job being preempted, since the eval pool may borrow idle inference GPUs that can be reclaimed any time. Evaluation records results per item, so after a failure we rerun only items without results and lose nothing done. Tasks are cut into small chunks, say 200 items, retried independently. Retries are idempotent: the key is run id, benchmark version, item id and sample index, so rewrites overwrite the same record. Single-item failures like timeouts, overlong outputs or bad format are recorded as an explicit failed status, never swallowed, because swallowed failures shrink the denominator and inflate scores; the report shows a failure rate. When the pool is about to be preempted it gets a signal, marks in-flight chunks pending, and exits.\n\nSecond, stalls and slowness, the long tail. Each task has a heartbeat and an expected duration, alerting at two to three times. Cap max tokens so a model stuck in endless repetition doesn't run forever; degenerate outputs are common in evaluation and should count as failures rather than being waited on.\n\nThird, the platform silently going wrong, more dangerous than crashing. A scorer bug: someone changed the answer-parsing regex and every math score drops 10 points while the model didn't change. Defend with the canary regression, a fixed old checkpoint rerun weekly whose score must stay in its historical range, and tests for parsing rules. Judge drift: pin the judge version, compare 200 fresh pairs with human labels every week and alert when agreement drops below a threshold, and rerun the calibration set on any version change. Data corruption: content hashes verified on every read. Configuration drift: caught by EvalSpec hashing.\n\nMonitoring answers three questions. Is evaluation progressing: pending items, completion rate, task heartbeats. Can we trust the results: canary scores, judge agreement, failure rate, per-benchmark noise floors, rerun differences. And do the results help decisions: the gate's block rate, where too high means thresholds or noise are a problem and too low means it's decorative; the precision, meaning the share of blocked releases later confirmed as true regressions; and recall, meaning online regressions that slipped through, looking back to see which eval should have caught them. That third loop is the one eval platforms most often neglect and the most important.\n\nThe reverse question: does every benchmark need a live dashboard? No. Gates and alerts watch a dozen metrics; the rest sit in reports for drill-down. A hundred curves nobody reads just bury the important ones.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_ft",
+    "c_drift"
+   ]
+  }
+ ],
+ "final": {
+  "zh": "**终版**：用户 → Eval API（落运行库，展开套件）→ 编排器（取版本化评测集、查缓存、分块）→ 推理池（借用空闲 GPU、批量生成）→ 逐题结果库 → 打分器（规则 + 沙箱 + judge，judge 有人工校准集）→ 统计比较（配对、置信区间、分桶）→ 发布门禁（非劣效 + 多重比较校正 + 人工签字放行）。\n污染扫描器把评测集 n-gram 对着训练语料扫，标记评测集；快速层每个 checkpoint 跑、全量层只给候选；EvalSpec / 版本 / 种子固定保证可复现，金丝雀回归证明平台自己没坏。",
+  "en": "Final design: users go through the eval API, which stores runs and expands the suite; the orchestrator fetches versioned eval sets, checks the cache and chunks the work; an inference pool of borrowed idle GPUs generates in batches; per-item results land in a result store; a scorer applies rules, sandboxed execution and a judge backed by a human-labeled calibration set; a statistics component does paired comparison, confidence intervals and bucket analysis; and the release gate applies non-inferiority tests with multiple-comparison correction and human override. A contamination scanner runs eval-set n-grams against training corpora and flags eval sets. The quick tier runs on every checkpoint and the full tier only on candidates. Frozen EvalSpecs, versions and seeds give reproducibility, and a canary regression proves the platform itself hasn't broken.",
+  "levels": [
+   {
+    "lvl": "Mid",
+    "t": "能把六步走完；知道 benchmark 要版本化、要查污染；知道 LLM judge 有偏差、要用人工标注校准；能说出分层评测省钱。"
+   },
+   {
+    "lvl": "Senior",
+    "t": "用标准误算出差 0.5 分要多少题、配对比较省多少；门禁用置信区间下界而不是点估计，并处理 100 个指标的多重比较；分桶要有最小样本量；评测 GPU 成本算出来（约 37 GPU 小时 / 次全量）；噪声底和 EvalSpec 哈希保证可复现；n-gram 反向扫描训练语料。"
+   },
+   {
+    "lvl": "Staff",
+    "t": "对每个组件反问「真的需要吗」：judge 能用规则就不用、每个 checkpoint 不必全量评测、公开 benchmark 不必都深查污染；把精力放在保密内部集上；把平台自己当成会坏的系统（金丝雀回归、judge 漂移），并用门禁的精确率 / 漏检率闭环；讲清误报和漏报的代价不对称。"
+   }
+  ]
+ },
+ "choices": {
+  "c_infer": {
+   "q": "评测要生成大量回答，怎么用 GPU 跑？",
+   "bad": {
+    "t": "每个评测任务自己写 HF generate 循环，逐题或小 batch 跑",
+    "why": "GPU 利用率很低，没有 continuous batching，也吃不到 few-shot 共享前缀的 prefix cache。1 亿 tokens 的全量可能跑一整天。"
+   },
+   "good": {
+    "t": "一个专用的评测推理集群，用推理引擎的批量模式",
+    "why": "吞吐高、配置可控。但评测负载是突发的（发布前集中、平时空），专用集群按峰值配，大部分时间闲着。"
+   },
+   "great": {
+    "t": "复用推理引擎的批量能力，评测池借用推理 / 训练集群的空闲卡，被收回时按块重试",
+    "why": "同一个 benchmark 的题共享 few-shot 前缀，prefix cache 命中率高；每周平均只需约 6 张卡，峰值 64 卡 × 35 分钟的突发借来用就行；结果逐题落库，被抢占只重跑未完成的块。"
+   },
+   "pick": "评测是突发的批处理负载，适合借卡，不适合养一个专用集群。"
+  },
+  "c_tier": {
+   "q": "每个 checkpoint 都要评测，要跑多全？",
+   "bad": {
+    "t": "每个 checkpoint 都跑全量",
+    "why": "200 个 checkpoint × 42 GPU 小时 = 8,400 GPU 小时 / 周，约 50 张卡常驻，比分层的方案贵 8 倍，结果出得还慢，多数结果没人看。"
+   },
+   "good": {
+    "t": "只对候选发布跑全量，训练中的 checkpoint 不评",
+    "why": "便宜。但训练在第 3 天悄悄崩了某项能力，要到发布前才发现，整段训练白烧。"
+   },
+   "great": {
+    "t": "分层：每个 checkpoint 跑快速子集抓大回归，候选跑全量，关键候选再加深度评测",
+    "why": "快速子集每个评测集抽 100 题、分层抽样保证每个桶有样本，约 1.9 GPU 小时、3–4 分钟；它的区间宽，只告警不做发布结论。全量约 42 GPU 小时，给窄区间支撑门禁。合计约 1,000 GPU 小时 / 周。"
+   },
+   "pick": "评测的频率和深度要匹配它要回答的问题：抓崩溃 vs 做发布结论。"
+  },
+  "c_score": {
+   "q": "分数怎么判？",
+   "bad": {
+    "t": "所有题都交给 LLM judge",
+    "why": "贵（每题多一次大模型推理）、不确定（judge 有位置和长度偏差）、慢；选择题和数学答案根本不需要 judge。"
+   },
+   "good": {
+    "t": "规则 / 精确匹配为主，开放式交给 judge",
+    "why": "便宜且确定。但代码题只比对字符串会误判（写法不同但功能对），数学答案格式千奇百怪（1/2 与 0.5）。"
+   },
+   "great": {
+    "t": "规则 + 沙箱执行（代码跑单测）+ 答案归一化解析 + 只有规则判不了的才上 judge",
+    "why": "代码放 gVisor / Firecracker 沙箱限时限内存跑单测；数学答案归一化后比对；结构化输出做 schema 校验。judge 只处理约 20% 的开放式题，并且拆出能用规则判的子问题（如字数限制）。"
+   },
+   "pick": "能用规则 / 执行判的就别用 judge：便宜、确定、没有偏差。"
+  },
+  "c_gate": {
+   "q": "门禁的规则怎么定？",
+   "bad": {
+    "t": "候选分数低于基线就拦",
+    "why": "噪声下一半的发布会被误拦：同一个模型重跑差 0.4 分很正常；100 个指标时几乎每次都有指标「掉了」。"
+   },
+   "good": {
+    "t": "每个指标固定阈值，比如下降超过 1 分就拦",
+    "why": "有了容忍值。但没有考虑样本量：HumanEval 上 1 分只是不到 2 道题的波动，MMLU 上 1 分却是显著的；阈值对不同 benchmark 的意义不同。"
+   },
+   "great": {
+    "t": "非劣效检验：差异置信区间的下界超过容忍值才拦；阻塞指标只留 10–15 个并做多重比较校正；允许人工签字放行并记录",
+    "why": "容忍值大于噪声底；区间包住 0 但很宽标 warn（检测不出 ≠ 没问题）；15 个阻塞指标不校正时 54% 的发布被误拦，用 α÷15（约 99.7% 置信）或要求独立重跑也掉。"
+   },
+   "pick": "门禁是一个假设检验，要同时说清「误报率」和「检测不出的下限」。"
+  },
+  "c_version": {
+   "q": "评测集怎么管理，才能保证历史结果有意义？",
+   "bad": {
+    "t": "放在共享目录里，按名字引用，谁发现错题就直接改",
+    "why": "半年后看到「GSM8K 82.1」不知道是哪一版；基线分数和候选分数可能来自不同的题；悄悄修错题让曲线出现莫名的台阶。"
+   },
+   "good": {
+    "t": "给文件加版本号，结果里记版本号",
+    "why": "能追溯。但版本号可以被人手动覆盖而不变，对不上内容。"
+   },
+   "great": {
+    "t": "不可变版本 + 内容哈希 + 结果引用版本和 EvalSpec 哈希；比较时强制版本一致",
+    "why": "任何改动 = 新版本；比较两个 run 时检查版本和 spec 一致，不一致就拒绝并说明（或自动重跑基线）；评测集库记录 frozen_at、scorer、分桶。"
+   },
+   "pick": "评测的分数只有在「题、配置、打分」三者都固定时才是可比的。"
+  },
+  "c_contam": {
+   "q": "怎么检查训练数据里有没有混进评测题？",
+   "bad": {
+    "t": "不查，相信数据团队清洗过",
+    "why": "公开 benchmark 在网页、GitHub、论坛里到处都是；分数虚高却没人知道，直到线上表现对不上。"
+   },
+   "good": {
+    "t": "给训练语料建 n-gram 索引，查每道评测题",
+    "why": "覆盖直接污染。但索引几十万亿 tokens 的 n-gram 存储巨大（每个 n-gram 约 10 bit 的话约 19 TB 量级），每个新快照都要重建，成本和延迟都高。"
+   },
+   "great": {
+    "t": "反向：把评测集 n-gram（百万量级）放内存，流式扫训练语料；加 MinHash 抓近重复；候选再用嵌入 / 模型判改写；报告里给「干净子集 vs 全集」",
+    "why": "13-gram（GPT-3 的做法）；1,000 核约 4 小时扫完 15 万亿 tokens（假设）；命中文档训练前剔除，或在报告里对比两个子集的分数差。"
+   },
+   "pick": "评测集小、语料大，所以让小的进内存、大的流过去。"
+  },
+  "c_cache": {
+   "q": "评测结果怎么缓存、什么时候失效？",
+   "bad": {
+    "t": "不缓存，每次都重新生成",
+    "why": "基线几乎每次都被重跑；加一个新评测集就把整套重跑一遍；全量 37 GPU 小时白白重复。"
+   },
+   "good": {
+    "t": "按 (模型, benchmark 名字) 缓存整次评测结果",
+    "why": "基线命中。但 benchmark 一变、prompt 模板一改、引擎一升，缓存还在命中，返回过期的结果，没人发现。"
+   },
+   "great": {
+    "t": "按 (模型哈希, benchmark 版本, 题 id, prompt 模板版本, 解码参数, 引擎版本) 逐题缓存；judge 结果带 judge / rubric 版本单独缓存",
+    "why": "key 里每一项变了都自动失效；基线、新增评测集的增量、同配置重跑都命中；缓存命中时校验内容哈希。"
+   },
+   "pick": "缓存的 key 要包含所有会影响结果的东西，否则缓存就是 bug。"
+  },
+  "c_stats": {
+   "q": "两个模型的分数差一点，怎么判断是不是真的变差了？",
+   "bad": {
+    "t": "看点估计，差多少就是多少",
+    "why": "HumanEval 只有 164 题，p=70% 时区间 ±7 分，0.5 分的差异完全是噪声；用它做决策等于掷骰子。"
+   },
+   "good": {
+    "t": "每个模型各算一个置信区间，看两个区间有没有重叠",
+    "why": "比点估计强。但区间重叠不等于差异不显著（反过来也不对），而且没有利用「两个模型在同一批题上」这个信息，区间偏宽。"
+   },
+   "great": {
+    "t": "配对比较：只看两个模型答案不一致的题，直接算差异的置信区间；先测噪声底；检测不出时明说",
+    "why": "配对让检测 0.5 分所需题数从约 6.5 万降到约 1.5 万（不一致率 10%）；报告「差 −0.7，区间 [−2.6, +1.2]，检测不出 < 2 分的差异」，而不是「掉了 0.7」。"
+   },
+   "pick": "分数是估计，不是事实：每个差异都要带区间，并说清检测的下限。"
+  },
+  "c_bucket": {
+   "q": "整体平均没掉，但某个能力桶掉了，怎么发现？",
+   "bad": {
+    "t": "只看整体平均",
+    "why": "整体 +0.2，「非英语」桶掉 8 分被平均吞掉；上线后非英语用户投诉才发现。"
+   },
+   "good": {
+    "t": "每个桶都出分数，掉了就拦",
+    "why": "能发现。但小桶只有几十题，区间 ±12 分，8 分的下降不显著；20 个桶里总有一两个靠运气看起来掉了，天天误拦。"
+   },
+   "great": {
+    "t": "评测集设计时保证关键桶有最小样本量（≥ 300 题），关键桶做阻塞指标并校正，其余桶只出报告；看多个相关桶的一致趋势",
+    "why": "关键桶 = 安全、多语言、长上下文这类不能退步的；按 5 分差异、配对 10% 不一致率约需 150 题，不配对约 650 题；桶多了要防过度解读（又是多重比较）。"
+   },
+   "pick": "平均会骗人，但小桶也会骗人：桶要有足够样本，且只让关键桶进门禁。"
+  },
+  "c_judge": {
+   "q": "LLM judge 怎么用才可信？",
+   "bad": {
+    "t": "直接用最强的模型打 1–10 分，不校准",
+    "why": "位置偏差、长度偏好、自我偏好都没量；绝对分数挤在 7–8 分，不同版本不可比；没人知道它和人的一致率。"
+   },
+   "good": {
+    "t": "成对比较 + 两种顺序各判一次，用不同家族的 judge",
+    "why": "压住了位置偏差和自我偏好。但还是没量化它和人工的一致率，换版本后偏差变了不知道。"
+   },
+   "great": {
+    "t": "500 对 × 3 人标注的校准集，上线要求一致率区间下界 ≥ 80%；成对 + 双顺序 + 细则 + 参考答案；钉版本，每周抽检；能用规则判的不用 judge",
+    "why": "一致率 85%（n=500）区间 ±3.1 分；双顺序不一致（假设 15%）记平局；换 judge 版本重跑校准集；judge 只处理约 20% 的开放式题。"
+   },
+   "pick": "judge 是一个需要被评测的模型：先量它的一致率，再用它。"
+  },
+  "c_repro": {
+   "q": "同一个 checkpoint 重跑分数不一样，怎么办？",
+   "bad": {
+    "t": "把温度设成 0，认为这样就可复现",
+    "why": "GPU 上浮点求和顺序随 batch 变，贪心解码在接近并列时选出不同 token；而 prompt 模板、引擎版本、benchmark 的悄悄变化它完全管不到。"
+   },
+   "good": {
+    "t": "固定温度和 seed，记录配置",
+    "why": "采样噪声下降了。但配置记在文档里没有强制，改一个空格就无声漂移；也没量化到底有多大噪声。"
+   },
+   "great": {
+    "t": "EvalSpec 哈希 + 不可变 benchmark + 与 batch 无关的逐题种子 + 重复评测测噪声底 + 每周金丝雀回归",
+    "why": "对基线重复 5 次得噪声底（假设 GSM8K 0.4 分），门禁容忍值必须大于它；金丝雀固定旧 checkpoint 每周重跑，分数出范围就先查平台。"
+   },
+   "pick": "可复现不是消灭噪声，是把噪声量出来、并让平台自己的变化可被发现。"
+  },
+  "c_holdout": {
+   "q": "怎么防止评测集成为训练目标（污染 + 过拟合）？",
+   "bad": {
+    "t": "公开发布评测集，让大家都能复现",
+    "why": "几个月内就会出现在网页和训练语料里；团队也会不自觉地对着它调数据配比，分数涨了能力没涨。"
+   },
+   "good": {
+    "t": "发布前做一次 n-gram 污染扫描",
+    "why": "能抓直接污染；抓不到改写、翻译，也防不住「调参过拟合到评测集」。"
+   },
+   "great": {
+    "t": "内部集保密 + 训练作业提交时哈希黑名单 + 定期轮换 + 时间切分 + 发布前只跑一次的保留集 + 金丝雀字符串",
+    "why": "污染的最佳防线是结构性的：数据流水线拒收、版本轮换、用训练截止日期后的新题；公开 benchmark 只做常规扫描和干净子集报告，决策权重放在内部集上。"
+   },
+   "pick": "检测污染是补救，保密和轮换才是预防。"
+  },
+  "c_ft": {
+   "q": "评测跑到一半推理节点挂了怎么办？",
+   "bad": {
+    "t": "整套评测失败，用户重新提交",
+    "why": "几小时的全量白跑；借来的空闲卡被收回时必然频繁发生。"
+   },
+   "good": {
+    "t": "按 benchmark 重试，失败的 benchmark 整个重跑",
+    "why": "颗粒比整套细。但一个大 benchmark（几万题）失败还是要全重跑。"
+   },
+   "great": {
+    "t": "逐题落库 + 小块任务（约 200 题）+ 幂等写入 + 失败状态显式记录 + 超时 / 长度上限",
+    "why": "只重跑没结果的题；主键 (run, 版本, 题 id, 采样序号) 重复写入覆盖同一条；失败题记成明确的失败，不吞掉，否则分母变小、分数偏高；报告里给失败率。"
+   },
+   "pick": "评测里最容易悄悄出错的是「吞掉失败」，宁可显式失败。"
+  },
+  "c_drift": {
+   "q": "怎么知道评测平台自己没坏？",
+   "bad": {
+    "t": "只在有人发现分数不对时再查",
+    "why": "判分器的正则改坏、judge 悄悄换版本，所有模型的分数一起偏了，谁都以为是模型的问题。"
+   },
+   "good": {
+    "t": "监控任务进度和失败率",
+    "why": "能发现挂了和变慢。发现不了「平台在跑，但分数悄悄偏了」。"
+   },
+   "great": {
+    "t": "金丝雀回归 + judge 与人工一致率周抽检 + 噪声底监控 + 门禁精确率 / 漏检率的闭环",
+    "why": "固定旧 checkpoint 每周重跑，分数必须在历史范围内；每周 200 对新样本对照人工；被拦的发布里真回归的比例，以及漏过的线上回归归因到评测。"
+   },
+   "pick": "评测平台输出的是「判断」，它的错比模型的错更隐蔽，要专门监控判断质量。"
+  }
+ },
+ "diagram": {
+  "w": 1040,
+  "h": 620,
+  "nodes": [
+   {
+    "id": "user",
+    "label": "训练 / 发布团队",
+    "sub": "提交 · 看报告",
+    "x": 80,
+    "y": 320,
+    "kind": "actor",
+    "info": "提交 checkpoint 和评测套件，查看带置信区间的报告和门禁结论，钻取到错题。"
+   },
+   {
+    "id": "api",
+    "label": "Eval API",
+    "sub": "校验 · 报告",
+    "x": 280,
+    "y": 320,
+    "kind": "svc",
+    "info": "校验请求，把 suite 展开成任务，返回 202；报告接口每个分数带 ci95，对比带 delta_ci95 和门禁原因；身份从 token 取。"
+   },
+   {
+    "id": "meta",
+    "label": "运行库",
+    "sub": "Postgres",
+    "x": 490,
+    "y": 120,
+    "kind": "db",
+    "info": "eval_run: id, checkpoint_hash, suite, spec_id, baseline_run_id, state\ntask: run_id, benchmark_version, state, done_items\ngate_result: run_id, verdict, reasons"
+   },
+   {
+    "id": "bench",
+    "label": "评测集库",
+    "sub": "版本化 · 不可变",
+    "x": 280,
+    "y": 120,
+    "kind": "db",
+    "info": "benchmark: id, version, content_hash, items_uri, bucket_labels, scorer, frozen_at, noise_floor\ncontamination_report: benchmark_version, corpus_snapshot, matched_items, method"
+   },
+   {
+    "id": "contam",
+    "label": "污染扫描器",
+    "sub": "n-gram · 流式",
+    "x": 80,
+    "y": 120,
+    "kind": "svc",
+    "info": "把评测集的 13-gram 放进内存哈希集合，流式扫训练语料快照（假设 1,000 核约 4 小时）；MinHash 抓近重复；候选再用嵌入 / 模型判改写；结果写回评测集库并拦截训练作业。"
+   },
+   {
+    "id": "orch",
+    "label": "编排器",
+    "sub": "展开 · 缓存 · 分块",
+    "x": 490,
+    "y": 320,
+    "kind": "svc",
+    "info": "把 suite 展开成 (benchmark 版本, EvalSpec) 任务；按逐题 key 查缓存；没命中的切成约 200 题一块交给推理池；失败只重试没结果的块；长任务先发。"
+   },
+   {
+    "id": "pool",
+    "label": "推理池",
+    "sub": "批量生成 · 借用",
+    "x": 730,
+    "y": 320,
+    "kind": "gpu",
+    "info": "被评测的模型跑在推理引擎上，continuous batching + prefix cache；借用推理 / 训练集群空闲卡，被收回前把手里的块标成 pending；种子与 batch 无关。"
+   },
+   {
+    "id": "cache",
+    "label": "逐题结果库",
+    "sub": "对象存储 · 列存",
+    "x": 730,
+    "y": 120,
+    "kind": "db",
+    "info": "item_result: run_id, benchmark_version, item_id, sample_idx, output, score, bucket, tokens, engine_version\ngeneration cache key: 模型哈希 + 版本 + 题 id + 模板版本 + 解码参数 + 引擎版本"
+   },
+   {
+    "id": "scorer",
+    "label": "打分器",
+    "sub": "规则 · 沙箱执行",
+    "x": 960,
+    "y": 320,
+    "kind": "svc",
+    "info": "选择题 / 数学答案归一化比对；代码在 gVisor / Firecracker 沙箱里限时限内存跑单测；结构化输出 schema 校验；规则判不了的交给 judge。"
+   },
+   {
+    "id": "judge",
+    "label": "LLM Judge",
+    "sub": "成对 · 双顺序",
+    "x": 960,
+    "y": 120,
+    "kind": "gpu",
+    "info": "只处理约 20% 的开放式题；成对比较、两种顺序各判一次、不一致记平局；带评分细则和参考答案；钉版本，不同家族于被评模型。"
+   },
+   {
+    "id": "human",
+    "label": "人工校准集",
+    "sub": "500 对 × 3 人",
+    "x": 730,
+    "y": 520,
+    "kind": "db",
+    "info": "label: pair_id, annotators, majority, task_type, difficulty\njudge_agreement: judge_version, agreement, ci95, position_inconsistency\n每周抽检 200 对新样本，换 judge 版本重跑。"
+   },
+   {
+    "id": "stats",
+    "label": "统计比较",
+    "sub": "配对 · 置信区间",
+    "x": 490,
+    "y": 520,
+    "kind": "svc",
+    "info": "按 benchmark、按分桶算分数和 ci95；和基线配对比较，得到差异和区间；读取噪声底；检测不出时给出可检测的最小差异。"
+   },
+   {
+    "id": "gate",
+    "label": "发布门禁",
+    "sub": "非劣效 · 校正",
+    "x": 280,
+    "y": 520,
+    "kind": "svc",
+    "info": "10–15 个阻塞指标，每个有容忍值 δ（> 噪声底）；区间下界 < −δ 才拦；多重比较校正（α÷指标数）或要求独立重跑；允许人工签字放行并记录原因。"
+   }
+  ]
+ },
+ "followups": [
+  {
+   "tag": "原理",
+   "q_zh": "为什么 HumanEval 上差 0.5 分不算数，而 MMLU 上差 0.5 分要认真看？",
+   "q_en": "Why is a 0.5-point difference meaningless on HumanEval but worth a look on MMLU?",
+   "zh": "**一句话**：分数是有限题集上的估计，题越少噪声越大。标准误 ≈ √(p(1−p)/n)，95% 区间 ≈ ±1.96 × 标准误。\n\n**三个 benchmark 对比**（都假设准确率约 70%）：\n- **HumanEval**：164 题。√(0.21 ÷ 164) = 3.6 分 → 区间 **±7 分**。0.5 分 = 0.8 道题，**一道题的波动都比它大**。\n- **GSM8K**（准确率取 80%）：1,319 题。√(0.16 ÷ 1,319) = 1.1 分 → **±2.2 分**。\n- **MMLU**：14,042 题。√(0.21 ÷ 14,042) = 0.39 分 → **±0.76 分**。0.5 分已经接近显著，但**还没越过**它自己的区间。\n\n**所以在 HumanEval 上的 0.5 分就是噪声**，在 MMLU 上则是「值得看一眼、再配对比较一下」。\n\n**要真正检测 0.5 分需要多少题**：\n- 不配对：差的标准误 = √(2p(1−p) ÷ n)，要 1.96 倍 ≤ 0.5 分 → n ≈ 2 × 0.21 × (1.96 ÷ 0.005)² ≈ **6.5 万**。\n- 配对（同一批题，只看两个模型不一致的题）：假设 90% 的题两个模型对错一致 → n ≈ 0.1 × (1.96 ÷ 0.005)² ≈ **1.5 万**。MMLU 的 14,042 题已经接近这个量级，这就是为什么 MMLU 上配对比较有可能检测出 0.5 分。\n\n**这对平台的含义**\n1. 报告里每个分数都带区间，每个差异带差异的区间。\n2. 每个 benchmark 存一个「**最小可检测差异**」（例如 HumanEval ≈ 5 分），门禁里不让它做阻塞指标，或者靠多次采样 / 扩题库提高精度。\n3. 看到「掉了 0.5」要先问：**哪个 benchmark、多少题、有没有配对、区间是多少**。这四个问题面试里要能脱口而出。",
+   "en": "A score is an estimate on a finite item set, and fewer items mean more noise. The standard error is about the square root of p times 1 minus p over n, and the 95 percent interval is about 1.96 times that.\n\nThree benchmarks, assuming about 70 percent accuracy. HumanEval has 164 items: the square root of 0.21 over 164 is 3.6 points, so plus or minus 7. A 0.5-point difference is 0.8 of a problem, smaller than the swing from one problem. GSM8K, using 80 percent, has 1,319 items: standard error 1.1, so plus or minus 2.2. MMLU has 14,042 items: 0.39, so plus or minus 0.76. A 0.5 difference there is approaching significance but still inside its own interval. So on HumanEval 0.5 points is pure noise; on MMLU it deserves a look and a paired comparison.\n\nHow many items to truly detect 0.5 points? Unpaired, the standard error of the difference is the square root of 2p(1-p) over n, and requiring 1.96 of them to be at most 0.5 gives about 65 thousand items. Paired, looking only at items where the models differ, with 90 percent agreement, about 15 thousand. MMLU's 14,042 items are close to that, which is why a paired comparison on MMLU can detect 0.5 points.\n\nWhat this means for the platform. Every score in a report carries an interval, and every difference carries its own interval. Each benchmark stores a minimum detectable difference, around 5 points for HumanEval, and shouldn't be a blocking metric unless we raise precision by multiple sampling or more items. And when someone says it dropped 0.5, first ask which benchmark, how many items, was the comparison paired, and what's the interval. Those four questions should come out without thinking."
+  },
+  {
+   "tag": "原理",
+   "q_zh": "怎么发现训练数据里混进了 benchmark？13-gram 是怎么回事？",
+   "q_en": "How do you find benchmark items in the training data, and what is the 13-gram approach?",
+   "zh": "**先说思路：反着索引**\n评测集很小（我们 100 个评测集共约 20 万题，百万量级 tokens），训练语料很大（假设 15 万亿 tokens）。给语料建 n-gram 索引是巨大的存储（光是每个 n-gram 存 10 bit，也要约 19 TB），而且每个新数据快照都要重建。\n**反过来**：把评测集的 n-gram 放进内存的哈希集合（几百万项，几百 MB），然后**让训练语料像水一样流过去**，每个窗口查一下命中。存储小，天然可以并行（语料按文件切开，每个核扫一部分）。\n\n**13-gram 是什么**：GPT-3 论文做污染分析时，把训练文档和评测集比较，**有 13 个连续 token（词）重叠**就算命中，再把命中文档过滤掉。13 是个折中：太短（比如 3-gram）会误伤大量正常短语，太长会漏掉有小改动的重复。\n实际做法的细节：\n- 先**归一化**（小写、去标点、折叠空白），不然换个标点就逃过了。\n- 评测题比 13 个 token 短的（很多选择题的题干很短），**用整串精确匹配**；或者把题干 + 选项拼起来再比。\n- 看「**命中比例**」而不是只看有没有命中：一道题 90% 的 13-gram 都在语料里，比碰巧有 1 个更可疑。\n\n**耗时估算**（假设）：1,000 核、每核每秒扫 100 万 tokens，15 万亿 ÷ 10 亿 / 秒 = 15,000 秒 ≈ **4 小时**。2,000 核约 2 小时。每个新数据快照都扫一次，满足 24 小时内出报告。\n\n**抓不到的**：改写、翻译、换选项顺序。13-gram 对此无能为力。要补：MinHash 近重复、嵌入相似度（两阶段，先缩小候选）、模型侧探测（给前半截看能不能背出后半截）。**所以 n-gram 干净 ≠ 真的干净**，报告里要这样措辞。\n\n**检测出来之后**：训练前把命中的文档剔除；训练后对每个 benchmark 报告「干净子集 vs 全集」的分数差。",
+   "en": "The idea is to index in reverse. Eval sets are small, our 100 sets total about 200 thousand items, around a million tokens, while the training corpus is huge, say 15 trillion tokens. Building an n-gram index over the corpus is enormous storage, about 19 terabytes even at 10 bits per n-gram, and it has to be rebuilt for every snapshot. Instead, put the eval set's n-grams into an in-memory hash set, a few million entries and a few hundred megabytes, and let the training corpus stream past it, checking each window. Storage is small and it parallelizes naturally: split the corpus by file and let each core scan a part.\n\nWhat is 13-gram? In the GPT-3 paper's contamination analysis, training documents were compared with eval sets, and 13 consecutive tokens of overlap counted as a hit, after which matching documents were filtered out. 13 is a compromise: too short, like 3-grams, flags lots of ordinary phrases; too long misses duplicates with small edits. Practical details: normalize first by lowercasing, stripping punctuation and collapsing whitespace, otherwise a punctuation change evades it. For items shorter than 13 tokens, which is common for multiple-choice stems, use whole-string exact matching or concatenate stem and options. And look at the match ratio, not just whether there's a hit: an item with 90 percent of its 13-grams in the corpus is far more suspicious than one with a single coincidental hit.\n\nTime, with assumptions: 1,000 cores each scanning a million tokens a second, 15 trillion over a billion a second is 15,000 seconds, about 4 hours; with 2,000 cores about 2. Scan every new snapshot and report within 24 hours.\n\nWhat it misses: paraphrases, translations and reordered options. Add MinHash for near duplicates, embedding similarity in two stages with n-grams narrowing candidates first, and model-side probing, where you give the first half and see whether the model recites the rest. So n-gram clean doesn't mean clean, and the report should say so. After detection, remove matched documents before training and report clean-subset versus full-set scores for each benchmark."
+  },
+  {
+   "tag": "设计",
+   "q_zh": "LLM judge 怎么校准？位置偏差、自我偏好怎么量、怎么压？",
+   "q_en": "How do you calibrate an LLM judge, and how do you measure and reduce position bias and self-preference?",
+   "zh": "**校准的目标**：回答「这个 judge 在这类任务上和人有多一致、偏差有多大」，并且**把这个数一起带进报告**。\n\n**一、建校准集**\n- 500 个成对样本（候选 A 的回答 vs 基线 B 的回答），每个 3 位标注员独立标注，多数票为金标准；标注员之间不一致的样本单独标记（它们本身就是难例）。\n- 覆盖任务类型（总结、对话、指令遵循、写作）和难度，而不是随便抽。按类型分层抽样，每类至少 50 对。\n\n**二、一致率**\n- judge 和金标准一致的比例。n = 500，一致率 85% → 标准误 √(0.85 × 0.15 ÷ 500) = 1.6 分 → 95% 区间 **±3.1 分**。\n- 上线条件：区间**下界 ≥ 80%**（论文里强模型和人类一致率超过 80%，和人类之间一致率相当，所以以此为参照）。\n- 按任务类型分别算：总体 85%、数学类 70%，那数学类就不该用 judge。\n\n**三、位置偏差**\n- 每对样本两个顺序各判一次。假设 15% 的样本两次结论不一致 → 位置偏差影响了 15% 的判断。\n- 处理：两次一致才算数；不一致记**平局**（或第三次独立判决）。**不要随机选一个**，那是在往数据里加噪声。\n- 平局比例本身也是指标：突然升高说明 judge 变了。\n\n**四、长度偏好**\n- 看 judge 判「A 赢」和「A 更长」的相关性；做**长度匹配的子集**（两个回答字数差 < 10%）比较胜率，如果差别大说明 judge 偏爱长答案。\n- 压法：评分细则里明确「不要因为长度加分」，统计里控制长度。\n\n**五、自我偏好**\n- 用**不同家族**的 judge；或者 2–3 个 judge 投票（成本翻倍，只对关键评测用）。\n- 检查：同一个 judge 评「自家模型 vs 别家模型」的胜率，和人工的胜率比，差距大就是自我偏好。\n\n**六、上线后**：钉版本；换版本必须重跑校准集；每周抽检 200 对新样本。**judge 本身就是一个需要持续评测的模型。**",
+   "en": "The goal of calibration is to answer how consistent the judge is with humans on this kind of task and how large its biases are, and to carry that number into every report.\n\nFirst, build a calibration set: 500 pairs of candidate answer versus baseline answer, each labeled independently by three annotators with the majority as gold; mark pairs where annotators disagree, as they're hard cases themselves. Cover task types, such as summarization, dialogue, instruction following and writing, and difficulty by stratified sampling, at least 50 pairs per type.\n\nSecond, agreement. With n of 500 and 85 percent agreement, the standard error is the square root of 0.85 times 0.15 over 500, 1.6 points, so plus or minus 3.1 at 95 percent. To go live I require the lower bound at or above 80 percent, using as reference that strong judges exceeded 80 percent agreement with humans in the MT-Bench paper, comparable to human-human agreement. Compute it per task type: if overall is 85 percent but math is 70, then math shouldn't use a judge.\n\nThird, position bias. Judge each pair in both orders. Say 15 percent of pairs get inconsistent verdicts, meaning position affected 15 percent of judgments. Count a verdict only if both orders agree; record inconsistent pairs as ties or get an independent third judgment. Don't pick randomly, that adds noise. The tie rate is itself a metric: a sudden jump means the judge changed.\n\nFourth, length preference. Look at the correlation between the judge picking A and A being longer; compare win rates on length-matched subsets where the answers' lengths differ by under 10 percent. Mitigate by saying in the rubric not to reward length, and by controlling for length in the statistics.\n\nFifth, self-preference. Use a judge from a different family, or a panel of two or three voting, which doubles cost so use it for key evals. Check by comparing the same judge's win rate for its own family versus others against the human win rate; a gap is self-preference.\n\nFinally, after launch pin the version, rerun the calibration set on any version change, and spot check 200 fresh pairs each week. The judge itself is a model that needs continuous evaluation."
+  },
+  {
+   "tag": "取舍",
+   "q_zh": "成对比较和绝对打分，judge 该用哪个？",
+   "q_en": "Should a judge use pairwise comparison or absolute scoring?",
+   "zh": "**绝对打分（pointwise）**：给一个回答打 1–10 分。\n- 好处：一个回答一次调用，成本低；能给单个模型一个「分数」，做历史趋势。\n- 坏处：（1）分数**挤在中间**：judge 倾向给 7–8 分，区分度差；（2）**不同 judge / 不同版本不可比**：换了 judge，整条曲线跳一个台阶；（3）对 prompt 措辞敏感；（4）一致率比成对低 —— 人也很难对「这个回答是 7 分还是 8 分」达成一致。\n\n**成对比较（pairwise）**：给两个回答，选更好的（或平局）。\n- 好处：（1）人和模型都更擅长**比较**而不是打绝对分；（2）不依赖分数尺度，换 judge 之后只看胜率；（3）一致率更高；（4）天然适合「候选 vs 基线」的发布问题。\n- 坏处：（1）有**位置偏差**，要双顺序判，成本翻倍；（2）输出是胜率，不是单模型的分数；（3）要比较的模型对数多时 O(n²)。\n\n**成本对比**（假设 20,000 道开放式题）\n- 打分：2 万次 judge 调用。\n- 成对 + 双顺序：4 万次调用（候选 vs 基线，每题 2 次）。贵一倍，但我们只比「候选 vs 固定基线」，是 O(n) 而不是 O(n²)。\n\n**我的选择**：\n- **发布门禁用成对**（候选 vs 基线，双顺序）：问题本身就是相对的。\n- **绝对打分只在需要「过没过线」的场景**用，比如安全合规（回答里有没有违规内容 —— 这是**二分类**，不是 1–10 打分，更稳定）。\n- 想要一个跨模型的统一分数时，可以用成对结果拟合 Elo / Bradley-Terry 分数，这是 Chatbot Arena 的做法 —— 但那是排行榜需求，不是发布门禁需求。\n\n**反过来问：** 能不能把开放题变成**有检查表的二分类**？例如「回答是否包含这三个要点 / 是否遵守了格式 / 是否有幻觉的具体事实」，每一条是/否。检查表式的判断比整体打分稳定得多，也更容易和人对齐，而且好解释失败原因。",
+   "en": "Pointwise scoring gives each answer a 1 to 10 score. Pros: one call per answer, cheap, and a number per model for historical trends. Cons: scores bunch in the middle, judges like 7 or 8, so discrimination is poor; scores aren't comparable across judges or versions, so a judge change makes the whole curve jump; it's sensitive to prompt wording; and agreement is lower, since even humans can't agree whether an answer is a 7 or an 8.\n\nPairwise shows two answers and asks which is better, or a tie. Pros: both humans and models are better at comparing than at absolute scoring; it doesn't depend on the score scale, so after changing judges you only look at win rate; agreement is higher; and it matches the release question, candidate versus baseline. Cons: position bias, so you judge both orders and cost doubles; the output is a win rate rather than a per-model score; and with many models it's quadratic.\n\nCost, assuming 20,000 open-ended items: pointwise is 20,000 judge calls; pairwise with both orders is 40,000, twice as much, but we only compare the candidate with a fixed baseline, so it's linear, not quadratic.\n\nMy choice: use pairwise for the release gate, candidate versus baseline with both orders, since the question is relative. Use absolute scoring only where we need a pass or fail line, like safety compliance, where it's really a binary classification, not a 1 to 10 score, and more stable. If we want a unified score across many models, fit Elo or Bradley-Terry scores from pairwise results, as Chatbot Arena does, but that's a leaderboard need, not a release gate need.\n\nAnd the reverse question: can we turn open-ended items into binary checklists? For example, does the answer include these three points, follow the format, contain a specific hallucinated fact; each item yes or no. Checklist judgments are far more stable than a holistic score, align better with humans, and explain failures easily."
+  },
+  {
+   "tag": "设计",
+   "q_zh": "评测配置和结果怎么存，才能保证「半年后还能说清这个分数是怎么来的」？",
+   "q_en": "How do you store eval configuration and results so that, half a year later, you can still explain exactly where a score came from?",
+   "zh": "**要回答的问题**：半年后有人说「70B-v3 的 GSM8K 是 82.1，现在的候选是 81.4，掉了」—— 我们要能立刻说清：**两个分数是不是在同样的条件下测的**。\n\n**条件由五样东西决定，每样都要有身份**\n1. **模型**：权重内容哈希（不是路径，路径可以被覆盖）。\n2. **数据**：benchmark 名 + 版本号 + 内容哈希。不可变。\n3. **EvalSpec**：prompt 模板版本、few-shot 示例的选择方式和种子、解码参数（温度、top_p、max_tokens、stop）、每题采样次数、引擎名和版本、精度。**整个 spec 取哈希**。\n4. **打分**：scorer 版本；judge 版本 + 评分细则版本。\n5. **运行环境**：引擎版本、GPU 型号（浮点行为会略有差异）。\n\n**存什么**（逐题）\n- `item_result(run_id, benchmark_version, item_id, sample_idx, output, score, bucket, tokens, engine_version, latency)`。\n- 完整输出文本保留（至少全量评测的），这样换了 scorer 可以只重新打分，不用重新生成。\n- Run 表引用 (模型哈希, spec 哈希, benchmark 版本列表)。\n\n**比较时的守卫**\n- 平台在算差异前，检查两个 run 的 **spec 哈希、benchmark 版本、scorer / judge 版本是否一致**。不一致 → 拒绝比较，并告诉用户**哪一项不同**；提供「用候选的配置把基线重跑一遍」按钮（走缓存，通常只花增量）。\n- 这就是**防「苹果比橘子」的最重要一道守卫**。\n\n**缓存 key 为什么就是同一套身份**：缓存 key = (模型哈希, benchmark 版本, 题 id, spec 中影响生成的部分, 引擎版本)。身份定义得清楚，缓存、可复现、比较守卫三件事用的是同一个东西。\n\n**反过来问：全部原始输出都留着，存储会不会爆？** 算一下：每次全量 20 万题 × 500 tokens ≈ 1 亿 tokens ≈ 约 400 MB 文本（每 token 约 4 字节），压缩后更小。每周 200 次快速 + 15 次全量 ≈ 每周几 GB。一年几百 GB，对象存储里不算事。**不要为了省这点存储丢掉复盘能力。**",
+   "en": "The question to answer: half a year later someone says the 70B-v3 scored 82.1 on GSM8K and the current candidate 81.4, so it dropped. We need to say immediately whether the two scores were measured under the same conditions.\n\nFive things determine the conditions, and each needs an identity. The model: a content hash of the weights, not a path, which can be overwritten. The data: benchmark name, version and content hash, immutable. The EvalSpec: prompt template version, few-shot selection method and seed, decoding settings including temperature, top-p, max tokens and stop conditions, samples per item, engine name and version, and precision, with the whole spec hashed. The scoring: scorer version, plus judge version and rubric version. And the environment: engine version and GPU type, since floating-point behavior differs slightly.\n\nWhat we store, per item: run, benchmark version, item id, sample index, the full output, score, bucket, tokens, engine version and latency. Keeping the full output, at least for full-tier runs, means a changed scorer only needs rescoring, not regeneration. The run table references model hash, spec hash and benchmark versions.\n\nThe guard at comparison time: before computing a difference, the platform checks that both runs have the same spec hash, benchmark versions and scorer and judge versions. If not, it refuses and says which one differs, and offers to rerun the baseline under the candidate's configuration, which usually costs only the increment thanks to the cache. That's the most important guard against comparing apples to oranges. And the cache key is the same identity: model hash, benchmark version, item id, the generation-relevant parts of the spec and engine version. Because identity is well defined, caching, reproducibility and the comparison guard use the same thing.\n\nThe reverse question: will keeping all raw outputs blow up storage? Let's compute. A full run is 200 thousand items times 500 tokens, 100 million tokens, about 400 megabytes of text at roughly 4 bytes a token, less compressed. With 200 quick runs and 15 full runs a week, a few gigabytes a week, hundreds of gigabytes a year, nothing for object storage. Don't give up the ability to replay just to save that."
+  },
+  {
+   "tag": "取舍",
+   "q_zh": "门禁的阈值怎么定？太严经常卡发布，太松又漏真回归。",
+   "q_en": "How do you set gate thresholds? Too strict blocks releases constantly, too loose misses real regressions.",
+   "zh": "**阈值有三个来源，缺一不可**\n1. **噪声底**：对基线重复评测 5 次，看分数的标准差（假设 GSM8K 是 0.4 分）。δ 必须**大于噪声底**，否则每天误报。\n2. **最小可检测差异**：由样本量决定（HumanEval 约 5 分，MMLU 约 0.5–1 分）。δ 如果小于最小可检测差异，这个指标根本**做不了阻塞指标**。\n3. **业务可接受的退步**：这个能力下降多少用户会在意。核心能力 1 分、安全指标 0 容忍（任何可检测的退步都要人审）、边缘能力 2–3 分。\n\n**规则**：**下降的置信区间下界 < −δ** 才 block；区间包住 0 但很宽 → warn（说明「检测不出」，不是「没问题」）。\n\n**多重比较**：15 个阻塞指标，每个 α=5% → 至少一次误报的概率 54%。处理：\n- 阻塞指标只留 10–15 个，剩下的只看趋势。\n- Bonferroni：α ÷ 15 ≈ 0.33%（99.7% 置信）。更严的区间要更多样本，所以关键指标要**多采样 / 扩题**，而不是放宽标准。\n- 或者「**两次独立运行都低于阈值才拦**」：第一次触发后自动换种子再跑一次，两次都掉才 block，误报概率约平方。\n\n**两类错误的代价不对称**\n- **误报**（拦了没回归的模型）：发布晚一天，评审一轮。\n- **漏报**（放过了真回归）：线上事故、回滚、信任损失。\n所以对安全 / 关键指标把 α 设得严（更少漏报，容忍更多误拦 → 靠人工审快速放行），对一般能力指标可以松一点。\n\n**用数据闭环调阈值**\n- **精确率**：被 block 的发布里，最后证实是真回归的比例。低 → 阈值太严或噪声太大。\n- **漏检率**：线上发现的回归，当时门禁给了什么结论？这个回归本该被哪个评测抓到？\n- 每季度 review 一次，调 δ 和阻塞指标清单。\n\n**人工签字放行**：允许发布负责人 override，但必须写原因，记进审计。**没有 override 的门禁会被人绕开（直接去改阈值）**。",
+   "en": "Thresholds come from three sources, and you need all three. The noise floor: re-evaluate the baseline five times and see the standard deviation, say 0.4 points for GSM8K; the tolerance delta must exceed it or you false-alarm daily. The minimum detectable difference, set by sample size: about 5 points for HumanEval and 0.5 to 1 for MMLU; if delta is below it, the metric can't be a blocking one at all. And what the business can accept: how much a drop in this capability matters to users, say 1 point for core abilities, zero tolerance for safety where any detectable regression gets human review, and 2 to 3 for peripheral abilities.\n\nThe rule: block only when the lower bound of the drop's interval is below minus delta; an interval that includes zero but is wide gives warn, meaning undetectable, not fine.\n\nMultiple comparisons: 15 blocking metrics at 5 percent each give a 54 percent chance of at least one false alarm. Keep blocking metrics to 10 to 15 and use the rest for trends. Apply Bonferroni, 0.05 over 15, about 0.33 percent, 99.7 percent confidence; tighter intervals need more samples, so for key metrics sample more or add items rather than relaxing the standard. Or require two independent runs to both fall below the threshold: when the first trips, automatically rerun with a new seed and block only if both drop, roughly squaring the false-alarm probability.\n\nThe two errors have asymmetric costs. A false block costs a day of delay and a review round. A miss costs an online incident, a rollback and lost trust. So for safety and key metrics set alpha strict, fewer misses and more false blocks handled by fast human review, and for general ability be looser.\n\nClose the loop with data. Precision: of blocked releases, the share later confirmed as real regressions; low means thresholds too strict or too noisy. Miss rate: for online regressions, what did the gate say then, and which eval should have caught it? Review quarterly and adjust deltas and the blocking list. Allow human sign-off overrides by the release owner, with a recorded reason for audit. A gate with no override gets bypassed by someone editing the thresholds."
+  },
+  {
+   "tag": "运维",
+   "q_zh": "评测平台自己出问题了（分数悄悄偏了），怎么发现？",
+   "q_en": "How do you detect that the evaluation platform itself has gone wrong, with scores quietly shifting?",
+   "zh": "**这类故障最危险**：平台没挂、任务都成功、报告照常出，但分数不对了 —— 所有模型一起偏，大家会以为是模型变了。\n\n**常见成因**\n1. **判分器改坏**：答案解析的正则改了一行，数学题答案里带单位的全判错，所有模型掉 10 分。\n2. **judge 漂移**：judge 的服务端模型悄悄更新，评分尺度变了。\n3. **prompt 模板 / few-shot 变了**，没有走版本流程。\n4. **推理引擎升级**：数值行为变了，同一个模型输出略有不同。\n5. **benchmark 数据被改**或读到了错误的版本。\n\n**防线**\n1. **金丝雀回归**（最重要）：固定一个旧 checkpoint 和一组固定的评测集，**每周自动重跑**，分数必须落在历史范围内（例如 3 倍噪声底）。出范围 → 告警，**先查平台再查模型**。每次改判分器、模板、引擎、judge 之前，**先过金丝雀**。\n2. **所有可变的东西都版本化并哈希**：EvalSpec 哈希、benchmark 内容哈希、scorer / judge 版本。改动不留痕的东西，都是漂移的来源。\n3. **judge 与人工一致率周抽检**：每周 200 对新样本，一致率掉出区间就告警。\n4. **判分器有单元测试**：每个 benchmark 一组「已知答案 → 已知结果」的样例（含各种格式的正确答案、带单位的、带逗号的数字、LaTeX），改动 scorer 必须全过。\n5. **异常信号**：失败率突然上升、输出为空 / 极短的比例、平局率、所有模型在某个 benchmark 上同时变化 —— 这种「同向」变化几乎总是平台问题，不是模型问题。\n\n**排查顺序**（面试里要能直接说）\n1. 变的是一个模型，还是所有模型？所有模型 → 平台。\n2. 抽 20 道题看原始输出和判分：是模型答错了，还是答对被判错了？\n3. 对比前后 spec 哈希、scorer / judge 版本、引擎版本。\n4. 用金丝雀 checkpoint 重跑，分数是否回到历史范围。\n\n**怎么监控**：金丝雀分数曲线、judge 一致率、各 benchmark 噪声底、失败率、空输出率、平局率。",
+   "en": "This is the most dangerous class of failure: the platform isn't down, tasks succeed, reports come out, but scores are wrong, all models shifting together, and people assume the models changed.\n\nCommon causes. A scorer broken by an edit: someone changes an answer-parsing regex and every answer with units is marked wrong, so all models lose 10 points. Judge drift: the server-side model behind the judge quietly updates and the scoring scale changes. A prompt template or few-shot change that bypassed versioning. An inference engine upgrade changing numeric behavior so the same model outputs slightly different text. And benchmark data modified or the wrong version read.\n\nDefenses. The canary regression, the most important: a fixed old checkpoint on a fixed set of evals reruns automatically every week and the score must land in its historical range, say within three times the noise floor; outside it, alert, and check the platform before the model. Any change to scorer, template, engine or judge must pass the canary first. Version and hash everything mutable: EvalSpec hash, benchmark content hash, scorer and judge versions; anything that changes without a trace is a drift source. Weekly judge-human agreement spot checks on 200 fresh pairs. Unit tests for scorers: per benchmark, known answers to known results, including correct answers in different formats, with units, numbers with commas and LaTeX, and every scorer change must pass all of them. And anomaly signals: a sudden rise in failure rate, in empty or very short outputs, in tie rate, or all models moving together on one benchmark; same-direction movement is almost always the platform, not the models.\n\nThe debugging order I'd say out loud: is it one model or all models; if all, the platform. Sample 20 items and read raw outputs and verdicts to see whether the model was wrong or was right and judged wrong. Compare spec hashes, scorer and judge versions and engine version before and after. And rerun the canary checkpoint to see whether it returns to the historical range. Monitor canary score curves, judge agreement, per-benchmark noise floors, failure rate, empty-output rate and tie rate."
+  },
+  {
+   "tag": "设计",
+   "q_zh": "快速子集怎么抽？每个评测集只有 100 题，能抓到什么、抓不到什么？",
+   "q_en": "How do you build the quick subset, and with only 100 items per eval set, what can it catch and what can't it?",
+   "zh": "**快速层的目的**：每个 checkpoint 都跑，**抓大回归**（训练崩了、某项能力塌了、数据管道出错），不做发布结论。\n\n**抽样原则**\n1. **固定子集**：每个评测集抽一次，之后所有 checkpoint 都用同一批题。好处：相邻 checkpoint 之间是**配对比较**（同一批题），曲线更平滑；坏处：长期对着这 100 题调，可能过拟合，所以子集每个季度轮换一次。\n2. **分层抽样**：按分桶比例抽，且**每个桶至少 5–10 题**，保证小而重要的桶（安全、多语言）不会被抽没。\n3. **按难度分层**：全对和全错的题（所有已知模型都对 / 都错）对区分能力没有信息，多抽中间难度的。\n4. 种子固定，子集的题 id 列表存进评测集库，和版本绑在一起。\n\n**能抓到什么，算一下**（假设每个评测集 100 题、准确率约 70%）\n- **单个评测集**：标准误 √(0.21 ÷ 100) = 4.6 分 → 区间 **±9 分**。所以单个评测集上掉 20 分（能力塌了）能抓到；掉 3 分抓不到。\n- **汇总 100 个评测集**（共 1 万题）：如果整体都在小幅下降，平均分的标准误 √(0.21 ÷ 10,000) = 0.46 分 → 区间 **±0.9 分**。所以「整体掉 2 分」能抓到。\n- **配对比较相邻 checkpoint**：更窄，抓得到更小的下降（但相邻 checkpoint 本来也差得不多，所以更适合看趋势）。\n\n**抓不到的**：某个评测集上 3 分的小退步、某个小分桶的下降 —— 这些交给全量层。所以快速层的告警措辞是「**怀疑有问题，去跑全量确认**」，不是「**回归了**」。\n\n**告警怎么触发**（避免天天狼来了）\n- 单个评测集下降 > 15 分，或汇总下降 > 2 分，或某个「不能退」的安全桶下降。\n- 要求**连续两个 checkpoint** 都低于阈值才告警，排除偶发噪声。\n- 告警里直接附上：哪个评测集、掉了多少、区间多宽、建议触发的全量评测链接。\n\n**反过来问：快速层有必要存在吗？** 如果训练本身的 loss 曲线和几个关键指标就能发现崩溃，快速评测只是锦上添花。**我们的假设是不够**：loss 正常但某项能力（比如代码、多语言）因为数据配比改变而塌了，loss 看不出来，这才是快速层的价值。",
+   "en": "The quick tier's purpose is to run on every checkpoint and catch big regressions, like training breaking, an ability collapsing or a data pipeline error, without making release decisions.\n\nSampling principles. A fixed subset: draw it once per eval set and use the same items for every checkpoint. Then consecutive checkpoints are compared paired, and curves are smoother; the downside is that tuning against those 100 items for long can overfit, so rotate the subset each quarter. Stratified sampling: by bucket proportions with at least 5 to 10 items per bucket, so small important buckets like safety and multilingual aren't sampled away. Difficulty stratification: items every known model gets right or wrong carry no information, so oversample medium difficulty. And fix the seed and store the item id list in the eval set store, tied to the version.\n\nWhat can it catch? Assume 100 items per set at about 70 percent accuracy. For one eval set, the standard error is the square root of 0.21 over 100, 4.6 points, so plus or minus 9: a 20-point collapse is caught, a 3-point drop isn't. Aggregated over 100 sets, 10,000 items, if everything drops a little, the standard error of the average is the square root of 0.21 over 10,000, 0.46, so plus or minus 0.9: a 2-point overall drop is caught. Paired between adjacent checkpoints it's tighter, though adjacent checkpoints differ little so it's better for trends.\n\nWhat it can't catch: a 3-point dip on one eval set or a drop in a small bucket; those go to the full tier. So the alert wording is: something may be wrong, run the full tier to confirm, not: it regressed.\n\nTo avoid crying wolf: trigger when a single set drops over 15 points, the aggregate drops over 2, or a must-not-regress safety bucket drops; require two consecutive checkpoints below threshold; and attach to the alert which set, how much, how wide the interval is, and a link to trigger the full run.\n\nThe reverse question: does the quick tier need to exist? If the loss curve and a few key metrics reveal crashes, it's just a nice extra. My assumption is that they don't: loss can look normal while an ability like code or multilingual collapses because the data mix changed, and loss can't show that. That's the value of the quick tier."
+  },
+  {
+   "tag": "痛点",
+   "q_zh": "面试官：「我们的发布门禁天天误报：同一个模型重跑一次，有时 pass 有时 block。可有一次真回归又漏过去了。」你怎么接？",
+   "q_en": "Interviewer: \"Our release gate false-alarms constantly: rerun the same model and it sometimes passes, sometimes blocks. And once a real regression slipped through.\" How do you respond?",
+   "zh": "**原则**：面试官讲痛点，**先给判断顺序和方案，再反问**。\n\n**先判断「重跑结果不同」是哪一层的问题**（按顺序查）：\n1. **噪声底有没有测过？** 对同一个模型重复评测 5 次，每个指标的标准差是多少？门禁阈值是不是比噪声底还小？这是最常见的原因：阈值 1 分、噪声底 1.5 分，那结果就是掷骰子。\n2. **样本量**：被卡的那几个指标是哪个 benchmark？HumanEval（164 题）上区间 ±7 分，拿它做阻塞指标本身就不对。\n3. **多重比较**：阻塞指标有多少个？100 个指标 α=5%，几乎每次都有 5 个「显著下降」。15 个也有 54% 的误拦概率。\n4. **judge 不稳**：被卡的是不是 judge 类指标？位置偏差（双顺序有没有）、judge 版本是否固定、平局率有没有波动。\n5. **随机性来源**：温度 > 0 且 seed 不固定？引擎或 prompt 模板有没有变？\n\n**漏掉真回归的那次**，要回头问：那个回归落在哪个能力桶？门禁里有这个桶吗？桶的样本量够检测那种下降吗？还是它根本被「平均」吞掉了？\n\n**按成本从低到高给方案**\n- **立刻**：门禁规则改成**区间下界 < −δ**才拦（不再是点估计低于基线就拦）；δ 设成大于噪声底。\n- **低**：阻塞指标缩到 10–15 个；其余只看趋势。给被拦的发布加**自动换种子重跑一次，两次都掉才 block**。\n- **中**：噪声底测量脚本化，每个 benchmark 存一个；judge 双顺序 + 钉版本；样本量不够的指标从阻塞降为 warn，或扩题 / 多采样。\n- **较大**：补上关键分桶（漏掉的那个能力）的专项评测集，并保证最小样本量；建「门禁精确率 / 漏检率」的复盘闭环。\n- **保底**：允许人工签字放行并留痕，让门禁不会因为太吵被人绕开。\n\n**最后两个反问**\n「被卡的指标主要是哪些？judge 类的多，还是 HumanEval 这类小题集多？」\n「那次漏过去的回归，后来是怎么发现的、落在哪个能力上？门禁里当时有没有覆盖它的指标？」",
+   "en": "The rule: give the diagnosis order and a plan first, then ask questions.\n\nFirst, which layer causes the rerun differences. Check, in order: has the noise floor been measured? Rerun one model five times and look at each metric's standard deviation. Is the threshold smaller than the noise floor? That's the most common cause: a 1-point threshold with a 1.5-point noise floor makes the outcome a coin flip. Sample size: which benchmarks block? A 164-item benchmark like HumanEval has plus or minus 7 points of interval and shouldn't be a blocking metric. Multiple comparisons: how many blocking metrics? 100 metrics at 5 percent give about 5 spurious significant drops a run, and even 15 give a 54 percent false-block chance. Judge instability: are the blocking metrics judge-based, is position bias handled with both orders, is the judge version pinned, does the tie rate fluctuate? And randomness: temperature above zero with unfixed seeds, or changes in engine or template?\n\nFor the regression that slipped through, ask which capability bucket it fell in, whether the gate had that bucket, whether its sample size could detect that drop, or whether it was averaged away.\n\nFixes, cheapest first. Immediately: change the rule to block only when the lower bound of the interval is below minus delta, not whenever the point estimate is below baseline, and set delta above the noise floor. Low cost: cut blocking metrics to 10 to 15 and leave the rest as trends; on a block, automatically rerun with a new seed and block only if both runs drop. Medium: script noise-floor measurement and store it per benchmark; judge with both orders and a pinned version; demote under-sampled metrics from blocking to warn or add items and samples. Larger: add a dedicated eval set for the missed capability bucket with a minimum sample size, and build a precision and miss-rate review loop. And as a backstop, allow human sign-off with an audit trail so a noisy gate doesn't get bypassed.\n\nThen two questions back. Which metrics block most, judge-based ones or small sets like HumanEval? And for the missed regression, how was it found and on which capability, and did the gate have a metric covering it then?"
+  },
+  {
+   "tag": "多问合一",
+   "q_zh": "面试官一口气问：「100 个评测集全量评测要多少 GPU？门禁的容忍值怎么定？怎么发现评测集被污染了？」",
+   "q_en": "Interviewer, all at once: \"How much GPU does a full evaluation of 100 eval sets take, how do you set the gate tolerance, and how do you detect contamination?\"",
+   "zh": "**先复述成编号，再逐条答**：\n「好，三个问题：一、100 个评测集全量评测要多少 GPU；二、门禁容忍值怎么定；三、怎么发现污染。我按顺序说。」\n\n**一、全量评测 GPU**（假设写出来）\n- 20 万题 × 500 输出 tokens = **1 亿 tokens**。\n- 假设一个 TP=4 的 70B 副本离线大 batch 约 3,000 tokens/s → 1 亿 ÷ 3,000 ≈ 33,000 秒 ≈ 9.3 小时 → × 4 卡 ≈ **37 GPU 小时**。\n- judge：假设 20% 的题（4 万）要 judge，输入约 1,500 tokens → 6,000 万 tokens prefill，假设每副本 2 万 tokens/s → 3,000 秒 × 4 卡 ≈ 3.3 GPU 小时，加上输出约 1.5 → **约 5 GPU 小时**。合计 **约 42 GPU 小时**。\n- 想 35 分钟出结果 → 16 个副本 = **64 卡**。\n- 每周 15 个候选全量 ≈ 630 GPU 小时；200 个 checkpoint 的快速层 ≈ 380 GPU 小时；**合计约 1,000 GPU 小时 / 周，平均 6 张卡**。如果每个 checkpoint 都跑全量，是 8,400，约 50 张卡。\n\n**二、容忍值**\n- 三个来源：**噪声底**（基线重复 5 次的标准差，δ 必须大于它）、**样本量决定的最小可检测差异**、**业务可接受的退步**。\n- 规则：差异置信区间的**下界 < −δ** 才拦。阻塞指标 10–15 个，Bonferroni 校正（0.05 ÷ 15 ≈ 0.0033）或「两次独立重跑都掉」。\n- 例：GSM8K 噪声底 0.4、1,319 题区间 ±2.2 → δ 取 1 分，配对比较，检测不出时标 warn。\n\n**三、发现污染**\n- 反向扫描：评测集 13-gram 放内存，流式扫 15 万亿 tokens，假设 1,000 核约 4 小时。\n- 近重复用 MinHash；改写 / 翻译用嵌入或模型判断，先用 n-gram 缩小候选。\n- 报告「干净子集 vs 全集」；内部评测集用保密、黑名单、金丝雀字符串、轮换预防。\n\n最后问一句：「三个问题里，你最想让我展开哪一个？」",
+   "en": "Restate with numbers first: \"Three questions: how much GPU for a full evaluation of 100 sets, how to set the gate tolerance, and how to detect contamination. I'll take them in order.\"\n\nOne, GPUs, assumptions stated. 200 thousand items times 500 output tokens is 100 million tokens. Assuming a tensor-parallel-4 70B replica does about 3,000 tokens a second in large offline batches, that's about 33,000 seconds, 9.3 hours, times 4 GPUs, about 37 GPU hours. For the judge, assume 20 percent of items, 40 thousand, need one with about 1,500 input tokens, so 60 million prefill tokens; at an assumed 20 thousand tokens a second per replica that's 3,000 seconds times 4 GPUs, about 3.3 GPU hours, plus about 1.5 for output, so about 5. Total about 42 GPU hours. To finish in 35 minutes I need 16 replicas, 64 GPUs. Per week, 15 candidates in full is about 630 GPU hours and 200 quick runs about 380, so about 1,000 GPU hours a week, roughly 6 GPUs on average; running every checkpoint in full would be 8,400, about 50 GPUs.\n\nTwo, the tolerance. Three sources: the noise floor, the standard deviation of five baseline reruns, which delta must exceed; the minimum detectable difference set by sample size; and the regression the business accepts. The rule: block when the lower bound of the difference's interval is below minus delta. Keep 10 to 15 blocking metrics with Bonferroni correction, 0.05 over 15, about 0.0033, or require two independent reruns both to drop. For example GSM8K has a noise floor of 0.4 and an interval of plus or minus 2.2 on 1,319 items, so delta of 1 point with paired comparison, and warn when undetectable.\n\nThree, contamination. Reverse scan: eval-set 13-grams in memory, stream 15 trillion tokens through, about 4 hours on an assumed 1,000 cores. MinHash for near duplicates; embeddings or a model for paraphrases and translations after n-grams narrow candidates. Report clean subset versus full score; for internal sets prevent leaks with secrecy, a blocklist, canary strings and rotation. Then: \"Which of the three would you like me to go deeper on?\""
+  }
+ ],
+ "skeleton": "**一句话主线**：让每一个分数都带着「它有多[[可信]]」一起出现。\n\n**需求**\n- 功能：提交 checkpoint + 套件出分 / 候选 vs 基线给[[置信区间]]和门禁结论 / 评测集[[版本化]]、查污染、可追溯\n- 非功能：快速子集 [[15 分钟]]、全量 3 小时、评测成本 < 训练的 [[1%]]；门禁误报 < [[5%]]；同配置重跑差异在[[噪声底]]内；新快照 [[24 小时]]内扫污染\n\n**实体**：Checkpoint · Benchmark（不可变）· [[EvalSpec]] · EvalRun · [[ItemResult]] · Judge · Gate\n\n**API**：POST /eval-runs 返回 [[202]]；每个分数带 [[ci95]]；/items 钻取[[错题]]；Benchmark 不可变，只能建[[新版本]]\n\n**HLD 三条**\n1. API → 编排器（查缓存、分块）→ 推理池（借用空闲 GPU）→ [[逐题]]结果库；全量约 [[37]] GPU 小时 → [[分层]]\n2. 打分：规则 + [[沙箱]]执行 + judge（只处理约 [[20%]]）；统计[[配对]]比较；门禁\n3. 评测集版本 + 内容哈希；[[污染扫描]]：评测集 [[13-gram]] 进内存，流式扫训练语料\n\n**深挖六个**\n- 成本：快速层每评测集 [[100]] 题，约 1.9 GPU 小时；缓存 key 含[[引擎版本]]；反问「每个 checkpoint 都要评吗」\n- 统计：标准误 [[√(p(1−p)/n)]]；HumanEval [[±7 分]]；配对省 [[4]] 倍题；100 个指标误报概率 [[99.4%]]；关键桶 ≥ [[300]] 题\n- judge：位置偏差双顺序、长度、[[自我偏好]]；一致率区间下界 ≥ [[80%]]；能用规则的不用 judge\n- 可复现：EvalSpec [[哈希]]；与 batch 无关的种子；重复 5 次测[[噪声底]]；[[金丝雀]]回归\n- 防污染：n-gram 抓不到[[改写]]；内部集保密 + 黑名单 + [[轮换]]；报告[[干净子集]]\n- 可观测：逐题落库 + 幂等重试；失败[[不要吞掉]]；门禁[[精确率 / 漏检率]]\n\n**数字**：MMLU [[14,042]] 题、GSM8K 1,319、HumanEval 164；GPT-3 污染用 13-gram；GPT-4 judge 与人一致率 > 80%",
+ "numbers": [
+  {
+   "k": "MMLU 测试集题数",
+   "v": "14,042 题（57 个学科）",
+   "src": "Hendrycks et al., 2021"
+  },
+  {
+   "k": "GSM8K 测试集题数",
+   "v": "1,319 题",
+   "src": "Cobbe et al., 2021"
+  },
+  {
+   "k": "HumanEval 题数",
+   "v": "164 道编程题",
+   "src": "Chen et al., 2021（Codex 论文）"
+  },
+  {
+   "k": "准确率的标准误",
+   "v": "√(p(1−p)/n)；95% 区间 ≈ ±1.96 × 标准误",
+   "src": "二项分布的标准结论"
+  },
+  {
+   "k": "GPT-3 污染分析的匹配粒度",
+   "v": "13-gram 重叠",
+   "src": "Brown et al., 2020（GPT-3 论文）"
+  },
+  {
+   "k": "强 LLM judge 与人类的一致率",
+   "v": "超过 80%，与人类之间的一致率相当；已记录位置偏差、长度偏好、自我偏好",
+   "src": "Zheng et al., 2023（MT-Bench / Chatbot Arena）"
+  },
+  {
+   "k": "配对差异的做法",
+   "v": "报告配对差异和置信区间，比分别报告更窄",
+   "src": "Miller, 2024《Adding Error Bars to Evals》"
+  },
+  {
+   "k": "多重比较的误报概率",
+   "v": "100 个指标各 5%：至少一个误报 1 − 0.95¹⁰⁰ ≈ 99.4%；15 个：约 54%",
+   "src": "概率计算"
+  },
+  {
+   "k": "本题估算：单个分数的区间",
+   "v": "HumanEval（70%）±7 分；GSM8K（80%）±2.2 分；MMLU（70%）±0.76 分",
+   "src": "按上面的标准误公式"
+  },
+  {
+   "k": "本题估算：检测 0.5 分要多少题",
+   "v": "不配对约 6.5 万；配对（不一致率 10%）约 1.5 万",
+   "src": "n = 2p(1−p)(1.96/0.005)²；n = d(1.96/0.005)²"
+  },
+  {
+   "k": "本题估算：一次全量评测",
+   "v": "约 1 亿输出 tokens → 约 37 GPU 小时生成 + 约 5 judge",
+   "src": "假设 20 万题 × 500 tokens、TP=4 副本 3,000 tokens/s"
+  },
+  {
+   "k": "本题估算：快速子集",
+   "v": "每评测集 100 题，约 1.9 GPU 小时",
+   "src": "假设同上；1 万题 × 500 tokens"
+  },
+  {
+   "k": "本题估算：每周评测算力",
+   "v": "分层约 1,000 GPU 小时（约 6 张卡）；全部全量约 8,400（约 50 张卡）",
+   "src": "假设每周 200 个 checkpoint、15 个候选"
+  },
+  {
+   "k": "本题估算：污染扫描耗时",
+   "v": "1,000 核约 4 小时扫 15 万亿 tokens",
+   "src": "假设每核每秒 100 万 tokens"
+  }
+ ],
+ "defs": [
+  {
+   "term": "Benchmark contamination",
+   "zh": "评测题（或答案）出现在训练数据里，导致分数虚高。",
+   "en": "Eval items or answers appear in the training data, inflating scores."
+  },
+  {
+   "term": "LLM-as-judge",
+   "zh": "用一个大模型给另一个模型的回答打分或做成对比较。",
+   "en": "Using an LLM to score or compare another model's responses."
+  },
+  {
+   "term": "Position bias",
+   "zh": "judge 倾向于选择排在前面（或后面）的回答，与内容无关。",
+   "en": "The judge favors an answer because of its position, regardless of content."
+  },
+  {
+   "term": "Self-preference",
+   "zh": "judge 倾向于偏好和自己风格相似的模型输出。",
+   "en": "The judge favors outputs resembling its own model family's style."
+  },
+  {
+   "term": "Pairwise vs pointwise",
+   "zh": "成对是在两个回答里选更好的；打分是给一个回答一个绝对分数。",
+   "en": "Pairwise picks the better of two answers; pointwise gives one answer an absolute score."
+  },
+  {
+   "term": "Confidence interval",
+   "zh": "对真实分数的一个范围估计，表示测量的不确定性。",
+   "en": "A range estimate of the true score expressing measurement uncertainty."
+  },
+  {
+   "term": "Paired comparison",
+   "zh": "两个模型在同一批题上比较，只看答案不一致的题，噪声更小。",
+   "en": "Compare two models on the same items, using only disagreements, giving less noise."
+  },
+  {
+   "term": "Noise floor",
+   "zh": "对同一个模型重复评测得到的分数波动，门禁阈值必须大于它。",
+   "en": "The score variation when re-evaluating the same model; gate thresholds must exceed it."
+  },
+  {
+   "term": "Non-inferiority test",
+   "zh": "只有在有信心「下降至少 δ」时才判定退步，而不是只要低于基线就判。",
+   "en": "Declare a regression only when confident the drop is at least delta, not merely below baseline."
+  },
+  {
+   "term": "Multiple comparisons",
+   "zh": "同时检验很多指标时，纯靠运气就会出现一些显著结果，需要校正。",
+   "en": "Testing many metrics at once produces significant results by chance and needs correction."
+  },
+  {
+   "term": "Canary regression",
+   "zh": "固定旧 checkpoint 定期重跑，分数出历史范围说明评测平台自己变了。",
+   "en": "Periodically rerunning a fixed old checkpoint; a score outside its range means the platform changed."
+  },
+  {
+   "term": "Decontamination",
+   "zh": "训练前把和评测集重叠的文档从训练数据里剔除。",
+   "en": "Removing documents that overlap with eval sets from training data before training."
+  }
+ ],
+ "asks": [
+  {
+   "zh": "你们现在发布门禁的误报和漏报哪个更痛？有没有测过每个指标的噪声底？",
+   "en": "Which hurts more today, false blocks or missed regressions, and have you measured the noise floor of each metric?"
+  },
+  {
+   "zh": "决策主要靠公开 benchmark 还是内部评测集？内部集有没有防泄漏的机制，judge 和人工的一致率多少？",
+   "en": "Do release decisions rest on public benchmarks or internal sets, what protects internal sets from leaking, and what is the judge-human agreement?"
+  }
+ ]
+}

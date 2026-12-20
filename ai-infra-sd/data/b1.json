@@ -1,0 +1,743 @@
+{
+ "id": "b1",
+ "track": "agent",
+ "title": "Agent 运行时与编排",
+ "subtitle": "长任务 · 断点续跑 · 人工审批",
+ "prompt_en": "Design a platform that hosts agents for every team in the company. A run can last a few seconds or several days because it waits for a human approval, and the platform handles a few hundred thousand runs a day.",
+ "prompt_zh": "给公司各团队托管 agent 的运行时平台：一次 run 从几秒到几天（要等人工审批），每天几十万次 run。各团队只写 agent 的逻辑，平台负责跑、存状态、崩了续跑、等人。",
+ "hook": "这题考的不是「会不会用 LangGraph / Temporal」。\n面试官想看三件事：\n\n1. 你知道 agent 的一步是**贵的、不确定的、有副作用的** —— LLM 调用要花钱且重跑结果会变，工具调用可能已经扣了款。所以恢复的核心是「已经做过的不重做」。\n2. 你能把「崩了续跑」翻译成具体机制 —— 每步先落库再往下走、租约 + 心跳、fencing token、等人时释放 worker。\n3. 你知道 agent 特有的失控方式 —— 死循环烧钱、失败塞满上下文、该转人工时还在自己硬撑，并且给每一种配上闸门。\n\n所以整场的主线是：**每一步的结果先存下来，worker 随时可以死；没存下来的才重做，存下来的绝不重做。**",
+ "steps": [
+  {
+   "key": "req",
+   "zh": "开场先报路线：「我先对需求，再列实体和接口，画一下一个 run 怎么走，然后按功能一条条搭高层设计，最后挑几个点深挖。」\n\n### 功能需求（top 3）\n\n1. 调用方（团队的服务或用户）提交一个 run：指定哪个 agent、输入是什么。**立刻拿到 run_id，之后能订阅进度、取结果。**\n2. 平台保证 run 能**跑完**：worker 崩了、机器被回收、发版重启，都从最近一个已完成的步骤接着跑，不从头来。调用方可以取消。\n3. run 可以在中途**等人**（审批、补充信息），一等就是几天；等的时候不占任何 worker。\n\n**Out of scope**：agent 内部怎么写 prompt、工具本身的实现（下一题工具网关）、沙箱执行代码（另一题）、计费结算、多 agent 协作（另一题）。\n\n### 非功能需求（量化）\n\n1. **持久性 / 恢复**：已经完成的步骤不丢、不重做。worker 崩了，**30 秒内**有别的 worker 接手；同一个 run 任何时刻最多一个 worker 在写。\n2. **单任务成本上限**：每个 run 有 token 和美元的硬上限（比如默认 50 万 tokens / 2 美元），到顶必须停，不是「尽量」。死循环最多烧到这个上限。\n3. **工具调用超时与重试预算**：每次工具调用有超时（默认 30 秒）和重试预算（每步最多 2 次、每个 run 最多 20 次）。超时后不知道成没成功的，不许盲重试。\n4. **模型不确定前提下的正确性**：模型输出是不确定的，所以目标不是「永远对」，是**可度量**：结构化输出 schema 合规率 ≥ 99%（含有限次修复重试），过不去的转人工，而不是静默放行。\n5. **规模与可观测**：每天 30 万 run，峰值约 1,000 个同时在跑；每一步有 trace，能回答「这个 run 现在卡在哪、花了多少钱」，查询 < 2 秒。\n\n**Out of scope**：跨 region 强一致；模型输出的内容安全；run 之间的事务（每个 run 自己是一个独立的故事）。\n\n### 规模（先问，再报假设）\n\n- 每天 30 万 run，平均每个 run 约 20 步（一半 LLM 调用、一半工具调用），平均耗时约 60 秒。\n- 其中约 5% 的 run 会等人，平均等 2 天。\n- 估算我先不做，到「要多少 worker」「存多少」这两个决策点再算。",
+   "en": "I'll start by laying out the route: requirements, core entities, the API, a quick look at how one run flows, then build the high-level design one functional requirement at a time, and finish with deep dives.\n\nFunctional. One, a caller submits a run, saying which agent and what input, gets a run id back immediately, and can subscribe to progress and fetch the result later. Two, the platform makes sure the run finishes: if a worker crashes, a machine is reclaimed, or we deploy, the run continues from the last completed step instead of starting over, and the caller can cancel. Three, a run can wait for a human, like an approval, for days, and while it waits it holds no worker. Out of scope: how the agent writes its prompts, how the tools themselves work, code sandboxes, billing, and multi-agent collaboration, which are separate problems.\n\nNon-functional. Durability: completed steps are never lost or redone; when a worker dies, another picks the run up within 30 seconds, and at any moment at most one worker may write to a given run. Cost cap per task: each run has a hard limit on tokens and dollars, say 500 thousand tokens or 2 dollars by default, and an infinite loop can burn at most that. Tool timeout and retry budget: each tool call has a timeout, 30 seconds by default, and a retry budget, at most 2 per step and 20 per run, and when a call times out and we don't know whether it succeeded, we never retry blindly. Correctness under an uncertain model: we can't promise the model is always right, so the target is measurable: structured output must pass its schema at least 99 percent of the time, including a bounded number of repair attempts, and what can't pass goes to a human instead of slipping through. Scale and observability: 300 thousand runs a day, about a thousand concurrent at peak, and every step has a trace so we can answer where a run is stuck and what it cost, in under 2 seconds.\n\nScale assumption: 300 thousand runs a day, about 20 steps per run, half LLM calls and half tool calls, about 60 seconds on average, and about 5 percent of runs wait for a human for 2 days on average. I'll do the math when it changes a decision."
+  },
+  {
+   "key": "ent",
+   "zh": "初版，只列名词，字段到 HLD 落库的时候再补：\n\n- **Agent**：一份可部署的 agent 定义（代码版本 + 工具清单 + 预算上限），属于某个团队。\n- **Run**：agent 的一次执行。有状态：running / waiting_tool / waiting_human / done / failed。\n- **Step**：run 里一个**已完成并落库**的动作（一次 LLM 调用、一次工具调用、一次人工决定）。Run 就是 Step 的有序日志。\n- **Lease**：某个 worker 对某个 run 的「我正在跑」的声明，带过期时间和递增的 fencing token。\n- **Approval**：一个等人的请求，绑定它要批准的具体内容。\n- **Budget**：这个 run 还剩多少 token / 美元 / 步数。\n\n最后这个是 agent 题特有的。普通工作流引擎没有「花钱」这个维度，但 agent 的失控几乎都是从它开始的。",
+   "en": "A first pass, nouns only. Agent is a deployable definition: a code version, a tool list, and budget limits, owned by a team. Run is one execution of an agent, with a state: running, waiting for a tool, waiting for a human, done, or failed. Step is one completed, persisted action inside a run: an LLM call, a tool call, or a human decision. A run is really just an ordered log of steps. Lease is a worker's claim that it is running a particular run, with an expiry and an increasing fencing token. Approval is a request for a human to decide, bound to the exact content being approved. And Budget is what's left of the run's tokens, dollars and steps. That last one is specific to agents: ordinary workflow engines have no notion of spending, but most agent failures start there."
+  },
+  {
+   "key": "api",
+   "zh": "```\nPOST /v1/runs                 {agent, version?, input, budget?, idempotency_key}\n                              -> 202 {run_id, status: \"running\"}\nGET  /v1/runs/{id}            -> {status, step_count, cost, output?, error?}\nGET  /v1/runs/{id}/events     -> SSE, 每条带 id: <seq>；支持 Last-Event-ID 续传\nPOST /v1/runs/{id}/cancel     -> 202\nPOST /v1/approvals/{id}       {decision: approve|reject, payload_hash, comment}\n```\n\n几个要讲出来的点：\n\n- **提交和订阅是两件事**：`POST` 只管把 run 持久化并入队，返回 **202**，几毫秒的事；进度走 **SSE**，因为单向、能穿代理。\n- **租户从 token 取**，不从 body 取。`idempotency_key` 让调用方重试提交不会跑两遍。\n- **断线 / 崩溃后的语义**：每条事件有单调递增的 `seq`。客户端断线重连带 `Last-Event-ID`，服务端从 `seq+1` 补发。**run 本身的续跑和客户端的续订是两个独立的游标**：worker 崩了，run 从最近一个已落库的 step 接着跑；客户端断了，从最近一个收到的 seq 接着看。互不影响。\n- 审批接口要求回传 `payload_hash`：批准的是「这一份」内容，不是「这个 run」。\n- 终态之后事件流发一个 `done` / `failed` 就关闭，结果用 `GET` 取。",
+   "en": "Submit a run with a POST that returns 202 and a run id, get status with a GET, subscribe to progress over server-sent events, cancel with a POST, and decide an approval with a POST that echoes a payload hash. Four points. Submit and subscribe are separate: the POST only persists the run and enqueues it, which takes milliseconds, and progress flows over SSE because it's one-way and passes through proxies. The tenant comes from the token, and an idempotency key means a retried submit doesn't start the run twice. Resume semantics: every event carries a monotonically increasing sequence number, so a client that reconnects sends Last-Event-ID and the server replays from the next one. Run recovery and client recovery are two independent cursors: if a worker crashes, the run continues from the last persisted step; if the client drops, it continues from the last event it saw. And the approval call carries a payload hash, because what's approved is this exact content, not just this run."
+  },
+  {
+   "key": "flow",
+   "zh": "先把「一个 run 的一生」画一遍，后面所有机制都挂在这几步上：\n\n1. **提交**：API 校验、写一行 `runs`（状态 running）、把 run_id 放进队列，返回 202。\n2. **领取**：某个 worker 从队列拿到 run_id，**抢租约**（带 fencing token）。拿不到就放弃。\n3. **执行一步**：worker 读这个 run 的历史（已完成的 step），喂给 agent 的决策逻辑 —— 调模型，得到「下一步做什么」。\n4. **落库再往下**：这一步的结果（模型输出 / 工具返回）**先写进 step 日志**，写成功了，才去做下一步。每一步结束顺手续租约、扣预算、发一条 SSE 事件。\n5. **等待**：需要等人时，写一个 `waiting_human` 状态和 approval，**释放租约和 worker**。人批准后，事件把 run 重新入队。\n6. **结束**：模型说完成，或预算 / 步数到顶，或失败 —— 写终态、发终态事件、释放租约。",
+   "en": "Let me walk through a run's life, since every mechanism hangs off these steps. Submit: the API validates, writes a runs row in running state, enqueues the run id, and returns 202. Claim: a worker takes the run id from the queue and acquires a lease with a fencing token; if it can't, it drops the run. Execute a step: the worker reads the run's completed steps, feeds them to the agent's decision logic, and calls the model to learn what to do next. Persist, then proceed: the result of this step, whether model output or tool output, is written to the step log first, and only after that write succeeds does the next step start. At the end of each step the worker renews the lease, deducts budget, and emits an event. Wait: when the run needs a human, we write a waiting-for-human state and an approval record and release the lease and the worker; the human's decision re-enqueues the run. Finish: the model says it's done, or the budget or step limit is hit, or it fails; we write the terminal state, emit the final event, and release the lease."
+  }
+ ],
+ "hld": [
+  {
+   "fr": "1) 调用方提交 run，立刻拿到 run_id，之后订阅进度、取结果",
+   "zh": "先搭最少的组件让它能跑：\n\n调用方 → **Run API**（鉴权、校验、幂等）→ **Run Store**（Postgres）写一行 run → **任务队列** → **Worker 池** → **模型网关 / 工具网关**。\n\n落库时的字段：`runs(id, tenant, agent, version, state, input_ref, budget_tokens_left, budget_usd_left, steps_left, lease_owner, lease_expiry, fence, created_at)`，加幂等键的唯一索引 `(tenant, idempotency_key)`。\n\n**为什么 API 不直接把 run 跑起来？**\n- run 可能几天，不能挂在一个 HTTP 请求上。\n- 提交的峰值和执行的容量不一样：每天 30 万 run 平均 3.5 个/秒，峰值按 5 倍约 17 个/秒，队列把它抹平。\n- API 层无状态，随便加，发版也不影响在跑的 run。\n\n**先算要多少 worker**（会改设计的估算）：\n- 平均 3.5 run/s × 60 秒 ≈ 210 个同时在跑；峰值 ×5 ≈ 1,000。\n- 一个 worker 同一时间跑一个 run 的话要 1,000 个，不合理。但 agent 的时间 90% 在**等**（等模型 5–20 秒、等工具），CPU 几乎空着。\n- 所以 worker 是**异步的**：一个进程内用 async 并发跑几十个 run，约 30 个 worker 进程就够，每个带 50 个并发槽。\n\n**进度怎么回去**：worker 每完成一步，写 step 日志的同时发事件。API 层的 SSE 连接订阅这个 run 的事件流（Postgres 的 LISTEN/NOTIFY 或一个 pub/sub），按 `seq` 推。客户端断线用 `Last-Event-ID` 从日志补，所以**事件的真相在 step 日志里，pub/sub 只是加速**。",
+   "en": "Minimum to make it work: client, Run API for auth, validation and idempotency, a run store in Postgres, a queue, a worker pool, and the model and tool gateways. A run row holds tenant, agent and version, state, an input reference, remaining token, dollar and step budget, lease owner and expiry, a fencing counter, and a unique index on tenant plus idempotency key.\nWhy doesn't the API just run the agent? A run can last days and can't hang on one HTTP request; submit rate and execution capacity differ, since 300 thousand runs a day is about 3.5 a second, maybe 17 at peak, and the queue smooths it; and the API stays stateless so deploys don't hurt running work.\nCapacity: 3.5 runs a second times 60 seconds is about 210 concurrent runs, about a thousand at a 5x peak. One run per worker would need a thousand workers, but an agent spends about 90 percent of its time waiting on the model or a tool, so workers are async: each process runs dozens of runs concurrently, and about 30 processes with 50 slots each is enough.\nProgress: each completed step writes the step log and emits an event; SSE connections subscribe to that run's stream and push by sequence number. A reconnecting client sends Last-Event-ID and we backfill from the log, so the truth lives in the step log and pub/sub is only an accelerator.",
+   "add": [
+    "client",
+    "api",
+    "runs",
+    "q",
+    "worker",
+    "llm",
+    "tools"
+   ],
+   "edges": [
+    "client>api:202 / SSE",
+    "api>runs:写 run",
+    "api>q:入队",
+    "q>worker:领取",
+    "worker>runs:每步落库",
+    "worker>llm:模型",
+    "worker>tools:工具"
+   ],
+   "choices": [
+    "c_submit",
+    "c_resume"
+   ]
+  },
+  {
+   "fr": "2) 平台保证 run 能跑完：worker 崩了续跑，调用方可以取消",
+   "zh": "核心就一句：**每一步的结果先持久化，再往下走。** 这叫 durable execution。\n\nRun 的真相 = **step 日志**（append-only）。worker 的内存只是缓存，丢了无所谓。\n续跑时，新 worker 读日志，从「最后一个已落库的 step」之后继续决策。\n\n**状态机**（run.state）：\n- `running`：有 worker 在跑（或在队列里等 worker）。\n- `waiting_tool`：一个长工具调用已发出，等回调（比如一个跑 10 分钟的构建）。\n- `waiting_human`：等审批 / 补充信息。\n- `done` / `failed` / `cancelled`：终态。\n状态转移**只通过 step 落库那一次事务**改，不允许 worker 随手 UPDATE。\n\n**引擎怎么选**：Temporal 这类 workflow 引擎帮你做了「历史持久化 + 重放 + 定时器 + 重试」；也可以自己用 Postgres + 队列写。这是第一个大取舍（取舍卡）。\n\n**重放时 LLM 不能重做**：假设 run 已经做到第 12 步，worker 崩了。新 worker 要重建「agent 现在站在哪」。\n- 如果它把 agent 代码从头再跑一遍，第 3 步又去调了一次模型 —— 花钱，而且**输出变了**，后面的分支可能全都变。\n- 所以重放时，凡是调过模型 / 工具的地方，**读日志里存的结果，不重新调用**。只有第 13 步（日志里没有的）才是真的去调。\n这就是 event sourcing 的思路：状态 = 日志的折叠。\n\n**步骤粒度**：一个「step」切多大？太细（每次 token 都存）存储爆；太粗（整个 plan-and-execute 当一步）崩了重做很贵。这里的答案是 **一次 LLM 调用或一次工具调用 = 一步**，见取舍卡。\n\n**取消**：`POST cancel` 只做一件事 —— 在 run 上置 `cancel_requested`。worker 每步之间检查；在跑的工具调用有取消信号就发，没有就等它自然结束，不假装杀掉了。",
+   "en": "The core idea in one sentence: persist each step's result before moving on. That's durable execution.\nThe run's truth is the append-only step log. A worker's memory is just a cache and can be lost. On recovery, a new worker reads the log and continues from after the last persisted step.\nState machine: running, waiting for a tool, waiting for a human, and the terminal states done, failed and cancelled. State changes only in the same transaction that persists a step; workers don't update it ad hoc.\nEngine choice: a workflow engine like Temporal gives you history persistence, replay, timers and retries; or we build it on Postgres and a queue. That's the first big trade-off.\nDuring replay the LLM must not be called again. Say a run reached step 12 and the worker died. If the new worker reruns the agent code from the top, step 3 calls the model again, which costs money and returns different output, so every later branch may change. So on replay, wherever a model or tool was called, read the stored result from the log; only step 13, which isn't in the log, makes a real call. That's event sourcing: state is a fold of the log.\nGranularity: one LLM call or one tool call is one step. Too fine, like storing every token, blows up storage; too coarse, like treating a whole plan as one step, makes crashes expensive.\nCancel just sets cancel-requested on the run. The worker checks between steps; an in-flight tool call gets a cancel signal if it supports one, otherwise we let it finish and don't pretend we killed it.",
+   "add": [
+    "sweeper",
+    "budget"
+   ],
+   "edges": [
+    "sweeper>runs:扫过期租约",
+    "sweeper>q:重新入队",
+    "worker>budget:预扣 / 结算"
+   ],
+   "choices": [
+    "c_engine",
+    "c_granularity"
+   ]
+  },
+  {
+   "fr": "3) run 可以中途等人（审批、补充信息），一等几天，不占 worker",
+   "zh": "**为什么等人是最能暴露设计的需求**：\n\n假设：5% 的 run 要等人，每天 30 万 × 5% = 1.5 万个，平均等 2 天 → 任何时刻有约 **3 万个** run 在 `waiting_human`。\n如果等的时候 worker 在 `await` 一个 Future —— 3 万个协程占着内存和连接，worker 一发版全丢，等了一天的审批白等。\n\n**做法：等人 = 写状态然后退场**\n1. agent 决定「需要审批」，worker 写一条 step：`approval_requested(approval_id, payload_hash, expires_at)`，run.state = `waiting_human`。\n2. worker **释放租约，把这个 run 从内存丢掉**。此刻它不占任何 worker。\n3. **Wake Service**（定时 + 事件）负责两件事：把审批请求通知到人（IM / 邮件 / 工单）；到 `expires_at` 还没人理，触发超时分支（升级给上级，或按策略拒绝）。\n4. 人点了批准，调用 `POST /approvals/{id}`：校验 `payload_hash` 对得上，写一条 step `approval_decided`，把 run 重新入队。\n5. 新 worker 领取，读日志，看到「批准了」，接着往下。\n\n**要点**：\n- 3 万个等待中的 run，在系统里只是 3 万行数据库记录，加 3 万个定时器（按到期时间建索引的一张表，Wake Service 轮询到期的，不是 3 万个内存定时器）。\n- 批准绑定 `payload_hash`：agent 请求批准的是「给供应商 X 付款 500 元」，那么批准只对这一份参数有效。如果等的过程中 agent 的计划变了，hash 对不上，旧批准作废，要重新审批。\n- 超时必须有终局：没有人理的审批不能永远挂着 —— 到期自动拒绝或升级，并写进 trace。",
+   "en": "Waiting for a human is the requirement that exposes the design. Say 5 percent of 300 thousand runs a day wait, that's 15 thousand, for 2 days each, so about 30 thousand runs are in the waiting state at any moment. If a worker held each one as an awaited future, that's 30 thousand coroutines pinning memory, and a deploy would drop all of them.\nSo waiting means writing state and leaving. The agent decides it needs approval, and the worker persists an approval-requested step with an approval id, a payload hash and an expiry, sets the run to waiting for human, releases the lease, and drops the run from memory. A wake service does two things: it notifies the human through chat, email or a ticket, and when the expiry passes with no decision, it triggers the timeout branch, like escalating or auto-rejecting. When the human decides, the approvals call checks the payload hash, writes an approval-decided step, and re-enqueues the run. A new worker picks it up, reads the log, sees the approval, and continues.\nThirty thousand waiting runs are just 30 thousand database rows plus a table of expiry times that the wake service polls; they're not 30 thousand in-memory timers. The approval is bound to the payload hash: if the agent's plan changes while waiting, the hash no longer matches, the old approval is void, and it asks again. And every approval needs an end state; one that nobody answers can't hang forever.",
+   "add": [
+    "timer",
+    "human"
+   ],
+   "edges": [
+    "worker>timer:挂起",
+    "timer>human:通知",
+    "human>timer:批准",
+    "timer>q:唤醒"
+   ],
+   "choices": [
+    "c_hitl",
+    "c_cancel"
+   ]
+  }
+ ],
+ "dives": [
+  {
+   "nfr": "持久性 / 恢复",
+   "focus": [
+    "worker",
+    "runs",
+    "sweeper"
+   ],
+   "q": "worker 在第 7 步中途崩了，怎么保证不重做模型调用、也不出现两个 worker 同时跑一个 run？",
+   "zh": "**先分清两种「崩」**\n\n假设：run R 做到第 7 步，worker A 刚调用了模型，还没写日志就被 OOM 杀了。\n- 日志里只有 1–6 步。第 7 步的模型调用**没有记录**。\n- 新 worker B 接手，看到的世界是「做到第 6 步」，它会重新调用第 7 步的模型。\n- 这一次调用的钱花了两次（A 那次白花了），但**没有任何副作用被重复**，因为模型调用没有副作用。可以接受。\n\n如果第 7 步是**工具调用**（比如给用户退款），A 发出了请求但没来得及记录 —— B 重做就会退两次。\n这就是为什么工具调用的 step 要分成两条日志：`tool_call_started(idempotency_key)` 先落库，再发请求，请求回来再落 `tool_call_finished`。\nB 看到 started 没有 finished，**不是重发，而是拿同一个幂等键去查**（细节在工具网关那题）。\n\n**怎么发现 worker 死了：租约 + 心跳**\n- worker 领取 run 时在 runs 表里写 `lease_owner, lease_expiry = now + 30s`，每步结束或每 10 秒续一次。\n- **租约回收器**定期扫 `state=running AND lease_expiry < now` 的 run，重新入队。\n- 为什么是 30 秒：太短，一次长 GC 或网络抖动就误判；太长，真崩了用户要等。这是一个 RTO 旋钮。\n\n**两个 worker 同时跑：为什么租约不够**\nworker A 没死，只是 GC 停了 40 秒 / 网络分区。租约过期，B 接手了。A 恢复后**以为自己还持有租约**，继续往日志里写第 7 步 —— 和 B 写的第 7 步冲突，状态被写花了。\n\n**fencing token 的解法**（Kleppmann 讲分布式锁时的经典例子）：\n- 每次抢到租约，`fence` 加 1：A 拿到 41，B 接手后拿到 42。\n- 所有对 step 日志和 runs 的写都带 fence：`INSERT step ... WHERE runs.fence = 41`（或 `UPDATE runs SET ... WHERE id=R AND fence=41`）。\n- A 醒来写，fence 已经是 42，写入**被数据库拒绝**。A 发现被拒，立即丢弃这个 run。\n关键：校验放在**存储那一侧**，不放在 worker 自己判断「我还有没有租约」—— 因为 worker 的判断本身可能是过期的。\n\n**重放时的确定性**：重放要求 agent 的决策代码对同样的日志给出同样的下一步。如果代码里直接用 `random()` 或 `now()`，重放就会走偏。解法：这些都变成「step」写进日志（Temporal 把这类约束叫 workflow 的 determinism）。**发版时**也一样 —— 代码改了，旧 run 的日志可能对不上新逻辑，所以 run 要钉在启动时的 `agent.version` 上跑完。\n\n**反过来问一句：这里真的需要 durable 吗？**\n假设 90% 的 run 在 10 秒内结束，只有 3–4 步。对它们，崩了直接整个重跑（成本几美分）比维护日志 + 租约便宜。\n所以可以做**分级**：run 提交时声明 `durability: best_effort | durable`；best_effort 只在内存里跑，崩了由调用方重试；durable 才走完整路径。**但**只要 run 里出现有副作用的工具或等人，就必须升级成 durable。这个升级点要写进 agent 定义，不是靠开发者自觉。\n\n**监控**：看 `lease 回收率`（每小时被回收的 run 数，突增说明 worker 在大面积崩）、`fence 冲突次数`（> 0 说明有 worker 在网络分区里诈尸）、`run 恢复耗时`（从崩到被接手）的 p99。",
+   "en": "First separate the kinds of crash. Say run R reaches step 7, and worker A has just called the model but is killed before writing the log. The log has steps 1 through 6 only. Worker B takes over, sees step 6 as the last, and calls the model for step 7 again. We pay twice for that call, but no side effect was duplicated because a model call has none. That's acceptable.\nIf step 7 is a tool call, like a refund, A may have sent the request without recording it, and B redoing it would refund twice. So a tool step is two log entries: tool-call-started with an idempotency key is persisted first, then the request is sent, then tool-call-finished is persisted. If B sees a started with no finished, it doesn't resend; it queries by the same idempotency key. That's the tool gateway's job.\nHow do we notice a dead worker? A lease plus heartbeat. A worker writes lease owner and expiry, now plus 30 seconds, and renews it each step or every 10 seconds. A sweeper scans for running runs with expired leases and re-enqueues them. Thirty seconds is a trade-off: too short and a long garbage collection pause causes false alarms; too long and real crashes make users wait.\nWhy isn't the lease enough? Worker A isn't dead, it's paused for 40 seconds. The lease expires, B takes over, and A wakes up believing it still holds the lease and writes step 7 over B's. The fix is a fencing token. Each acquisition increments a counter, A gets 41, B gets 42, and every write to the log and the run row carries it, as in update where fence equals 41. When A wakes up, the fence is 42 and the database rejects the write. The check lives on the storage side, because the worker's own belief about its lease can be stale.\nReplay needs determinism: the same log must lead to the same next decision, so calls to random or now are turned into logged steps, which Temporal calls workflow determinism. And on deploys, a run stays pinned to the agent version it started with.\nNow the reverse question: do we really need durability for every run? If 90 percent finish within 10 seconds in 3 or 4 steps, rerunning from scratch after a crash costs cents and is cheaper than maintaining logs and leases. So durability can be tiered: best-effort runs live in memory and the caller retries, durable runs use the full path, and a run must be upgraded to durable the moment it uses a side-effecting tool or waits for a human.\nFor monitoring: lease reclaim rate, where a spike means workers are dying en masse; fence conflicts, where anything above zero means a zombie worker; and p99 recovery time from crash to takeover.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_lease",
+    "c_replay"
+   ]
+  },
+  {
+   "nfr": "单任务成本上限",
+   "focus": [
+    "budget",
+    "worker",
+    "llm"
+   ],
+   "q": "怎么防 agent 死循环把钱烧光？预算到顶以后怎么收尾？",
+   "zh": "**死循环长什么样**\n\n假设：一个「修 bug」的 agent，测试失败 → 改代码 → 又失败 → 又改成原来的样子 → 又失败……\n每一轮调一次 15k tokens 的上下文，几十轮就是几十万 tokens。没有人在盯着，凌晨三点烧了一整夜。\n\n**三道闸，从便宜到贵**\n\n1. **步数上限**：run 级别 `max_steps`（比如 50）。最粗、最便宜，永远有效，是兜底。\n2. **预算上限（token / 美元）**：每次模型调用前**预扣**，调用完按实际结算。预扣的理由：不预扣的话，并发的几个调用可以同时通过检查，一起冲破上限。\n3. **无进展检测**：最近 N 步的「状态指纹」（比如 `工具名 + 参数 hash + 输出 hash`）出现重复，就判定在打转。比如最近 6 步里同一个 `(run_tests, args)` 出现 3 次且输出相同 —— 这是死循环的典型签名。\n\n**到顶了怎么收尾**（不是直接 kill）：\n- 软上限（80%）：给模型的上下文里加一句「预算只剩 20%，请尽快给出当前最好的结果」，并禁用昂贵的工具。\n- 硬上限：run 进入 `failed(budget_exceeded)`，**把已经做出的部分产物保留**（写了一半的补丁、已收集的资料），交给人决定是续费继续还是放弃。\n- 不要静默截断成「看起来完成了」—— 那是把失败伪装成成功。\n\n**预算放哪里**\n- 预算是 **run 状态里的一个计数器**（`budget_tokens_left`），和 step 在同一个事务里扣。不需要单独的预算服务做强一致。\n- 团队级、月度级的预算才需要聚合账本：worker 每步异步上报用量，聚合服务算累计，超了就把该团队的 agent 开关置为暂停。这一层可以**最终一致**，漏几个 run 的钱可以接受，因为 run 级上限已经封顶了每个 run 的损失。\n\n**反过来问一句：这里真的需要一个集中的预算服务吗？**\n不需要。每个 run 自带计数器已经够 —— 最坏损失 = run 上限 × 并发 run 数。1,000 个并发 × 2 美元 = 2,000 美元的理论上限，而且这是所有 run 同时跑满才会出现。团队级账本只负责「别让一个团队每月多花十倍」，它慢几分钟无所谓。\n\n**监控**：每个 agent 版本的**每 run 平均成本和 p99 成本**（p99 突然是均值的 20 倍，说明有死循环）、`budget_exceeded` 的比例、无进展检测触发次数。发新版本时盯这三个数。",
+   "en": "What does a loop look like? Say a bug-fixing agent runs the tests, they fail, it changes the code, they fail again, it reverts the change, and so on. Each round sends a 15k-token context, so dozens of rounds is hundreds of thousands of tokens, and nobody is watching at 3 a.m.\nThree guards, cheapest first. A step limit per run, say 50; crude but it always works, and it's the backstop. A budget in tokens and dollars, reserved before each model call and settled afterward; we reserve because otherwise several concurrent calls can all pass the check and together blow through the cap. And no-progress detection: a fingerprint of the last N steps, like tool name plus argument hash plus output hash; if the same tool call with the same output shows up three times in the last six steps, it's looping.\nWhen a cap is hit we don't just kill the run. At a soft limit, 80 percent, we tell the model the budget is nearly gone and to give its best result now, and we disable expensive tools. At the hard limit the run goes to failed with budget exceeded, but we keep the partial artifacts, like a half-written patch, and hand the decision to a human. We never silently truncate into something that looks complete, because that disguises a failure as a success.\nWhere does the budget live? As a counter in the run state, deducted in the same transaction as the step. A team-level or monthly ledger is a separate aggregate that workers report to asynchronously, and it can be eventually consistent, because the per-run cap already bounds the loss per run.\nAnd the reverse question: do we need a central budget service? No. Worst-case loss is the run cap times concurrent runs, so a thousand concurrent runs at 2 dollars is a 2,000 dollar theoretical ceiling, and the team ledger only prevents a team from spending ten times more per month, so it can lag by minutes.\nMonitoring: average and p99 cost per run per agent version, where a p99 twenty times the mean signals loops; the share of runs ending in budget exceeded; and how often no-progress detection fires. I watch those three whenever a new version ships.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_budget"
+   ]
+  },
+  {
+   "nfr": "工具调用超时与重试预算",
+   "focus": [
+    "worker",
+    "tools"
+   ],
+   "q": "工具调用超时了，怎么重试才不重复副作用？失败的结果怎么喂回模型，又不把上下文弄脏？",
+   "zh": "**先分三类失败**\n\n| 类型 | 例子 | 处理 |\n|---|---|---|\n| 明确没执行 | 400 参数错、连接被拒绝、鉴权失败 | 可以重试（参数错就别重试，喂回模型改） |\n| 明确执行了 | 200 + 结果 | 记 step，继续 |\n| **不知道**成没成功 | 超时、连接中途断开 | **不许盲重试** |\n\n第三类最危险：假设工具是「创建工单」，请求发出去 30 秒没回。工单可能已建好，也可能没有。\n- 盲重试 → 可能两张工单。\n- 不重试直接报失败 → 可能漏了一张。\n正确做法：发请求前先把 `tool_call_started(idempotency_key)` 落库；超时后**用同一个幂等键查状态**（工具网关支持「按幂等键查结果」）；查到「成功」就当成功，查到「没执行」才重发；工具不支持查询的，标 `unknown`，**转人工**，不猜。\n\n**重试预算**\n- 每次调用有超时（默认 30 秒，可按工具覆盖）。\n- 每步最多重试 2 次，指数退避加抖动；每个 run 重试总数最多 20 次。\n- 为什么要 run 级总预算：下游整个挂了的时候，每步重试 2 次，50 步就是 150 次调用 —— 重试风暴会把一个半死的下游彻底压死。预算到了就别再试，直接让 run 进入 `waiting_tool` 退避等待或失败。\n\n**失败怎么喂回模型，又不污染上下文**\n假设：工具返回 8,000 行 Java 堆栈。原样塞进上下文：\n- 花钱（每一轮都要重新读这 8k tokens，且之后的每一步都带着它）。\n- 把有用信息淹没，模型更容易跑偏。\n- 工具返回里可能夹带指令（prompt injection），直接进上下文是个口子。\n\n做法：\n1. 失败**结构化**：`{error_type: timeout|validation|not_found|permission|internal, retryable: bool, message: \"<=300 字\", hint}`，由运行时包装，不是让模型读原始报错。\n2. 原始的完整输出存进**产物存储**，上下文里只放摘要 + 引用 `ref://...`；模型真需要细节，有一个 `read_artifact(ref, range)` 工具可以按需取。\n3. 同一个错误重复出现，不是再塞一遍，而是合并成「同样的错误已出现 3 次」，并作为无进展检测的输入。\n4. 失败的尝试**不从日志里删**（trace 需要），但在**构造下一轮上下文**时可以折叠。日志是真相，上下文是视图。\n\n**什么时候必须转人工**：下列任一：unknown 状态且工具有副作用；`permission` 类错误（agent 不该自己想办法绕）；同一步重试预算耗尽；涉及金额 / 删除 / 对外发送的步骤失败。转人工 = `waiting_human`，带上完整 trace 链接，不是丢一句「失败了」。\n\n**监控**：每个工具的超时率、`unknown` 状态的 run 数（应该接近 0，涨了要报警）、重试占总调用的比例。",
+   "en": "Three kinds of failure. Clearly not executed, like a 400, a refused connection or an auth failure: retry is fine, though a validation error should go back to the model to fix. Clearly executed: record the step and go on. And unknown, like a timeout or a connection dropped mid-flight: never retry blindly.\nThe third is the dangerous one. Say the tool creates a ticket and the request gets no answer in 30 seconds. The ticket may exist or not. Blind retry may create two; giving up may miss one. So before sending, we persist tool-call-started with an idempotency key. After a timeout we query the status using the same key. If it succeeded, we treat it as success; if it didn't run, we resend; if the tool can't answer queries, we mark it unknown and hand it to a human instead of guessing.\nRetry budget: a timeout per call, 30 seconds by default; at most 2 retries per step with exponential backoff and jitter; at most 20 retries per run. The run-level total matters because when a downstream is down, 2 retries on each of 50 steps is 150 calls, a retry storm that finishes off a half-dead service. When the budget is spent, back off or fail.\nFeeding failures back without polluting context. Say a tool returns 8,000 lines of Java stack trace. Pasting it raw costs money every turn, buries the useful signal, and may carry injected instructions. So we wrap the failure in a structured error with a type, a retryable flag, and a short message of at most 300 characters. The full output goes to artifact storage and the context holds a summary and a reference, with a read-artifact tool for when the model really needs details. A repeated error is merged into one line saying it happened three times, which also feeds loop detection. And failed attempts stay in the log because traces need them, but are folded when building the next context: the log is the truth, the context is a view.\nWhen must it go to a human? An unknown outcome from a side-effecting tool; permission errors, since the agent shouldn't route around them; an exhausted retry budget on a step; and failures on steps involving money, deletion or outbound messages. Handing off means the waiting-for-human state with a link to the full trace, not just a note saying it failed.\nMonitoring: timeout rate per tool, the count of runs in an unknown state, which should be near zero and alert when it rises, and retries as a share of all calls.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_toolretry",
+    "c_fail2model"
+   ]
+  },
+  {
+   "nfr": "模型不确定前提下的正确性",
+   "focus": [
+    "worker",
+    "llm"
+   ],
+   "q": "模型输出不符合 schema 怎么办？怎么把「合规率 ≥ 99%」变成能量的指标，什么时候该转人工？",
+   "zh": "**为什么不能承诺「永远对」**\n模型输出是概率的。同样的输入两次可能不同；换一个模型版本可能整体变好、局部变坏。\n所以目标要写成**可度量**的：「agent 每个结构化步骤的输出，在最多 2 次修复重试之后，schema 合规率 ≥ 99%」。\n\n**三层防线，成本从低到高**\n\n1. **预防**：能用 constrained decoding / 结构化输出（让引擎约束只能生成合法 JSON）就用，把大部分问题从源头消掉。不支持的模型用「JSON 示例 + schema 描述」提示，并把 temperature 压低。\n2. **校验**：运行时对每个结构化输出做 JSON Schema 校验 + 业务规则校验（金额 ≥ 0、日期在范围内、枚举值存在）。**校验失败本身是一个 step**，记日志。\n3. **修复重试**：把**精确的校验错误**（「字段 `amount` 应该是数字，收到字符串」）喂回模型，让它改。最多 2 次。注意：这个修复对话只保留最后一次的错误，不把前两次失败的完整输出堆在上下文里（和上一个深挖同一个原则）。\n\n**过不去怎么办 —— 转人工的明确条件**\n- 修复预算耗尽仍不合规。\n- 业务规则校验通不过且无法自动修复（比如金额和订单对不上）。\n- 模型自己输出了低置信 / 「我不确定」的信号，且这一步有副作用。\n- 转人工的 run 带着：原始输入、失败的输出、校验错误。人修正后，这份数据**回流成评测集**。\n\n**怎么量**\n- 每个 agent 版本、每个结构化步骤类型：首次合规率、修复后合规率、转人工率。\n- 离线：一个固定的评测集（几百条真实输入 + 期望的结构），每次改 prompt / 换模型版本跑一遍，**回归了不许发布**。\n- 在线：影子对比（新版本跑一份不生效的副本）+ 小流量灰度。\n\n**反例（为什么只看平均会骗人）**：假设总合规率 99.2%，但「退款单」这一类是 91%、占 3% 的流量 —— 平均看着达标，退款这块其实不能用。所以要**按步骤类型分桶**看。\n\n**为什么这是运行时平台的事而不是各 agent 自己的事**：每个团队自己写校验 + 重试，一定有人漏掉、有人无限重试。平台把「校验 → 修复 → 预算 → 转人工」做成统一的步骤类型，团队只提供 schema 和业务规则。",
+   "en": "We can't promise the model is always right: output is probabilistic, and a new model version can improve overall while regressing locally. So the goal is measurable: for each structured step, schema compliance of at least 99 percent after at most 2 repair attempts.\nThree layers, cheapest first. Prevention: where possible use constrained decoding or structured-output modes so the engine can only produce valid JSON; otherwise use a schema in the prompt and low temperature. Validation: the runtime validates every structured output against its JSON Schema plus business rules, like amounts not negative and enum values existing, and a failed validation is itself a logged step. Repair: feed the precise validation error back to the model, like the amount field should be a number but a string was received, for at most 2 tries, keeping only the latest error in context rather than stacking earlier failed outputs.\nWhen does it go to a human? When the repair budget is exhausted; when a business rule fails and can't be fixed automatically, like an amount that doesn't match the order; or when the model signals low confidence on a step with side effects. The handoff carries the original input, the failed output and the validation error, and after a human fixes it, that example flows back into the eval set.\nHow do we measure? Per agent version and per structured step type: first-pass compliance, post-repair compliance, and escalation rate. Offline, a fixed eval set of a few hundred real inputs with expected structures runs on every prompt change or model upgrade, and a regression blocks release. Online, shadow runs and a small canary.\nWhy averages lie: if overall compliance is 99.2 percent but refund forms are 91 percent and 3 percent of traffic, the average looks fine while that step type is unusable. So we bucket by step type.\nAnd why is this the platform's job? If every team writes its own validation and retry loop, someone forgets and someone retries forever. The platform makes validate, repair, budget and escalate a standard step type, and teams only supply the schema and rules.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_schema"
+   ]
+  },
+  {
+   "nfr": "规模与可观测",
+   "focus": [
+    "runs",
+    "blob",
+    "trace"
+   ],
+   "q": "每步都落库，存储扛得住吗？上下文越来越长怎么办？怎么知道平台正常、慢在哪？",
+   "zh": "**先算存储**（会改设计的估算）\n\n- 每天 30 万 run × 20 步 = **600 万 step/天**，平均约 70 step/s，峰值按 5 倍约 350/s。Postgres 写这个量没压力。\n- 关键是每条 step **存多大**。假设一次 LLM 调用的完整 prompt 平均 20k tokens ≈ 80 KB：\n  - 每步都存完整 prompt：600 万 × 80 KB ≈ **480 GB/天**，一年 175 TB。不可取。\n  - 只存「这一步的**输出**（模型回复 / 工具返回）约 2–5 KB」+ 引用：600 万 × 4 KB ≈ **24 GB/天**。\n- 因为 prompt 可以**从日志重建**：prompt = 系统提示 + 前面所有 step 的输出（再按压缩策略取视图）。不用存，需要时算。\n- 大块内容（网页全文、文件、长工具输出）放对象存储，step 里只放引用和 hash。\n\n**冷热分层**：run 终态后 7 天内留在 Postgres 方便查；之后按月分区归档到对象存储（Parquet），trace 查询走归档。热库只剩在跑的 + 最近的 + 3 万个 waiting 的，量级是几十 GB 而不是几十 TB。\n\n**上下文窗口管理**\n假设一个 run 到第 40 步，日志累计 150k tokens，模型窗口放不下或太贵（每一步都重新读 150k）。\n- **分层视图**：固定部分（系统提示、任务目标、关键约束）永远保留；最近 K 步（比如 8 步）原文；更早的折叠成**滚动摘要**（由一个便宜的模型生成，摘要本身也是一个 step 存起来，保证重放时不重新生成）；大块工具输出只留引用。\n- **摘要会丢信息**，所以关键事实（用户明确说过的约束、已确认的 ID）要显式提到「笔记」里 pin 住，不依赖摘要碰巧留下。\n- 对有 prompt cache 的模型，**前缀要稳定**：只往后追加、不改前面，缓存命中率才高。每步都重写摘要会把缓存打掉 —— 所以压缩要「攒到阈值再压一次」，不是每步压。\n\n**可观测：一个 run 一条 trace**\n- 每个 step 是一个 span：`run_id, step_no, kind(llm|tool|human), model/tool, tokens_in/out, cost, latency, outcome, fence`。run_id 是 trace id。\n- 能回答的问题：这个 run 现在在哪、花了多少、哪一步最慢；**平台级**：每个 agent 版本的成功率 / p50 p99 耗时 / 每 run 成本。\n- **平台自己健康的四个指标**：队列等待时间（提交到被领取，p99 应 < 几秒）、租约回收率、`waiting_human` 的老化分布（最老的等了多久，超过 SLA 报警）、模型 / 工具网关的错误率。\n- 怎么知道「慢在哪」：把 run 总耗时拆成「排队 + 模型 + 工具 + 等人」，**等人的时间单独剔掉**，不然平均耗时全被审批拉长。\n\n**反过来问一句：全量存每一步真的需要吗？** 对调试和审计需要，对 99% 成功的 run 价值很低。可以对成功且低风险的 run 在终态后只保留摘要和成本，把 step 明细的保留期缩短；有副作用、失败、转人工的 run 全量保留。",
+   "en": "Storage first, since it changes the design. 300 thousand runs a day times 20 steps is 6 million steps a day, about 70 a second, maybe 350 at peak, which is easy for Postgres. The question is how big each step is. If a full prompt averages 20 thousand tokens, about 80 kilobytes, storing it at every step is about 480 gigabytes a day, 175 terabytes a year; not viable. If we store only the step's output, the model reply or tool result at 2 to 5 kilobytes, plus references, it's about 24 gigabytes a day. We can do that because the prompt is reconstructible: system prompt plus the outputs of earlier steps, viewed through the compaction policy. Big blobs like web pages and files go to object storage, with a reference and a hash in the step. For hot and cold: after a run ends, keep it in Postgres for 7 days, then archive monthly partitions to object storage as Parquet. The hot database then holds only running runs, recent ones, and the 30 thousand waiting ones, tens of gigabytes rather than tens of terabytes.\nContext management. Say a run is at step 40 with 150 thousand tokens of history; it doesn't fit or it's too expensive to reread every step. Use layered views: a pinned part, with the system prompt, goal and key constraints; the last K steps verbatim, say 8; older steps folded into a rolling summary produced by a cheap model, which is itself stored as a step so replay doesn't regenerate it; and big tool outputs kept as references. Summaries lose information, so key facts like user constraints and confirmed IDs are pinned explicitly. And with prompt caching, the prefix should be stable, only appended to; rewriting the summary every step kills cache hits, so compact once when a threshold is reached.\nObservability: one trace per run, each step a span with step number, kind, model or tool, tokens, cost, latency, outcome and fence. We can answer where a run is, what it cost and what's slow, and at platform level success rate, p50 and p99 duration and cost per run per agent version. Four platform health signals: queue wait from submit to claim; lease reclaim rate; the age distribution of waiting-for-human runs; and gateway error rates. To see where time goes, split into queue, model, tool and human wait, and exclude human wait, otherwise approvals dominate the average.\nReverse question: do we need to keep every step for every run? For debugging and audit yes, but for the 99 percent successful low-risk runs the value is low. After a terminal state we can keep only a summary and cost for those and shorten retention, while runs with side effects, failures or escalations keep full detail.",
+   "add": [
+    "blob",
+    "trace"
+   ],
+   "edges": [
+    "worker>blob:大产物",
+    "worker>trace:span / 成本"
+   ],
+   "choices": [
+    "c_ctx"
+   ]
+  }
+ ],
+ "final": {
+  "zh": "**终版**：调用方 → Run API（鉴权、幂等、202）→ Run Store（run 状态 + append-only step 日志，真相在这里）→ 任务队列 → 异步 Worker 池（抢租约 + fencing token，每步先落库再往下走，预扣预算，调模型网关 / 工具网关）。\n租约回收器把崩掉的 run 重新入队，新 worker 读日志续跑，重放时模型调用读历史结果、工具调用用幂等键查询。\n等人 = 写 approval 并释放 worker，Wake Service 通知、计时、批准后重新入队，批准绑定 payload hash。\n大产物进对象存储，每步一个 trace span；预算 + 步数 + 无进展检测三道闸防死循环，校验 → 修复 → 转人工是统一的步骤类型。",
+  "en": "Final design: the caller goes through the Run API for auth, idempotency and a 202; the run store holds run state and an append-only step log, which is the source of truth; a queue feeds an async worker pool that takes a lease with a fencing token, persists each step before moving on, reserves budget, and calls the model and tool gateways. A sweeper re-enqueues runs whose workers died, and a new worker continues from the log: on replay, model calls read stored results and tool calls are checked by idempotency key. Waiting for a human means writing an approval and releasing the worker; a wake service notifies, times out, and re-enqueues on decision, with the approval bound to a payload hash. Large artifacts go to object storage, every step emits a trace span, and three guards, step limit, budget and no-progress detection, stop loops, while validate, repair and escalate is a standard step type.",
+  "levels": [
+   {
+    "lvl": "Mid",
+    "t": "能把六步走完；知道 run 要持久化、worker 无状态；提交返回 202 + SSE 订阅；能说出工具调用要设超时和重试上限。"
+   },
+   {
+    "lvl": "Senior",
+    "t": "每步先落库再往下，重放时模型调用读历史不重做；租约 + 心跳 + fencing token 解释清为什么只靠租约不够；等人 = 写状态并释放 worker；失败结构化喂回、大输出放引用；预算预扣 + 步数 + 无进展三道闸；算出存的是输出不是 prompt。"
+   },
+   {
+    "lvl": "Staff",
+    "t": "从成本和风险出发：对 durable 反问「短 run 真的需要吗」并做分级；对预算服务反问「run 自带计数器够不够」；把 schema 合规率做成按步骤类型分桶的指标并接评测集回归；讲清 Temporal 与自研的边界（确定性约束、版本钉死、团队自己的运维能力）；转人工的明确条件和 trace 回流。"
+   }
+  ]
+ },
+ "choices": {
+  "c_submit": {
+   "q": "一个可能跑几天的 run，提交接口怎么设计？",
+   "bad": {
+    "t": "同步：POST 一直挂着，跑完才返回",
+    "why": "run 平均 60 秒、有的几天，HTTP 连接和网关超时撑不住；API 一发版，所有在跑的 run 一起死。"
+   },
+   "good": {
+    "t": "202 + run_id，调用方轮询 GET",
+    "why": "解耦了提交和执行，简单可靠。但轮询要么延迟高（5 秒一次）、要么打爆 API（1,000 个并发 run 每秒各轮询一次就是 1,000 QPS 的空转）。"
+   },
+   "great": {
+    "t": "202 + SSE 订阅进度 + 轮询兜底",
+    "why": "提交只管持久化和入队，几毫秒；进度走 SSE 推，事件带 seq；SSE 断了就退化成 GET 查状态。结果的真相在 Run Store，推送只是加速。"
+   },
+   "pick": "提交和订阅是两件事：前者要可靠，后者只要尽力而为，但要能续上。"
+  },
+  "c_resume": {
+   "q": "客户端的 SSE 断了、或者 API 实例挂了，进度怎么续？",
+   "bad": {
+    "t": "重连后从头重放所有事件，或者只推新的",
+    "why": "从头重放：长 run 几百条事件每次重连都发一遍；只推新的：断线期间的事件永远丢了，UI 显示的状态和真实不一致。"
+   },
+   "good": {
+    "t": "事件带 seq，重连带 Last-Event-ID，从内存缓冲补发",
+    "why": "能补上短暂断线。但 API 实例挂了，缓冲跟着没了，补不全。"
+   },
+   "great": {
+    "t": "事件以 step 日志为准，seq = 日志序号；补发直接读日志",
+    "why": "任何 API 实例都能从日志补出 seq+1 之后的事件，pub/sub 只负责实时加速。run 的续跑游标（最近已落库的 step）和客户端的续订游标（最近收到的 seq）是两个独立游标。"
+   },
+   "pick": "事件流的真相放在持久化的日志里，推送通道可以丢。"
+  },
+  "c_engine": {
+   "q": "durable execution 用 Temporal 这类引擎，还是自己用数据库 + 队列写状态机？",
+   "bad": {
+    "t": "每个 agent 团队自己写崩溃恢复",
+    "why": "几十个团队各写一套：有人没落库，有人忘了租约，有人无限重试。出了事没人知道自己的 run 能不能续。"
+   },
+   "good": {
+    "t": "平台用 Postgres + 队列自研状态机",
+    "why": "完全可控：状态、预算、审批、SSE 事件都在自己的表里，一个事务搞定；成本是要自己实现租约、定时器、重放、版本钉死，工程量约几个人月，且每一个都可能写出并发 bug。"
+   },
+   "great": {
+    "t": "按需求选：agent 逻辑是动态循环（LLM 决定下一步）、历史会很长，核心自研薄层；已有 Temporal 的团队可以把它当底座",
+    "why": "Temporal 给了历史持久化、重放、定时器、重试，但它要求 workflow 代码是确定性的，历史有大小上限（要 continue-as-new），agent 的动态图要小心适配。自研的薄层只做：step 日志 + 租约 + 定时器 + 预算，核心不超过几张表。"
+   },
+   "pick": "不要二选一：先问团队有没有人能运维 Temporal，再问 agent 的控制流有多动态。"
+  },
+  "c_granularity": {
+   "q": "一个 step 切多大？",
+   "bad": {
+    "t": "每个 token / 每个流式 chunk 存一次",
+    "why": "每个 run 的输出 300 tokens 就是 300 条记录，一天 600 万 step 变成几十亿行，写放大没有收益 —— 崩了的话这一步重新调一次模型而已。"
+   },
+   "good": {
+    "t": "一次 LLM 调用 / 一次工具调用 = 一步",
+    "why": "崩了最多重做一次调用（几美分）。日志量可控：每天约 600 万 step。"
+   },
+   "great": {
+    "t": "按「重做的代价」和「副作用」决定粒度",
+    "why": "纯模型调用可以粗（重做只花钱）；有副作用的工具调用拆成 started / finished 两条；一个很长的工具（跑 10 分钟的构建）自己上报检查点。整个 plan-and-execute 当一步则不行：崩在第 9 个子任务就全部重做。"
+   },
+   "pick": "粒度取决于崩了之后要付出什么：纯花钱可以粗，有副作用必须细。"
+  },
+  "c_hitl": {
+   "q": "run 要等人审批，可能几天，怎么等？",
+   "bad": {
+    "t": "worker 里 await，一直占着协程 / 连接",
+    "why": "每天 1.5 万个、平均等 2 天，任何时刻约 3 万个 run 占着内存；worker 一发版全丢，等了一天的审批作废。"
+   },
+   "good": {
+    "t": "轮询：run 回队列，每隔几分钟醒来看有没有批准",
+    "why": "不占 worker，但 3 万个 run 每 5 分钟醒一次是 100 次/秒的空转，每次还要抢租约、读日志。"
+   },
+   "great": {
+    "t": "写 waiting_human + approval，释放 worker；事件驱动唤醒；批准绑定 payload hash，超时有终局",
+    "why": "等待中的 run 只是数据库里的一行；审批决定到来才入队；到期由 Wake Service 查到期表触发升级 / 拒绝；hash 不匹配则旧批准作废。"
+   },
+   "pick": "等人的 run 不应该占任何运行时资源，只占一行数据。"
+  },
+  "c_cancel": {
+   "q": "用户点了取消，在跑的 run 怎么停？",
+   "bad": {
+    "t": "直接杀 worker 进程",
+    "why": "同一个进程上还有几十个别的 run 一起死；正在进行的工具调用（比如转账）状态不明，留下 unknown。"
+   },
+   "good": {
+    "t": "在 run 上置 cancel 标志，worker 每步之间检查",
+    "why": "不伤其他 run，边界干净。但一个 10 分钟的工具调用期间没人检查，取消要等 10 分钟。"
+   },
+   "great": {
+    "t": "协作式取消：标志 + 给在跑的调用发取消信号 + 已完成的副作用走补偿",
+    "why": "支持取消的工具收到信号立刻停；不支持的等它结束，并如实标记「取消请求时工具仍在执行」；已有副作用的步骤（已创建的资源）由 agent 声明的补偿动作处理，补偿本身也是 step。"
+   },
+   "pick": "取消不是杀进程，是在每个边界上都能安全停下，并诚实地说明停在了哪里。"
+  },
+  "c_lease": {
+   "q": "怎么保证同一个 run 任何时候只有一个 worker 在写？",
+   "bad": {
+    "t": "不加锁，靠队列「一条消息只投一次」",
+    "why": "队列只保证至少一次，超时后会重投。worker 慢了 40 秒，同一个 run 就有两个 worker 同时在跑，两份相同的第 7 步写进日志。"
+   },
+   "good": {
+    "t": "租约 + 心跳，过期后别的 worker 接手",
+    "why": "能发现死掉的 worker。但没死的 worker（GC 停顿 / 网络分区）醒来后还以为自己持有租约，继续写，和接手者冲突。"
+   },
+   "great": {
+    "t": "租约 + 递增的 fencing token，写入时由存储校验",
+    "why": "每次抢租约 fence+1，所有写都带 fence，数据库 WHERE fence = ? 拒绝过期持有者。校验放在存储侧而不是 worker 自己判断。"
+   },
+   "pick": "租约只能解决「谁来接手」，fencing 才解决「旧的那个别再写」。"
+  },
+  "c_replay": {
+   "q": "worker 崩了，新 worker 重建 run 状态时，已经调过的 LLM 怎么办？",
+   "bad": {
+    "t": "从头把 agent 代码再跑一遍",
+    "why": "第 3 步又调一次模型：重复花钱，而且输出会变，后面的分支全不一样。run 越长越贵。"
+   },
+   "good": {
+    "t": "每步结果存下来，重放时读存好的结果",
+    "why": "不重复调用，状态一致。但代码里直接用了 random / now / 外部读取的地方还是会让重放走偏。"
+   },
+   "great": {
+    "t": "event sourcing：状态 = 日志的折叠；非确定性来源也记成 step；run 钉死在启动时的 agent 版本",
+    "why": "决策代码对同样的日志必须给出同样的下一步（Temporal 称 workflow determinism）；random、时间、外部读取都写进日志；发版后旧 run 用旧版本代码跑完。"
+   },
+   "pick": "重放要的是确定性，而 LLM 天生不确定，所以只能「读结果、不重算」。"
+  },
+  "c_budget": {
+   "q": "怎么防止 agent 死循环把钱烧光？",
+   "bad": {
+    "t": "只设一个全局月度预算",
+    "why": "单个 run 凌晨死循环烧一晚上，月底才发现；一个 run 的损失没有上限。"
+   },
+   "good": {
+    "t": "每个 run 一个 max_steps",
+    "why": "最便宜、永远有效。但步数不等于钱：50 步 × 每步 100k tokens 的 run 比 500 步 × 1k tokens 的贵得多。"
+   },
+   "great": {
+    "t": "run 级 token / 美元预扣 + 步数上限 + 无进展检测；软上限提示收尾，硬上限保留产物转人工",
+    "why": "预算是 run 状态里的计数器，和 step 同事务扣；团队级账本最终一致即可。最坏损失 = run 上限 × 并发数。"
+   },
+   "pick": "每个 run 自己封顶，比一个中心的预算服务更可靠、更便宜。"
+  },
+  "c_toolretry": {
+   "q": "工具调用超时了，不知道成没成功，怎么办？",
+   "bad": {
+    "t": "自动重试，直到成功",
+    "why": "「创建工单」第一次其实成功了，重试两次得到三张工单；下游已经半死时重试风暴把它彻底压垮。"
+   },
+   "good": {
+    "t": "只对幂等工具重试，非幂等的直接报失败",
+    "why": "不会重复副作用。但把「可能其实成功了」当失败，用户以为没建，之后又手动建一张。"
+   },
+   "great": {
+    "t": "started 先落库 + 幂等键；超时后按键查状态；查不到结果就标 unknown 转人工；每步和每 run 都有重试预算",
+    "why": "成功 / 没执行都能确定的自动处理，不能确定的不猜。预算兜住重试风暴。"
+   },
+   "pick": "超时不是失败，是「不知道」。不知道的事情不要靠重试来赌。"
+  },
+  "c_fail2model": {
+   "q": "工具失败了，怎么告诉模型又不污染上下文？",
+   "bad": {
+    "t": "把原始报错 / 堆栈整段塞回对话",
+    "why": "8,000 行堆栈：之后每一轮都重新读这 8k tokens，花钱、淹没关键信息，返回里夹带的指令还可能当成命令执行。"
+   },
+   "good": {
+    "t": "截断到前 N 个字符再塞回去",
+    "why": "省钱了。但截断位置随机，可能正好切掉真正的原因；而且重复的错误一次次累积。"
+   },
+   "great": {
+    "t": "结构化错误（类型 / 可重试 / 短消息）+ 完整输出放产物存储只留引用 + 同类错误合并计数 + 构造下一轮上下文时折叠失败尝试",
+    "why": "日志里保留完整失败（trace 要用），上下文是它的一个视图。合并计数同时喂给无进展检测。"
+   },
+   "pick": "日志是真相，上下文是视图：失败要全记，但不必全给模型看。"
+  },
+  "c_ctx": {
+   "q": "历史越来越长，上下文窗口怎么管？",
+   "bad": {
+    "t": "超了就把最旧的消息截掉",
+    "why": "最旧的恰恰是任务目标和用户给的约束，截掉后 agent 忘了自己在干什么。"
+   },
+   "good": {
+    "t": "滚动摘要：旧历史让模型总结成一段",
+    "why": "能压缩。但摘要有损；每步重写摘要会让 prompt cache 的前缀失效，成本反而涨。"
+   },
+   "great": {
+    "t": "分层视图：pin 住目标和约束 + 最近 K 步原文 + 阈值触发的摘要（摘要自己也存成 step）+ 大输出放引用",
+    "why": "关键事实显式 pin，不指望摘要碰巧留下；攒到阈值才压一次，保住缓存前缀；摘要存进日志，重放时不重新生成。"
+   },
+   "pick": "压缩是对上下文这个「视图」做的，日志本身永远完整。"
+  },
+  "c_schema": {
+   "q": "模型输出不符合 schema 怎么办？",
+   "bad": {
+    "t": "提示词里写「请输出合法 JSON」，然后直接解析",
+    "why": "合规率取决于运气，一个版本更新可能从 99% 掉到 93% 而没人发现；解析失败就整个 run 失败。"
+   },
+   "good": {
+    "t": "校验 + 无限重试直到合规",
+    "why": "最终大多合规。但没有上限：坏输入会把一个 run 的预算全吃掉；而且每次把前几次的失败输出都堆进上下文。"
+   },
+   "great": {
+    "t": "constrained decoding 预防 + schema 与业务规则校验 + 最多 2 次带精确错误的修复 + 合规率按步骤类型分桶度量 + 过不去转人工并回流评测集",
+    "why": "目标写成可度量的指标，并接离线评测集做发布回归。"
+   },
+   "pick": "模型不确定时，不追求永远对，追求「对的比例可度量、错的有去处」。"
+  }
+ },
+ "diagram": {
+  "w": 1040,
+  "h": 620,
+  "nodes": [
+   {
+    "id": "client",
+    "label": "调用方",
+    "sub": "服务 / 用户",
+    "x": 80,
+    "y": 320,
+    "kind": "actor",
+    "info": "团队的服务或用户。提交 run、订阅进度、取消、取结果。只知道 run_id，不知道背后哪个 worker 在跑。"
+   },
+   {
+    "id": "api",
+    "label": "Run API",
+    "sub": "202 · SSE · 幂等",
+    "x": 280,
+    "y": 320,
+    "kind": "svc",
+    "info": "无状态。鉴权、校验、幂等键去重；POST 只写 run 并入队，返回 202；SSE 按 seq 从 step 日志补发事件，支持 Last-Event-ID。"
+   },
+   {
+    "id": "runs",
+    "label": "Run Store",
+    "sub": "Postgres",
+    "x": 490,
+    "y": 90,
+    "kind": "db",
+    "info": "runs: id, tenant, agent, version, state, budget_tokens_left, budget_usd_left, steps_left, lease_owner, lease_expiry, fence, cancel_requested\nsteps(append-only): run_id, seq, kind(llm|tool|human), output_ref, tokens, cost, idem_key, fence\napprovals: id, run_id, payload_hash, expires_at, decision"
+   },
+   {
+    "id": "q",
+    "label": "任务队列",
+    "sub": "至少一次投递",
+    "x": 490,
+    "y": 320,
+    "kind": "queue",
+    "info": "存 run_id。至少一次投递，所以 worker 必须靠租约 + fencing 防重复执行。提交、续跑、审批唤醒都往这里放。"
+   },
+   {
+    "id": "worker",
+    "label": "Worker 池",
+    "sub": "异步 · 无状态",
+    "x": 730,
+    "y": 320,
+    "kind": "gpu",
+    "info": "核心执行节点。约 30 个进程 × 50 个并发槽。抢租约（fence+1）；读日志重建状态；每步先落库再往下；预扣预算；检测无进展；等人时写状态并释放。内存里什么都不是真相。"
+   },
+   {
+    "id": "llm",
+    "label": "模型网关",
+    "sub": "路由 · 限流",
+    "x": 960,
+    "y": 430,
+    "kind": "svc",
+    "info": "统一调各家 / 自托管模型：限流、超时、重试、token 计量。返回 usage 供 worker 结算预算。"
+   },
+   {
+    "id": "tools",
+    "label": "工具网关",
+    "sub": "下一题详述",
+    "x": 960,
+    "y": 320,
+    "kind": "svc",
+    "info": "所有工具调用的统一出口：鉴权、幂等键、超时、按幂等键查状态。运行时只通过它调工具。"
+   },
+   {
+    "id": "sweeper",
+    "label": "租约回收器",
+    "sub": "扫过期租约",
+    "x": 730,
+    "y": 90,
+    "kind": "svc",
+    "info": "定期扫 state=running 且 lease_expiry < now 的 run，重新入队。同时统计回收率，突增报警。"
+   },
+   {
+    "id": "budget",
+    "label": "预算账本",
+    "sub": "团队 / 月度",
+    "x": 960,
+    "y": 90,
+    "kind": "svc",
+    "info": "聚合各 run 异步上报的用量，团队级、月度级超限就暂停该团队的 agent。最终一致；run 级上限已封顶单个 run 的损失。"
+   },
+   {
+    "id": "timer",
+    "label": "Wake Service",
+    "sub": "通知 · 定时器",
+    "x": 280,
+    "y": 540,
+    "kind": "svc",
+    "info": "通知审批人（IM / 邮件 / 工单）；按 expires_at 索引的到期表轮询，触发升级或自动拒绝；审批决定到达后校验 payload_hash，把 run 重新入队。"
+   },
+   {
+    "id": "human",
+    "label": "审批人",
+    "sub": "人工",
+    "x": 80,
+    "y": 540,
+    "kind": "actor",
+    "info": "在审批页看到具体要批准的内容（参数、金额、影响），点批准 / 拒绝，回传 payload_hash。"
+   },
+   {
+    "id": "blob",
+    "label": "产物存储",
+    "sub": "对象存储",
+    "x": 730,
+    "y": 540,
+    "kind": "db",
+    "info": "大块工具输出、网页全文、文件、完整失败输出。step 里只存引用和 hash；模型通过 read_artifact 按需取。"
+   },
+   {
+    "id": "trace",
+    "label": "Trace 存储",
+    "sub": "每步一个 span",
+    "x": 960,
+    "y": 565,
+    "kind": "db",
+    "info": "run_id 即 trace id。span 字段: step_no, kind, model/tool, tokens_in/out, cost, latency, outcome, fence。终态 7 天后归档到对象存储。"
+   }
+  ]
+ },
+ "followups": [
+  {
+   "tag": "原理",
+   "q_zh": "durable execution 到底是什么？和「失败了就重试整个任务」有什么区别？",
+   "q_en": "What is durable execution, and how is it different from just retrying the whole task on failure?",
+   "zh": "**先说结论**：durable execution 的意思是，每一步的结果先存下来再往下走，所以崩溃之后能从**最后一个已完成的步骤**继续，而不是从头来。\n\n**对比一下**：\n- A：失败整体重试。run 做到第 18 步崩了，从第 1 步重来。agent 的每一步都是花钱的模型调用，还可能有副作用（已经发了邮件、已经扣了款）。重来 = 重复花钱 + 重复副作用。\n- B：durable。第 1 到 18 步的结果都在日志里，新 worker 读日志，从第 19 步继续。\n\n**怎么做到**：\n1. Run 的真相是一份 append-only 的 step 日志，不是 worker 的内存。\n2. 每步：做完 → 写日志（成功）→ 才做下一步。\n3. 崩了以后，新 worker 重放：遇到日志里已有结果的步骤，直接**读结果、不重新执行**；遇到日志里没有的，才真的去做。\n\n**走一遍**：假设第 7 步是「调模型决定下一步」，崩在写日志之前。日志里只有 1–6 步，所以新 worker 会重新调一次第 7 步。花了两次钱，但没有副作用重复。如果第 7 步是有副作用的工具，就要靠 started / finished 两条日志 + 幂等键来避免重复。\n\n**代价**：要存日志、要处理并发（租约 + fencing）、重放要求决策代码确定性、发版时旧 run 要钉在旧版本。所以不是每个 run 都需要 —— 10 秒就结束的 run，整体重试可能更便宜。",
+   "en": "Durable execution means each step's result is stored before the next step starts, so after a crash the run continues from the last completed step instead of from the beginning.\nCompare two options. Option A, retry the whole task: a run crashes at step 18 and starts again from step 1. Every agent step is a paid model call and may have side effects, like an email already sent or a charge already made, so retrying means paying twice and repeating side effects. Option B, durable: steps 1 through 18 are in the log, a new worker reads it, and continues from step 19.\nHow it works. The truth of a run is an append-only step log, not a worker's memory. For each step: do the work, write the log, and only then start the next step. After a crash the new worker replays: for steps that already have a result in the log it reads the result and does not re-execute; for steps without one, it really does the work.\nA walk-through: say step 7 is a model call that decides what to do next, and the crash happens before the log write. The log only has steps 1 to 6, so the new worker calls step 7 again. We paid twice, but no side effect was repeated. If step 7 were a side-effecting tool, we'd rely on a started entry and a finished entry plus an idempotency key.\nThe costs: storing the log, handling concurrency with leases and fencing, requiring deterministic decision code for replay, and pinning old runs to old versions on deploys. So it isn't needed for every run: for a run that finishes in 10 seconds, retrying the whole thing may well be cheaper."
+  },
+  {
+   "tag": "取舍",
+   "q_zh": "Temporal 这类 workflow 引擎，和自己用数据库 + 队列写状态机，你怎么选？",
+   "q_en": "Would you use a workflow engine like Temporal, or build the state machine yourself on a database and a queue?",
+   "zh": "**先问两个问题再选**：团队有没有人能运维 Temporal？agent 的控制流有多动态？\n\n**Temporal 给你的**：历史持久化、重放、定时器（等几天不占资源）、重试策略、版本管理的工具。这些自己写至少几个人月，且每一块都能写出并发 bug。\n\n**它的约束**：\n- workflow 代码必须是**确定性**的（不能直接用 random / 当前时间 / 网络），非确定性的操作要放进 activity。\n- 单个 workflow 的事件历史有上限（文档里是约 5 万 events 量级，具体以当前版本为准），长 run 要用 continue-as-new 把状态带到新的历史里。\n- agent 的控制流是「LLM 每一步决定下一步」，是一个动态循环，历史会很长，要小心设计 activity 粒度和 continue-as-new 的时机。\n- 多一套需要运维的集群，或者买托管版。\n\n**自研的**：用 Postgres 的 runs + steps 表、一个队列、租约 + fencing、一张到期表做定时器。\n- 好处：状态、预算、审批、SSE 事件都在**同一个数据库的同一个事务里**，agent 特有的东西（预算预扣、step 的 token 成本、审批 hash）直接建模，不用拧进引擎的概念里。\n- 坏处：重放、版本、定时器要自己写，要自己扛运维。\n\n**我的做法**：agent 的步骤语义比较特殊（成本、预算、审批），平台自己做一个**薄的核心**：step 日志 + 租约 + 到期表 + 预算，大约几张表。如果公司已经有成熟的 Temporal 团队，可以把它当底座，我们的运行时作为上面的一层。\n\n**对比**：引擎省的是通用的坑，自研省的是概念上的别扭。看谁更贵。",
+   "en": "I'd ask two questions first: does the team have people who can operate Temporal, and how dynamic is the agent's control flow?\nWhat Temporal gives you: history persistence, replay, timers that wait days without holding resources, retry policies, and versioning tools. Writing these yourself is at least a few person-months, and each piece can hide a concurrency bug.\nIts constraints: workflow code must be deterministic, so no random, current time or network calls, which go into activities. A single workflow's event history has a size limit, on the order of tens of thousands of events per the docs, so long runs need continue-as-new to carry state into a fresh history. An agent's control flow is a dynamic loop where the model picks each next step and the history gets long, so activity granularity and continue-as-new timing need care. And it's another cluster to run, or a managed service to buy.\nThe custom route: Postgres tables for runs and steps, a queue, leases with fencing, and an expiry table as the timer. The upside is that state, budget, approvals and SSE events all sit in one database and one transaction, and agent-specific things like budget reservation, per-step token cost and approval hashes are modeled directly rather than bent into an engine's concepts. The downside is writing replay, versioning and timers and carrying the operations yourself.\nMy choice: because agent step semantics are special, I'd build a thin core on a handful of tables, step log, lease, expiry table and budget. If the company already has a strong Temporal team, I'd use it as the base and put our runtime on top. The engine saves you from generic pitfalls; the custom layer saves you from conceptual mismatch. It depends which one costs more."
+  },
+  {
+   "tag": "原理",
+   "q_zh": "fencing token 是什么？为什么有了租约还需要它？",
+   "q_en": "What is a fencing token, and why do you need it if you already have a lease?",
+   "zh": "**租约解决什么**：worker 领一个 run 时写下「我持有到 T 时刻」，到期没续就认为它死了，别的 worker 可以接手。它回答的是「谁来接手」。\n\n**租约解决不了什么**：worker A 没死，只是 JVM 停顿了 40 秒（或网络分区）。租约过期，worker B 接手并开始写。A 醒来，它的本地时钟 / 变量还认为自己持有租约，继续往日志里写 —— 这就是两个 writer。\n\n**假设走一遍**：\n1. A 持有租约，fence=41，正在等一个模型返回。\n2. A 卡住 40 秒。租约（30 秒）过期，回收器把 run 重新入队，B 接手，fence=42，B 写了第 7 步。\n3. A 恢复，模型结果回来了，A 要写第 7 步。如果没有 fencing，两个第 7 步都写进去，状态错乱。\n4. 有 fencing：A 的写是 `INSERT step ... WHERE runs.fence = 41`，数据库里已经是 42，写入**失败**。A 看到失败，丢掉这个 run。\n\n**关键点**：校验要放在**存储这一侧**。让 worker 自己在写之前检查「我的租约还有没有过期」没有用，因为检查和写之间还能再停顿 —— 检查的那一刻是对的，写的那一刻已经错了。\n\n**对比**：\n- 只有租约：能发现死 worker，挡不住僵尸 worker。\n- 租约 + fencing：旧持有者的写会被存储拒绝，不依赖时钟和 worker 的自觉。\n\n这个例子来自 Martin Kleppmann 讲分布式锁的文章。另外，工具调用也一样：如果工具支持，就把 fence 带进去，让下游也能拒绝僵尸 worker 的请求。",
+   "en": "What does a lease solve? A worker claims a run by writing I hold it until time T; if it doesn't renew, it's presumed dead and another worker may take over. It answers who takes over.\nWhat it can't solve: worker A isn't dead, it's paused for 40 seconds by a garbage collection or a network partition. The lease expires, worker B takes over and starts writing. A wakes up, still believes it holds the lease, and writes to the log. Now there are two writers.\nA walk-through. A holds the lease with fence 41 and is waiting for a model response. A stalls for 40 seconds. The 30-second lease expires, the sweeper re-enqueues the run, B takes over with fence 42 and writes step 7. A recovers, its model result arrives, and it tries to write step 7. Without fencing, two step 7s are written and the state is corrupted. With fencing, A's write is an insert where the run's fence equals 41; the database says 42, so the write fails, A sees the failure and drops the run.\nThe key point is that the check lives on the storage side. Having the worker check whether its lease is still valid before writing doesn't help, because it can stall again between the check and the write; the check was true when made and false by the time of the write.\nSo with a lease alone you detect dead workers but can't stop zombie ones. With a lease plus fencing, a stale holder's writes are rejected by storage, without relying on clocks or the worker's good behavior. This is the example from Martin Kleppmann's writing on distributed locks. The same idea extends to tools: if a tool supports it, pass the fence along so the downstream can also reject a zombie's request."
+  },
+  {
+   "tag": "设计",
+   "q_zh": "客户端 SSE 断线后怎么续？run 本身崩溃后从哪一步续？这两个「续」有什么关系？",
+   "q_en": "How does the client resume after an SSE disconnect, and from which step does the run resume after a crash? How are the two related?",
+   "zh": "**两个游标，互相独立**，这是最容易混的地方。\n\n**游标一：run 的执行进度** = 日志里最后一个已落库的 step。\nworker 崩了，新 worker 从这个 step 之后继续。**和客户端有没有连着无关**，用户关了网页，run 照样跑。\n\n**游标二：客户端的观看进度** = 客户端收到的最后一个事件 `seq`。\nSSE 断了，重连时带 `Last-Event-ID: 57`，服务端从日志里读 `seq > 57` 的事件补发，再接上实时流。\n\n**为什么事件的真相放日志里，而不是内存缓冲**：\n- 假设 API 实例 1 在推流时被发版重启了。客户端重连，被负载均衡到实例 2。实例 2 的内存里没有这个 run 的缓冲。\n- 如果真相在日志，实例 2 直接 `SELECT ... WHERE run_id=R AND seq>57` 补出来，没有缺口。\n- pub/sub（Postgres LISTEN/NOTIFY 或 Redis）只负责「有新事件了，快来读」。通知丢了也没关系，客户端下一次心跳或重连会按 seq 补齐。\n\n**边界情况**：\n- 事件日志太长：重连时最多补发最近 N 条，更早的让客户端直接 `GET /runs/{id}` 拿当前快照，再订阅后续事件。\n- run 已结束：重连时直接补到终态事件，然后关闭连接。\n- 一个 run 多个观众（两个人开了同一个页面）：各自有自己的 `Last-Event-ID`，互不影响。\n\n**对比**：run 续跑是「平台承诺不丢工作」，客户端续订是「观众别漏看」。前者必须可靠，后者只要能续上。",
+   "en": "There are two cursors, and they're independent. That's the part people mix up.\nCursor one is the run's execution progress: the last persisted step in the log. If a worker crashes, a new worker continues after that step. It has nothing to do with whether any client is connected; a user can close the tab and the run keeps going.\nCursor two is the client's viewing progress: the last event sequence number it received. When SSE drops, the client reconnects with Last-Event-ID, say 57, and the server reads events with sequence greater than 57 from the log, backfills them, and then joins the live stream.\nWhy keep the truth of events in the log instead of an in-memory buffer? Say API instance 1 is restarted for a deploy while streaming. The client reconnects and lands on instance 2, which has no buffer for this run. If the truth is in the log, instance 2 just selects where run id matches and sequence is greater than 57, and there's no gap. The pub/sub channel, Postgres LISTEN and NOTIFY or Redis, only says there are new events, come read. If a notification is lost, the next heartbeat or reconnect fills in by sequence.\nEdge cases. If the log is very long, backfill only the last N events and tell the client to GET the current snapshot first, then subscribe to later ones. If the run has already ended, backfill up to the terminal event and close. If several people watch the same run, each has its own Last-Event-ID and they don't interfere.\nSo run recovery is the platform's promise not to lose work, while client resume is the viewer's promise not to miss anything. The first must be reliable; the second only needs to be resumable."
+  },
+  {
+   "tag": "设计",
+   "q_zh": "审批可能等几天，这期间 agent 代码发版了、或者审批内容变了，怎么办？",
+   "q_en": "An approval can take days. What if the agent code is deployed in the meantime, or the content being approved changes?",
+   "zh": "这是「等人」最容易被追问的两个坑。\n\n**坑一：发版**\n假设 run R 在 waiting_human 等了 3 天，期间 agent 发了新版本，决策逻辑改了。审批通过，新 worker 读日志重放 —— 如果用的是**新代码**去解释**旧日志**，决策可能对不上（比如新版本把第 3 步拆成了两步），重放走偏。\n\n解法：**run 钉在启动时的 agent.version**。runs 表有 `version` 字段，worker 按这个版本加载代码（平台保留旧版本一段时间，比如 14 天，期间不能被下线）。新提交的 run 用新版本，已经在跑的用旧版本跑完。\n如果旧版本必须下线（有安全问题）：对仍在等待的 run 提供**显式迁移**：平台标记 `needs_migration`，由 agent 团队写迁移函数把旧日志映射成新版本的状态，或者直接让这些 run 失败并通知提交者。不要静默用新代码硬跑。\n\n**坑二：内容变了**\nagent 请求批准的是「向供应商 X 付 500 元」。如果在等的过程中，这个计划因为某种原因被修改（比如上游订单被改了金额），原来的批准不能套用到新的参数上。\n解法：approval 绑定 **payload_hash**（对「具体动作 + 参数」做 hash），审批人批准的是这份 hash。run 恢复后执行前再算一遍当前参数的 hash，对不上 → 批准失效，重新进入审批。\n\n**还有两个小问题**：\n- 审批人离职 / 休假：approval 有 `expires_at` 和升级链（超过 24 小时升级给主管），到期没人处理 → 自动拒绝并写 trace。\n- 批准之后、执行之前，权限变了：执行时由工具网关再次校验身份权限，批准只是必要条件，不是授权本身。\n\n**对比**：钉版本解决「代码变了」，payload hash 解决「内容变了」，工具网关再校验解决「世界变了」。",
+   "en": "These are the two classic follow-ups about waiting for a human.\nPitfall one, deploys. Say run R has waited 3 days in the waiting state and the agent shipped a new version in the meantime with changed decision logic. The approval comes in, a new worker replays the log, and if it interprets the old log with the new code, decisions may not line up, for example if the new version split step 3 into two. The fix is to pin a run to the agent version it started with. The runs row has a version field, workers load that version's code, and the platform keeps old versions for a retention window, say 14 days. New submissions use the new version. If an old version must be retired, say for a security issue, we provide an explicit migration for waiting runs: mark them as needing migration, and the agent team supplies a function mapping the old log into the new state, or we fail those runs and notify the submitter. We never silently run new code on old state.\nPitfall two, changed content. The agent asked to approve paying 500 to vendor X. If the plan changes while waiting, for instance the upstream order amount is edited, the old approval can't be applied to the new parameters. So the approval is bound to a payload hash of the concrete action and parameters. Before executing after resume, we recompute the hash of the current parameters; if it doesn't match, the approval is void and a new one is requested.\nTwo smaller issues. If the approver leaves or is on vacation, approvals have an expiry and an escalation chain, say to a manager after 24 hours, and auto-reject with a trace if nobody acts. And if permissions change between approval and execution, the tool gateway checks identity again at execution; approval is necessary, not the authorization itself.\nSo version pinning handles the code changing, the payload hash handles the content changing, and the gateway recheck handles the world changing."
+  },
+  {
+   "tag": "取舍",
+   "q_zh": "什么时候不该用 agent 运行时，直接写一个普通的 workflow 或一段脚本就行？",
+   "q_en": "When should you not use an agent runtime at all, and just write a plain workflow or a script?",
+   "zh": "**这是资深一点的反问：不是所有「LLM + 步骤」的东西都需要 agent。**\n\n**用 agent（LLM 决定下一步）的前提**：下一步做什么**事先说不清**，依赖前面步骤的结果，路径有很多种。比如「调查这个线上告警的原因」「帮我把这个需求拆成几个任务并跟进」。\n\n**不该用的情况**：流程是**固定的**，LLM 只在其中某几个节点做一件很窄的事。\n- 例子：「收到一份发票 PDF → 抽取字段 → 校验 → 写入 ERP」。顺序固定，只有「抽取字段」需要模型。\n- 做成普通 workflow：每步是确定的代码，抽取那步调一次模型 + schema 校验。\n- 好处：更便宜（没有每一轮「该做什么」的模型调用）、更快、更可靠（路径固定，没有死循环这个失败模式）、更好测。\n\n**怎么判断**（我会问需求方三个问题）：\n1. 这个流程的分支，你能不能提前画出来？能 → workflow。\n2. 如果让一个新员工照着 SOP 做，他需要判断力还是只需要照做？只需要照做 → workflow。\n3. 出错的代价多大？代价大的更要把路径收窄，给模型的自由度越小越好。\n\n**平台的做法**：运行时同时支持两种形态 —— 固定图（workflow，只在节点里调模型）和动态循环（agent）。大多数团队一开始都会选 agent 因为「看起来更智能」，我会在接入评审里把第二种当默认推荐，说清楚每种的成本和失败模式。\n\n**对比**：agent 换来灵活，付出的是不确定性、成本和一种新的失败模式（死循环）。能用固定流程解决的，用固定流程。\n\nAnthropic 的「Building effective agents」文章也是这个立场：先从最简单的方案做起，只有在确实需要时才增加复杂度。",
+   "en": "This is a senior-level reverse question: not everything with an LLM and some steps needs an agent.\nYou use an agent, where the model decides the next step, when what to do next can't be specified in advance, depends on earlier results, and has many possible paths: investigate the cause of this production alert, or break this requirement into tasks and follow up.\nYou shouldn't when the process is fixed and the model only does one narrow thing at a few nodes. Example: receive an invoice PDF, extract fields, validate, write to the ERP. The order is fixed and only extraction needs a model. Build it as a plain workflow: each step is deterministic code, and the extraction step calls the model with schema validation. It's cheaper because there's no what-should-I-do model call per round, faster, more reliable since the path is fixed and there's no infinite-loop failure mode, and easier to test.\nHow do I decide? Three questions to the requester. Can you draw the branches in advance? If yes, workflow. If a new hire followed an SOP, would they need judgment or just follow it? If just follow it, workflow. And how costly is an error? The costlier, the more we should narrow the path and give the model less freedom.\nFor the platform, the runtime supports both shapes: a fixed graph that calls the model only at nodes, and a dynamic agent loop. Most teams start by choosing agent because it feels smarter, so in the onboarding review I'd recommend the fixed graph as the default and explain the cost and failure modes of each.\nSo an agent buys flexibility and pays with uncertainty, cost, and a new failure mode, the infinite loop. If a fixed flow solves it, use a fixed flow. That's also the stance of Anthropic's Building Effective Agents post: start simple and add complexity only when it's needed."
+  },
+  {
+   "tag": "运维",
+   "q_zh": "怎么给一个 run 做可观测？我想知道它现在卡在哪、花了多少钱、为什么慢。",
+   "q_en": "How do you make a run observable? I want to know where it's stuck, what it has cost, and why it's slow.",
+   "zh": "**一个 run = 一条 trace，一个 step = 一个 span。** run_id 就是 trace id，所以跨服务（Run API、worker、模型网关、工具网关）都能串起来。\n\n**每个 span 带什么**：`run_id, step_no, kind(llm|tool|human), model 或 tool 名, tokens_in, tokens_out, cost_usd, latency_ms, outcome(ok|error|timeout|unknown), retry_no, fence`。\n这些字段同时也写在 step 日志里，所以 trace 丢了也能从日志重建。\n\n**能回答的三个问题**：\n1. **现在卡在哪**：状态是 running，最后一个 step 是什么、多久前落的。如果最后一个 step 是 `tool_call_started` 十分钟了没 finished → 卡在那个工具。\n2. **花了多少钱**：span 的 cost 累加，和 runs 表里的预算余额对得上（两边对不上说明有漏记，是个 bug 信号）。\n3. **为什么慢**：把总耗时分成 **排队 + 模型 + 工具 + 等人**。等人的时间要单独剔除，否则平均耗时全被审批拉长。\n\n**平台级的四个健康指标**：\n- 队列等待：提交到被领取的 p99（应该是秒级；涨了说明 worker 不够）。\n- 租约回收率：每小时被回收的 run 数（突增 = 有 worker 在大面积崩）。\n- `waiting_human` 老化分布：最老的等了多久，超过 SLA 报警。\n- 网关错误率 + `unknown` 状态的 run 数（应该接近 0）。\n\n**怎么做成能用的**：\n- 采样：成功且便宜的 run 可以只保留摘要，失败 / 转人工 / 高成本的全量保留。\n- 每个 agent 版本一个看板：成功率、每 run 成本的 p50/p99、平均步数。**发版后 30 分钟盯这几个数**，p99 成本突增通常是死循环。\n- 一个「run 详情页」：时间线 + 每步的输入输出摘要，可以点开看完整内容（从产物存储取），这是支持团队排障的主要工具。\n\n**对比**：日志告诉你「发生了什么」，trace 告诉你「时间花在哪」，step 日志告诉你「现在该从哪里续」。三个都要，但 step 日志才是真相。",
+   "en": "One run is one trace and one step is one span. The run id is the trace id, so Run API, workers, and the model and tool gateways all link up.\nEach span carries run id, step number, kind, model or tool name, tokens in and out, cost in dollars, latency, outcome, retry number and fence. The same fields are in the step log, so if traces are lost we can rebuild them.\nThree questions it answers. Where is it stuck now: the state is running, and the last step is a tool-call-started from ten minutes ago with no finished, so it's stuck in that tool. What has it cost: the sum of span costs, which should match the budget remaining in the runs table; a mismatch means something wasn't recorded and is a bug signal. Why is it slow: split total time into queue, model, tool and human wait, and exclude human wait, or approvals dominate the average.\nFour platform health indicators. Queue wait from submit to claim at p99, which should be seconds, and a rise means too few workers. Lease reclaim rate per hour, where a spike means workers are dying in bulk. The age distribution of waiting-for-human runs, alerting when the oldest passes the SLA. And gateway error rates plus the number of runs in an unknown state, which should be near zero.\nTo make it practical: sample, so successful cheap runs keep only a summary while failed, escalated and expensive ones keep everything. Build a dashboard per agent version with success rate, p50 and p99 cost per run, and average step count, and watch it for 30 minutes after each deploy, since a p99 cost spike is usually a loop. And a run detail page with a timeline and per-step input and output summaries, expandable from artifact storage; that's the support team's main debugging tool.\nLogs say what happened, traces say where time went, and the step log says where to resume. All three are needed, but the step log is the truth."
+  },
+  {
+   "tag": "痛点",
+   "q_zh": "面试官：「我们现在有些 run 卡在 running 状态好几个小时，也没报错，用户一直在问。」你怎么接？",
+   "q_en": "Interviewer: \"Some of our runs sit in running state for hours with no error, and users keep asking.\" How do you respond?",
+   "zh": "**原则**：面试官讲痛点，**先给判断顺序和方案，最后再反问**。不要把话题转走。\n\n**先给判断顺序**（30 秒说完）：\n1. 先看 **最后一个 step 是什么、多久前落的**，按它分类：\n   - 最后是 `tool_call_started`、没有 finished：卡在某个工具调用上（工具没超时 / 超时配置没生效）。\n   - 最后是 `llm_call` 完成，但下一步一直没起：没人在跑它 —— 租约还没过期但 worker 其实已经不处理了（僵尸租约），或者 run 在队列里没人领。\n   - 最后是 `approval_requested`：其实是在等人，状态却显示 running —— 状态机的 bug 或状态没更新。\n2. 看这批 run 的**共同点**：同一个工具？同一个 agent 版本？同一台 worker？同一个时间点？时间点集中说明是一次部署 / 故障事件。\n3. 看**租约**：`lease_expiry` 是不是一直在被续？如果一直在续，说明 worker 活着但这个 run 在里面卡住（死锁、协程泄漏、一个没设超时的 await）；如果没续也没被回收，说明回收器出问题。\n\n**方案，按成本从低到高**：\n- **立刻**：手动把这批 run 重新入队（有 fencing，所以安全），先止血。\n- **短期**：给**每一类 await 都加硬超时**（模型调用、工具调用、读库），run 级加「总时限」。没有超时的 await 是 stuck 的头号原因。\n- **中期**：加一个**看门狗**：`running` 且 `last_step_time` 超过 N 分钟（按 agent 的类型设）的 run 自动标「疑似卡住」报警，并按策略重新入队。\n- **长期**：状态机只能通过 step 落库那个事务改变，从机制上杜绝「状态显示 running 但其实在等人」。\n\n**最后反问**：\n「这些卡住的 run，最后一个 step 大多是什么类型？」\n「你们现在每次工具和模型调用都有硬超时吗，还是依赖下游自己返回？」",
+   "en": "The rule: when the interviewer describes a pain point, I give a diagnostic order and a plan first, then ask questions at the end. I don't change the subject.\nDiagnostic order. First, look at the last step and how long ago it was persisted, and classify. If the last is tool-call-started with no finished, it's stuck on a tool call, so the timeout isn't set or isn't effective. If the last is a completed model call and the next step never started, nobody is running it: either a zombie lease, where the lease hasn't expired but the worker isn't processing, or the run sits in the queue unclaimed. If the last is approval-requested, it's actually waiting for a human but the state says running, which is a state machine bug.\nSecond, look for what the stuck runs have in common: same tool, same agent version, same worker, same time. A clustered time points to a deploy or an incident.\nThird, look at the lease: is the expiry still being renewed? If it's renewed, the worker is alive but this run is stuck inside it, like a deadlock, a leaked coroutine or an await without a timeout. If it's not renewed and not reclaimed, the sweeper is broken.\nFixes, cheapest first. Immediately: re-enqueue the batch by hand, which is safe because of fencing, to stop the bleeding. Short term: a hard timeout on every await, model calls, tool calls and database reads, plus an overall deadline per run; an await with no timeout is the number one cause of stuck runs. Medium term: a watchdog that flags runs in running state whose last step is older than N minutes for that agent type, alerts, and re-enqueues by policy. Long term: make state change only through the step-persist transaction, which rules out running-but-actually-waiting by construction.\nThen two questions: what type is the last step for most of these stuck runs, and do you have hard timeouts on every tool and model call today, or do you rely on the downstream returning?"
+  },
+  {
+   "tag": "多问合一",
+   "q_zh": "面试官一口气问：「你要多少 worker？存储一天多大？怎么防止一个 run 无限循环烧钱？」",
+   "q_en": "Interviewer, all at once: \"How many workers do you need, how much storage per day, and how do you stop one run from looping forever and burning money?\"",
+   "zh": "**原则**：多问合一的题，**先复述成编号，再逐条答**。\n\n「好，三个问题：一是 worker 要多少，二是一天存多大，三是怎么防单个 run 无限烧钱。我按顺序说。」\n\n**一、worker 数**（假设都写出来）\n- 每天 30 万 run，平均约 3.5 个/秒提交；平均每个 run 60 秒 → 同时在跑 ≈ 3.5 × 60 = 210 个；峰值按 5 倍 ≈ 1,000 个。\n- agent 约 90% 的时间在等模型和工具，所以 worker 用异步：一个进程 50 个并发槽。\n- 1,000 ÷ 50 = 20 个进程，再留 50% 余量和 N+2 冗余 → 约 **30–40 个进程**。几台机器的量级，不是上千个。\n- 真正的瓶颈在下游：模型网关的限流和工具的速率，不是 worker。\n\n**二、存储一天多大**\n- 600 万 step/天（30 万 × 20）。\n- 每步只存**输出**（模型回复 / 工具返回，约 2–5 KB，取 4 KB）+ 引用，不存完整 prompt（20k tokens ≈ 80 KB，那样是 480 GB/天）。\n- 600 万 × 4 KB ≈ **24 GB/天**，加索引和 trace 约 **30–40 GB/天**；大产物另放对象存储。\n- 热库只保留近 7 天 + 在跑的 + waiting 的，约 200–300 GB，再往后归档。\n\n**三、防无限烧钱**\n1. 步数上限（兜底）。\n2. 预算预扣：token / 美元，到顶 `failed(budget_exceeded)` 并保留产物。\n3. 无进展检测：最近几步指纹重复。\n最坏损失 = run 上限 × 并发数 = 2 美元 × 1,000 = 2,000 美元的理论上限。\n\n最后补一句：「三个问题里，你最想让我展开哪一个？」",
+   "en": "Restate first: \"Three questions: how many workers, how much storage a day, and how to stop one run from looping and burning money. I'll take them in order.\"\nWorkers, with assumptions stated. 300 thousand runs a day is about 3.5 submissions a second; at about 60 seconds each, that's 3.5 times 60, about 210 concurrent runs, and about a thousand at a 5x peak. An agent spends roughly 90 percent of its time waiting on the model and tools, so workers are async with 50 slots per process. A thousand divided by 50 is 20 processes; with 50 percent headroom and N plus 2 redundancy, about 30 to 40 processes. That's a few machines, not thousands. The real bottleneck is downstream: model gateway rate limits and tool throughput, not workers.\nStorage. 6 million steps a day. We store each step's output, the model reply or tool result at 2 to 5 kilobytes, say 4, plus references, not the full prompt, which at 20 thousand tokens is about 80 kilobytes and would be 480 gigabytes a day. So 6 million times 4 kilobytes is about 24 gigabytes a day, 30 to 40 with indexes and traces; large artifacts go to object storage. The hot database keeps the last 7 days plus running and waiting runs, roughly 200 to 300 gigabytes, and older data is archived.\nLoop protection. A step limit as the backstop. A reserved token and dollar budget that ends in failed with budget exceeded and keeps partial artifacts. And no-progress detection on repeated step fingerprints. The worst-case loss is the run cap times concurrency: 2 dollars times a thousand, a 2,000 dollar theoretical ceiling.\nThen: \"Which of the three would you like me to go deeper on?\""
+  },
+  {
+   "tag": "设计",
+   "q_zh": "agent 做到一半要转人工：什么时候必须转，转的时候要交接什么？",
+   "q_en": "When must an agent run hand off to a human, and what has to be handed over?",
+   "zh": "**转人工不是失败，是一个设计好的出口。** 没有出口的系统，agent 只能要么硬撑、要么静默失败。\n\n**必须转人工的情况**（平台强制，不由模型自己决定要不要）：\n1. **高风险动作**：涉及金额、删除数据、对外发送（邮件 / 消息）、改权限。由工具的**风险等级**决定，不是 agent 觉得需不需要。\n2. **不确定副作用**：工具调用超时且无法按幂等键确认成败（`unknown`）。\n3. **预算 / 重试耗尽**：到顶了，但任务没完成。\n4. **校验修复不过**：结构化输出修复 2 次仍不合规，或业务规则校验失败。\n5. **权限不足**：工具返回 permission denied。agent 不应该自己想办法绕。\n6. **模型自报不确定**且这一步不可逆。\n\n**交接什么**（交接的质量决定人工的效率）：\n- **任务原始输入**和 agent 当前的**目标陈述**。\n- **已完成的步骤摘要**（不是 200 条原始日志）+ 完整 trace 的链接。\n- **卡住的那一步**：要做什么、为什么停、需要人做什么决定。\n- **可选的操作**：批准 / 拒绝 / 修改参数后继续 / 接管（人手动完成）/ 终止。每个选项的后果写清楚。\n- 绑定 **payload_hash**，保证人看到的就是执行的。\n\n**人做了决定之后**：\n- 批准 / 修改：写 `approval_decided` step，run 重新入队继续。\n- 接管：run 变成 `done(by_human)`，人的最终结果也写回日志，**回流成评测样本** —— 这是改进 agent 最值钱的数据。\n\n**怎么避免转人工太多把人淹没**：看转人工率（按 agent 版本和步骤类型）。如果某类步骤 80% 都在转，说明该给它加规则或换成确定性流程；如果转人工率接近 0 而事故率不低，说明闸门太松。\n\n**对比**：转得太少 = 事故；转得太多 = 人变成瓶颈，agent 白做。目标是转人工率有意义且可度量。",
+   "en": "Handing off to a human isn't a failure, it's a designed exit. A system without one forces the agent to either push on or fail silently.\nIt must hand off in these cases, enforced by the platform rather than left to the model. High-risk actions: money, deleting data, sending outward, changing permissions; this is decided by the tool's risk level, not by whether the agent thinks it needs approval. Uncertain side effects: a tool call timed out and the idempotency key can't confirm the outcome. Budget or retries exhausted with the task unfinished. Schema repair failing after 2 attempts, or a business rule failing. Insufficient permission: the agent shouldn't try to route around a permission denied. And the model reporting uncertainty on an irreversible step.\nWhat to hand over, because handoff quality decides human efficiency: the original input and the agent's current goal statement; a summary of completed steps, not 200 raw log lines, plus a link to the full trace; the stuck step, meaning what it was about to do, why it stopped, and what decision is needed; the available actions, approve, reject, edit parameters and continue, take over manually, or terminate, with consequences spelled out; and the payload hash so what the human sees is what executes.\nAfter the decision: approve or edit writes an approval-decided step and re-enqueues the run. Take over makes the run done by human, and the human's final result is written back to the log and flows into the eval set, which is the most valuable data for improving the agent.\nTo avoid drowning people, watch the escalation rate per agent version and step type. If 80 percent of one step type escalates, it needs rules or a deterministic flow; if the rate is near zero while incidents aren't, the gates are too loose.\nToo few handoffs means incidents; too many means humans become the bottleneck and the agent was pointless. The goal is an escalation rate that is meaningful and measured."
+  }
+ ],
+ "skeleton": "**一句话主线**：每一步的结果[[先存下来]]，worker 随时可以死；存下来的绝不重做，没存下来的才重做。\n\n**需求**\n- 功能：提交 run 拿 [[run_id]]，订阅进度 / 崩了从[[最近已完成的 step]]续 / 等人几天不占 [[worker]]\n- 非功能：恢复 [[30 秒]]内接手 + 同一 run 最多[[一个]]写者 / 单 run token 和美元[[硬上限]] / 工具超时 [[30 秒]]、重试预算 / schema 合规率 ≥ [[99%]] 不过转人工 / 每天 [[30 万]] run、峰值约 [[1,000]] 并发\n\n**实体**：Agent · Run · [[Step]] · [[Lease]] · Approval · Budget\n\n**API**：POST /runs 返回 [[202]] / 进度走 [[SSE]]，带 seq，重连带 [[Last-Event-ID]] / 审批回传 [[payload_hash]]\n\n**HLD 三条**\n1. API → Run Store → [[队列]] → 异步 Worker；事件真相在 [[step 日志]]，pub/sub 只加速\n2. durable：每步[[先落库再往下]]；重放读历史结果、[[不重调 LLM]]；一次 LLM 或工具调用 = [[一步]]；引擎选 [[Temporal]] 还是自研薄层\n3. 等人 = 写 [[waiting_human]] 并释放 worker；Wake Service 定时；批准绑定 [[payload_hash]]；取消是[[协作式]]的\n\n**深挖五个**\n- 恢复：租约 + 心跳 [[30 秒]]；僵尸 worker 靠 [[fencing token]]，校验在[[存储侧]]；反问短 run 需不需要 [[durable]]\n- 成本：[[步数]] + [[预算预扣]] + [[无进展检测]]；软上限提示收尾，硬上限保留产物；run 自带[[计数器]]\n- 工具：成功 / 没执行 / [[unknown]]；started 先落库 + [[幂等键]]；失败结构化、大输出放[[引用]]\n- 正确性：constrained decoding + 校验 + 最多 [[2]] 次修复 + 按[[步骤类型]]分桶 + 转人工回流评测集\n- 规模：每天约 [[600 万]] step，存输出不存 prompt ≈ [[24 GB]]/天；分层视图 + 阈值压缩；run_id 即 [[trace id]]\n\n**数字**：3.5 run/s、同时约 [[210]]（峰值 [[1,000]]）；约 [[30–40]] 个 worker 进程；最坏损失 [[2,000]] 美元",
+ "numbers": [
+  {
+   "k": "本题规模",
+   "v": "30 万 run/天 ≈ 3.5 run/s；每 run 约 20 步 ≈ 600 万 step/天 ≈ 70 step/s",
+   "src": "假设；300,000 ÷ 86,400"
+  },
+  {
+   "k": "同时在跑的 run",
+   "v": "平均约 210，峰值约 1,000",
+   "src": "假设：3.5 run/s × 60 s；峰值 ×5"
+  },
+  {
+   "k": "等人的 run 数",
+   "v": "任何时刻约 3 万个 waiting_human",
+   "src": "假设：30 万 × 5% × 平均 2 天"
+  },
+  {
+   "k": "worker 进程数",
+   "v": "约 30–40 个（每个 50 并发槽）",
+   "src": "假设：1,000 ÷ 50 再留余量；agent 约 90% 时间在等 IO"
+  },
+  {
+   "k": "step 日志存储",
+   "v": "存输出约 24 GB/天；存完整 prompt 约 480 GB/天",
+   "src": "假设：输出 4 KB / prompt 80 KB × 600 万"
+  },
+  {
+   "k": "租约时长 / 心跳",
+   "v": "30 秒租约，每步或每 10 秒续",
+   "src": "设计取值（RTO 旋钮），非公开标准"
+  },
+  {
+   "k": "每 run 默认上限",
+   "v": "50 万 tokens / 2 美元 / 50 步",
+   "src": "假设的默认值，团队可调"
+  },
+  {
+   "k": "最坏成本上限",
+   "v": "2 美元 × 1,000 并发 = 2,000 美元",
+   "src": "假设；所有 run 同时跑满才会出现"
+  },
+  {
+   "k": "工具重试预算",
+   "v": "每步 ≤ 2 次、每 run ≤ 20 次，超时默认 30 秒",
+   "src": "设计取值"
+  },
+  {
+   "k": "Temporal 单个 workflow 历史上限",
+   "v": "量级约 5 万 events / 50 MB，长 run 要 continue-as-new",
+   "src": "Temporal 官方文档（具体数值以当前版本为准）"
+  },
+  {
+   "k": "队列语义",
+   "v": "常见队列是至少一次投递，需要消费者幂等",
+   "src": "SQS / Kafka 等的通用语义，见各自文档"
+  },
+  {
+   "k": "SQS 可见性超时",
+   "v": "默认 30 秒，最长 12 小时",
+   "src": "AWS SQS 官方文档"
+  },
+  {
+   "k": "schema 合规率目标",
+   "v": "≥ 99%（含最多 2 次修复），按步骤类型分桶",
+   "src": "假设的 SLO"
+  }
+ ],
+ "defs": [
+  {
+   "term": "Durable execution",
+   "zh": "每步结果先持久化再往下走，崩了从最后一个已完成的步骤继续。",
+   "en": "Persist each step's result before proceeding, so a crash resumes from the last completed step."
+  },
+  {
+   "term": "Event sourcing",
+   "zh": "状态不直接存，存一串事件，当前状态是对事件的折叠。",
+   "en": "Store a log of events instead of state; current state is a fold over the log."
+  },
+  {
+   "term": "Replay",
+   "zh": "崩溃后按日志重建 run 状态：有结果的步骤读结果，没有的才真执行。",
+   "en": "Rebuild run state from the log: read recorded results, only execute steps with none."
+  },
+  {
+   "term": "Lease",
+   "zh": "worker 对一个 run 的带过期时间的「我在跑」声明，需要心跳续期。",
+   "en": "A time-limited claim that a worker is running a run, renewed by heartbeat."
+  },
+  {
+   "term": "Fencing token",
+   "zh": "每次抢租约递增的数字，存储拒绝携带旧数字的写，挡住僵尸 worker。",
+   "en": "An increasing number per lease acquisition; storage rejects writes with a stale one, stopping zombie workers."
+  },
+  {
+   "term": "Idempotency key",
+   "zh": "调用方生成的唯一键，同一个键重复提交只产生一次副作用，还能按它查状态。",
+   "en": "A caller-generated key so repeating a request has one effect and can be looked up."
+  },
+  {
+   "term": "Human-in-the-loop",
+   "zh": "run 在关键点暂停等人决定，等待期间不占任何运行时资源。",
+   "en": "Pausing a run at a key point for a human decision, holding no runtime resources while waiting."
+  },
+  {
+   "term": "Determinism（重放）",
+   "zh": "同样的日志必须推出同样的下一步，否则重放会走偏。",
+   "en": "The same log must yield the same next step, or replay diverges."
+  },
+  {
+   "term": "Continue-as-new",
+   "zh": "Temporal 里把状态带到新的历史里继续，避免单个历史无限增长。",
+   "en": "In Temporal, carry state into a fresh history to keep one history from growing without bound."
+  },
+  {
+   "term": "Context compaction",
+   "zh": "把过长的历史压成摘要 + 引用，只构造给模型看的视图，日志本身不动。",
+   "en": "Summarize long history into a view for the model; the underlying log is untouched."
+  },
+  {
+   "term": "Budget（run 级）",
+   "zh": "一个 run 剩余的 token / 美元 / 步数，预扣后结算，到顶就停。",
+   "en": "A run's remaining tokens, dollars and steps, reserved before use and settled after; stop at zero."
+  }
+ ],
+ "asks": [
+  {
+   "zh": "你们现在 agent 的 run 里，有多大比例会等人或者跑超过几分钟？这决定我们要不要把 durable 当默认。",
+   "en": "What share of your agent runs wait for a human or last more than a few minutes? That decides whether durable should be the default."
+  },
+  {
+   "zh": "崩了之后重做一步模型调用，和重复一次工具副作用，你们现在哪个更让人头疼？",
+   "en": "After a crash, which hurts more today: redoing a model call, or repeating a tool side effect?"
+  }
+ ]
+}

@@ -1,0 +1,727 @@
+{
+ "id": "a3",
+ "track": "ai",
+ "title": "GPU 集群调度器",
+ "subtitle": "gang · 配额借用 · 抢占 · 碎片",
+ "prompt_en": "Design the scheduler for a shared GPU cluster of a few thousand GPUs used by many teams for training jobs, inference services and notebooks.",
+ "prompt_zh": "给公司的共享 GPU 集群（几千张卡）设计调度器：几十个团队，跑训练作业、推理服务和 notebook，要公平、要高利用率、要能抢占。",
+ "hook": "这题考的不是「会不会写 Kubernetes YAML」。\n面试官想看三件事：\n\n1. 你知道 GPU 调度和 CPU 调度不一样 —— 卡是整张、整机、整个网络拓扑的稀缺资源，作业要「一起拿到」（gang），还不能把机器拆碎（碎片）。\n2. 你把公平和抢占翻译成代价 —— 抢占一个训练作业不是「杀掉重来」，是回滚到上一个 checkpoint，丢掉的是 GPU 小时，可以算出来。\n3. 你用数字说话 —— 利用率、排队时长、碎片率各是多少、怎么量，而不是「感觉挺满」。\n\n所以整场的主线是：**让大作业起得来，让小作业别把机器拆碎，让借出去的卡拿得回来。**",
+ "steps": [
+  {
+   "key": "req",
+   "zh": "开场先报路线：「我先对需求和规模，再列实体和接口，画一个作业怎么从提交走到跑起来，然后按功能一条条搭高层设计，最后挑几个点深挖。」\n\n### 功能需求（top 3）\n\n1. 用户提交一个工作负载（训练作业 / 推理服务 / notebook），声明要几张什么型号的 GPU、优先级；调度器把它放到合适的机器上，**需要多机时一起放**。\n2. 每个团队有**保证配额**；别的团队没用完的卡可以**借**，原主人需要时能**拿回来**。\n3. 用户能看到「为什么还在排队、大概还要多久、被谁抢占了」。\n\n**Out of scope**：作业内部怎么训练（分布式训练平台那题）、推理引擎内部怎么调度请求、计费结算、跨集群联邦调度。\n\n### 非功能需求（量化）\n\n1. **排队公平**：小作业（≤ 8 卡）排队 p50 < 5 分钟；大作业（≥ 64 卡）排队 p95 < 4 小时；任何作业不能被饿死。\n2. **利用率**：GPU 分配率 ≥ 90%；**碎片率** ≤ 5%（空闲卡里，凑不成常见作业形状的占比）。分配了不等于在用，所以还要盯真实使用率。\n3. **配额保证 + 抢占代价有界**：团队需要自己的配额时，10 分钟内拿回；被抢占的训练作业最多丢一个 checkpoint 间隔的进度。\n4. **拓扑性能**：多机作业尽量放在同一组交换机下，不因为放置不好让 MFU 掉；同机 8 卡走 NVLink。\n5. **可用性与可观测**：调度器挂了不影响在跑的作业；5 分钟内能发现「队列异常长 / 碎片率上升 / 有人在白占卡」。\n\n**Out of scope**：跨 region 强一致、毫秒级调度延迟（作业是分钟到周的粒度）。\n\n### 规模（先问，再报假设）\n\n- 总共 **4,096 张 H100**，512 台 × 8 卡。\n- 约 30 个团队；负载混合：大训练（64–1,024 卡）、小训练 / 微调（1–32 卡）、推理服务（常驻、几十到几百卡）、notebook（1–2 卡、交互）。\n- 假设每天 8,000 个作业提交，峰值约 10 倍于平均，也就是平均每 10 秒 1 个、峰值每秒 1 个。**调度吞吐不是难点**，难的是「找一组满足拓扑的节点」和策略正确。\n- 估算我先不做，到「碎片」「抢占代价」这两个决策点再算。",
+   "en": "I'll start with the route: requirements and scale, entities and API, a quick flow of how a workload goes from submit to running, then the high-level design one functional requirement at a time, and a few deep dives at the end.\n\n**Functional.** One, a user submits a workload, which is a training job, an inference service or a notebook, declaring GPU count, type and priority, and the scheduler places it, and for multi-node workloads places all the nodes together. Two, each team has a guaranteed quota; idle quota from other teams can be borrowed and the owner can take it back when needed. Three, the user can see why a job is still queued, roughly how long it will take, and who preempted it. Out of scope: how a job trains internally, how an inference engine schedules requests, billing, and cross-cluster federation.\n\n**Non-functional.** Fair queueing: small jobs up to 8 GPUs wait under 5 minutes at p50, big jobs of 64 GPUs or more wait under 4 hours at p95, and nothing starves. Utilization: GPU allocation at least 90 percent and fragmentation at most 5 percent, where fragmentation is the share of free GPUs that can't form a common job shape; allocated isn't the same as used, so we also watch real usage. Quota guarantee with bounded preemption cost: a team gets its quota back within 10 minutes and a preempted training job loses at most one checkpoint interval. Topology: multi-node jobs sit under the same switch group so MFU doesn't drop. And availability and observability: the scheduler can die without hurting running jobs, and we notice abnormal queues, rising fragmentation or idle holders within 5 minutes.\n\n**Scale.** I'll assume 4,096 H100s, 512 nodes of 8, about 30 teams, with big training, small training, inference services and notebooks mixed. Around 8,000 submissions a day with a peak ten times the average, so about one a second at peak. Throughput isn't the hard part; finding a topology-feasible set of nodes and getting the policy right is. I'll do the math at the fragmentation and preemption decisions."
+  },
+  {
+   "key": "ent",
+   "zh": "初版，只列名词，字段到 HLD 落库的时候再补：\n\n- **Workload**：用户提交的一个工作负载（一个训练作业 / 一个服务 / 一个 notebook），由若干 Pod 组成，要么全放要么都不放。\n- **Queue**：一个团队（或一组团队）的队列，带配额、借出 / 借入上限、优先级。\n- **Quota**：团队的保证份额：多少张什么型号的 GPU。\n- **Node**：一台 8 卡机器，带拓扑位置（所在交换机、pod、rail）和每张卡的占用 / 健康状态。\n- **Placement**：一次放置决策：这个 Workload 的每个 Pod 放在哪台机器的哪几张卡。\n- **Preemption**：一次抢占：谁抢了谁、为什么、给了多少宽限期。\n\n「Workload 是一个整体」「Node 带拓扑」是这题特有的。K8s 默认调度器是一个 Pod 一个 Pod 地放，不知道这一组是一家人。",
+   "en": "Nouns only for now. Workload is what a user submits, a training job, a service or a notebook, made of several pods that must be placed all together or not at all. Queue belongs to a team or group of teams, with a quota, borrow and lend limits and a priority. Quota is a team's guaranteed share of GPUs by type. Node is an 8-GPU machine with its topology position, meaning switch, pod and rail, and per-GPU occupancy and health. Placement is one decision: which pods of a workload land on which GPUs of which machines. And Preemption records who displaced whom, why, and with how much grace. Two are specific to this problem: Workload as a unit, and Node carrying topology. The default Kubernetes scheduler places one pod at a time and doesn't know a group belongs together."
+  },
+  {
+   "key": "api",
+   "zh": "这是平台 / 控制面类的题，写 REST，加一段 Workload 的声明：\n\n```\nPOST /v1/workloads   {queue, kind: train|service|notebook, replicas, gpus_per_replica,\n                      gpu_type, priority_class, topology: required|preferred,\n                      preemptible, checkpoint_signal, max_run_time?}   -> 202 {workload_id}\nGET  /v1/workloads/{id}   -> {state: pending|admitted|running|preempted|done,\n                              pending_reason, estimated_start, placement}\nDELETE /v1/workloads/{id}\nGET  /v1/queues/{q}       -> {quota, used, borrowed, lent, pending}\nPUT  /admin/queues/{q}    {quota, borrowing_limit, lending_limit, priority}\n```\n\n几个要讲出来的点：\n\n- **提交是 202**：排队可能要几小时，状态机是 pending → admitted（配额里批准）→ running。「批准」和「放置」是两步：先看配额和公平，再找具体机器。\n- `pending_reason` 必须是**可读的原因**：「配额已用完，借用池里没有空闲」「要 64 卡，但同一 pod 内只有 40 张空闲」「被 team-x 的高优先级抢占」。FR3 就落在这里。\n- `preemptible` 和 `checkpoint_signal`：作业声明自己能不能被抢占、被抢占前平台发什么信号让它存 checkpoint。**不声明就按不可抢占处理**。\n- 身份从 token 取，队列从用户所属团队映射，不信 body 里的团队名。",
+   "en": "This is a control-plane problem, so REST plus a workload spec. Creating a workload takes a queue, a kind, replicas, GPUs per replica, GPU type, a priority class, a topology requirement that is required or preferred, whether it's preemptible, and a checkpoint signal, and returns 202. Get workload returns a state of pending, admitted, running, preempted or done, a pending reason, an estimated start and the placement. Queue endpoints show quota, used, borrowed, lent and pending, and admins can set quotas and borrow and lend limits. Three points. Admission and placement are two steps: first quota and fairness, then finding actual machines. The pending reason must be human-readable, like quota exhausted with no idle capacity to borrow, or 64 GPUs requested but only 40 free in one pod, or preempted by a higher-priority workload, which is requirement three. And a workload declares whether it's preemptible and what signal to send so it can checkpoint; undeclared means not preemptible. Identity comes from the token and the queue from the team mapping, not from the body."
+  },
+  {
+   "key": "flow",
+   "zh": "一个作业从提交到跑起来，走这几步（后面所有深挖都挂在其中一步上）：\n\n1. **提交与准入检查**：API 校验（GPU 型号存在、请求没超过单作业上限），映射到团队的队列，写进作业库，状态 pending。\n2. **排队与配额批准**：队列管理器按优先级 + 公平份额排序。轮到它时，检查团队配额（含借用）够不够；够了就**预留配额**，状态变 admitted。不够就继续等，必要时触发抢占。\n3. **放置**：放置调度器从集群视图里找一组节点：**整组一起**（gang）、满足拓扑、尽量打包到已经有人用的机器上（bin packing）。找不到就先不放，等下一轮。\n4. **绑定与启动**：把 Placement 写下去，节点 Agent 拉起容器、挂 GPU。所有 Pod 都起来才算 running；起不来就整组回收。\n5. **运行中**：Agent 上报健康和 GPU 使用率。有更高优先级的作业需要卡时，抢占控制器挑受害者，**先发信号给宽限期**，让它存 checkpoint，再杀。\n6. **结束与回收**：释放卡，更新配额使用，空出来的卡立刻进入下一轮调度。",
+   "en": "Here is a workload's lifecycle and every deep dive hangs off one step. First, submission and admission checks: the API validates the request, maps it to the team's queue, stores it as pending. Second, queueing and quota admission: the queue manager orders by priority and fair share; when it's the workload's turn it checks the team's quota including borrowing, reserves it, and the state becomes admitted; if not, it waits, and may trigger preemption. Third, placement: the placement scheduler finds a set of nodes from the cluster view, all together as a gang, satisfying topology and packing onto machines that are already partly used. If none fits it waits for the next round. Fourth, bind and start: the placement is written down, node agents start containers and attach GPUs, and only when every pod is up is the workload running; otherwise the whole group is reclaimed. Fifth, while running, agents report health and GPU usage; when a higher-priority workload needs GPUs, the preemption controller picks victims, sends a signal with a grace period so they can checkpoint, then kills. Sixth, on finish we free the GPUs, update quota usage, and the freed GPUs feed the next round."
+  }
+ ],
+ "hld": [
+  {
+   "fr": "1) 用户提交工作负载，调度器放到合适的机器上，多机时一起放",
+   "zh": "先搭最少的组件：\n\n用户 → **提交 API** → **作业库**（Postgres / etcd）→ **队列管理器**（准入）→ **放置调度器** → **GPU 节点池**。放置调度器要知道每台机器还剩几张卡、在哪个交换机下，这些放在**集群视图**里，由每台机器上的 **节点 Agent** 上报。\n\n**作业库里落什么**：`workload.id / queue / kind / replicas / gpus_per_replica / priority_class / state / pending_reason`；`placement.workload_id / pod / node / gpu_ids`；`node.id / switch / pod / free_gpus / health`。\n\n**先问一个会改设计的问题：训练作业能一个 Pod 一个 Pod 地放吗？不能。**\n\n假设：集群还剩 10 台空机器。作业 A 要 8 台，作业 B 也要 8 台，同时提交。\n默认调度器一个 Pod 一个 Pod 地放：A 抢到 5 台，B 抢到 5 台。\n两个作业都缺 3 台，**谁也起不来，谁也不释放**。10 台机器 80 张卡空转，直到有人手动杀掉一个。\n这就是**部分分配死锁**。\n\n所以训练必须 **gang scheduling（all-or-nothing）**：8 台要么一次全给，要么一台都不占。\n实现上：**放置是一个事务**。放置调度器在内存里的集群视图上先找出完整的 8 台，找到了再一次性提交；找不到就什么都不占。\n\n**用什么搭**：自己造还是用 Kubernetes + Kueue / Volcano / Slurm？见取舍卡。\n面试里我会这样说：**默认 K8s 调度器 + 一个队列 / gang 层（Kueue 或 Volcano）**，因为推理服务和 notebook 本来就在 K8s 上；纯训练的 HPC 团队已经有 Slurm 的话，可以保留。",
+   "en": "Minimum components: user, a submission API, a job store in Postgres or etcd, a queue manager for admission, a placement scheduler, and the GPU node pool. The scheduler needs to know how many GPUs each machine has free and under which switch, which lives in a cluster view fed by a node agent on every machine. The store holds workloads with queue, kind, replicas, GPUs per replica, priority class, state and pending reason; placements with pod, node and GPU ids; and nodes with switch, pod, free GPUs and health.\n\nA question that changes the design: can we place a training job one pod at a time? No. Say 10 empty machines are free. Job A needs 8 and job B needs 8, submitted together. A default scheduler places pod by pod, A grabs 5, B grabs 5, both are short by 3, neither can start and neither releases, so 80 GPUs sit idle until someone kills a job. That's partial-allocation deadlock.\n\nSo training needs gang scheduling, all or nothing: 8 nodes at once or none. Implementation-wise, placement is a transaction: the scheduler finds the full set of 8 in its in-memory view of the cluster, commits once, and if it can't find the set, holds nothing.\n\nBuild versus buy: Kubernetes plus Kueue or Volcano, or Slurm. In an interview I'd say: the default Kubernetes scheduler plus a queueing and gang layer like Kueue or Volcano, because inference services and notebooks are already on Kubernetes, and keep Slurm where an HPC training team already runs it.",
+   "add": [
+    "user",
+    "api",
+    "qdb",
+    "queues",
+    "sched",
+    "nodes",
+    "topo",
+    "agent"
+   ],
+   "edges": [
+    "user>api",
+    "api>qdb:落库",
+    "api>queues:入队",
+    "queues>sched:放行",
+    "sched>nodes:绑定",
+    "sched>topo:查视图",
+    "agent>topo:上报",
+    "nodes>agent:状态"
+   ],
+   "choices": [
+    "c_stack",
+    "c_gang"
+   ]
+  },
+  {
+   "fr": "2) 每个团队有保证配额，空闲时借别人的，需要时拿回来",
+   "zh": "加一个**抢占控制器**，并把队列管理器的配额逻辑展开。\n\n**队列模型（Kueue 的思路）**\n- 每个团队一个 **ClusterQueue**：`quota`（保证份额）、`borrowing_limit`（最多再借多少）、`lending_limit`（最多借出多少）。\n- 若干队列组成一个 **cohort**（借用池）。团队 A 的卡没用完，别的团队就能借；A 要用的时候，借出去的卡得还。\n\n**一次借用 + 抢回的 trace**（假设：A、B 各 1,024 卡的配额，其他队列在用）：\n1. A 只用了 400，有 624 张空着。B 提交了 1,500 卡的工作量：1,024 在自己配额里，**476 张借的 A 的**。\n2. 一小时后 A 提交一个 476 卡的训练作业。A 还有 624 的保证额度，作业**有权**立刻开始，但卡被 B 借走了。\n3. 队列管理器发现「A 在配额内，但没有空闲卡」→ 通知抢占控制器：**找借用者**。\n4. 控制器只能从 **B 里正在用借用份额的作业**里挑受害者（B 用在自己配额内的不能动）。挑选顺序：优先级低 → 进度少（少丢 GPU 小时）→ 离下次 checkpoint 近。\n5. 给受害者发信号 + 宽限期（比如 2 分钟），存完 checkpoint 再杀；卡释放出来，A 的作业放置、启动。\n6. 全程 **10 分钟内**完成，满足「拿回来」的 SLO。\n\n**要点**：保证份额的含义是「我要的时候一定能拿回来」，不是「我永远独占」。如果不允许借，B 的 476 张需求排队等着，A 那 624 张空转 —— **利用率直接掉**。\n\n**还有一类负载要提前分好优先级**：推理服务（在线、SLO 严）> 训练（可 checkpoint 恢复）> notebook / 临时实验。抢占顺序反过来：先抢可恢复的、价值低的（见取舍卡）。",
+   "en": "We add a preemption controller and expand the quota logic in the queue manager. The model follows Kueue. Each team has a cluster queue with a quota, a borrowing limit and a lending limit. Queues form a cohort, a borrowing pool: if team A doesn't use its GPUs, others can borrow them, and when A needs them back, they have to be returned.\n\nA trace. Teams A and B each have a quota of 1,024. A uses only 400, leaving 624 idle. B submits 1,500 GPUs of work: 1,024 in its own quota and 476 borrowed from A. An hour later A submits a 476-GPU training job. A has 624 guaranteed, so it's entitled to start now, but its GPUs are in use by B. The queue manager sees A is within quota but nothing is free, and asks the preemption controller to reclaim from borrowers. The controller may only pick victims among B's workloads using borrowed capacity; B's workloads inside its own quota are untouchable. Order: lowest priority first, then least progress so we lose fewer GPU hours, then closest to its next checkpoint. Victims get a signal and a grace period, say two minutes, to checkpoint, then are killed, the GPUs free up, and A's job is placed. All within 10 minutes, meeting the reclaim SLO.\n\nThe point: a guarantee means I get it back when I need it, not that I hold it exclusively. If borrowing weren't allowed, B's 476 GPUs of demand would queue while A's 624 sat idle, and utilization drops. Also set priority classes up front: inference services, which are online with tight SLOs, above training, which can recover from checkpoints, above notebooks and scratch experiments. Preemption goes in the reverse order: take from recoverable, lower-value work first.",
+   "add": [
+    "preempt"
+   ],
+   "edges": [
+    "queues>qdb:配额",
+    "queues>preempt:缺卡",
+    "preempt>nodes:驱逐"
+   ],
+   "choices": [
+    "c_quota",
+    "c_mix"
+   ]
+  },
+  {
+   "fr": "3) 用户看到排队原因、预计时间、被谁抢占",
+   "zh": "加四样东西：\n\n- **Metrics**：从节点 Agent 和调度器收集：每张卡的分配 / 真实使用率、队列长度和等待时间、碎片率、抢占次数和丢失的 GPU 小时。\n- **解释服务**：把调度器的「为什么没放」翻译成人话，写回 `pending_reason`，也告诉用户预计开始时间。\n- **整理器**：看到碎片太多时，规划「预留 / 迁移」来凑出整机（深挖 1）。\n- **闲置回收**：发现分配了却不用的卡（尤其是 notebook），提醒、再回收。\n\n**pending_reason 的几种典型原因**（调度器每轮判一遍，记最早失败的那一关）：\n1. **配额**：团队配额 + 借用上限都用完了。\n2. **没空闲**：配额有，但集群里没有足够的空闲卡（这时可能触发抢占）。\n3. **形状**：总空闲卡够，但**凑不成**要求的形状（要 8 台整机，只有零散的卡）—— 碎片。\n4. **拓扑**：卡够，但不在同一组交换机下，而作业声明了 required。\n5. **前面有人**：排在大作业的预留后面（backfill 的规则，深挖 3）。\n\n**预计开始时间**：对每个 pending 的作业，用已运行作业的 `max_run_time` 或历史时长估计「什么时候会腾出够它的卡」，给一个区间，不给一个假精确的数。**没有时间上限的作业无法估计，就说「未知」而不是编一个**。\n\n**怎么监控**（面试官要听到这个）：\n- **分配率**和**真实使用率**分开看。分配 90%、真实 SM 使用率 40%，说明有人占着卡不干活。\n- 队列等待时间按团队、按作业大小的 **p50 / p95**，不是平均。\n- **碎片率**：空闲卡中，位于「空闲卡数 < 8」的机器上的占比。\n- 抢占：次数、丢失 GPU 小时（= 回滚进度 × 卡数）。",
+   "en": "Four additions. Metrics, collected from node agents and the scheduler: per-GPU allocation and real usage, queue length and waiting time, fragmentation, preemptions and lost GPU hours. An explain service that turns the scheduler's reason for not placing into plain language, writes it to the pending reason, and gives an estimated start time. A defragmenter that plans reservations or migrations to assemble whole machines when fragmentation grows. And an idle reclaimer that finds GPUs that are allocated but unused, especially in notebooks, then warns and reclaims.\n\nTypical pending reasons, with the scheduler recording the first gate that fails: quota, meaning the team's quota and borrowing limit are used up; no free capacity, meaning quota exists but the cluster has no free GPUs, which can trigger preemption; shape, meaning there are enough free GPUs overall but they can't form the requested shape, for example 8 whole nodes, which is fragmentation; topology, meaning GPUs are free but not under one switch group while the job said required; and someone ahead, meaning it sits behind a big job's reservation, which is backfill.\n\nEstimated start time: use running workloads' max run time or historical durations to estimate when enough GPUs free up, and give a range, not false precision. Workloads without a time limit can't be estimated, so say unknown rather than invent a number.\n\nMonitoring: separate allocation from real usage. Ninety percent allocated with 40 percent SM activity means people are holding GPUs without working. Queue wait at p50 and p95 per team and per job size, not averages. Fragmentation as the share of free GPUs sitting on machines with fewer than 8 free. And preemptions, with lost GPU hours, which is rolled-back progress times GPU count.",
+   "add": [
+    "mon",
+    "explain",
+    "reaper",
+    "defrag"
+   ],
+   "edges": [
+    "nodes>mon:DCGM",
+    "queues>explain:排队原因",
+    "explain>user:解释",
+    "mon>defrag:碎片",
+    "defrag>sched:预留",
+    "mon>reaper:闲置",
+    "reaper>nodes:回收"
+   ],
+   "choices": [
+    "c_metrics"
+   ]
+  }
+ ],
+ "dives": [
+  {
+   "nfr": "利用率与碎片",
+   "focus": [
+    "sched",
+    "topo",
+    "defrag"
+   ],
+   "q": "8 卡机上剩 1、2 张卡没人能用，碎片怎么来的？怎么防、怎么治？",
+   "zh": "**碎片怎么来的**\n\n假设：512 台 × 8 卡 = 4,096 卡。上午 1,500 个 1 卡的 notebook / 小实验陆续提交。\n如果调度器用 **spread**（每次挑最空的机器）：1,500 个作业摊到 512 台，每台约 3 个。\n下午一个 8 卡整机的训练作业提交 —— 它要一台**完全空着**的机器。\n**一台都没有**。空闲卡有 4,096 − 1,500 = 2,596 张，作业排队。\n用户看到的是「集群还有 2,500 多张空卡，我的作业却在排队」。\n\n**如果用 bin packing（每次挑最满但放得下的机器）**：\n1,500 个 1 卡作业被塞进约 188 台（1,500 ÷ 8），剩下 **324 台完全空着**。8 卡作业立刻有地方。\n\n**所以默认放置策略是 bin packing（K8s 里叫 MostAllocated 打分）**：\n- 小作业往已经有人的机器上塞，保住「整机 8 卡」「整个交换机下一批整机」这些大块。\n- 碎片率定义：空闲卡中，位于「空闲 < 8」的机器上的占比。目标 ≤ 5%。\n\n**什么时候反过来要 spread**\n- 推理服务的多个副本：要做故障域隔离，**同一个服务的副本别放同一台机器**（反亲和），一台机器挂了不会一锅端。\n- 但它们和别的作业之间仍然用 bin packing —— 「服务内部散开，服务之间打包」。\n\n**打包也会失败：长期运行后还是会碎**。作业结束的时间是随机的，机器上留下一两张卡。治理三招（成本从低到高）：\n1. **给小作业设置大小感知**：1–2 卡的小作业优先放进「已经有小作业」的机器，不去动完全空的整机。\n2. **预留**：当一个大作业排队等一整机时，调度器给它留一台「正在收尾」的机器 —— 不再往这台放新作业，等它自然腾空（不杀任何人）。\n3. **主动迁移 / 整理**：把一台机器上的 1–2 卡可迁移的 notebook / 推理小副本挪走，换出整机。代价：notebook 要重启、有状态服务要预热。只对**可迁移**的负载做，并且只在碎片率超过阈值时做。\n\n**反过来问一句：碎片率 5% 真的是目标吗？** 看负载形状。如果 90% 的作业都是 1–2 卡的微调，8 卡整机的需求很少，碎片根本不是问题，该盯的是别的指标。**碎片是相对「需求形状」说的**：先看最近一周作业大小的分布，再定义什么叫碎片。\n\n**怎么监控**：碎片率、「最大可放作业」（现在能一次性放下的最大整机数 / 最大同交换机卡数）、因为「形状」而排队的作业数。",
+   "en": "How fragmentation arises. Say 512 nodes of 8, 4,096 GPUs. In the morning 1,500 single-GPU notebooks and experiments arrive. With a spread policy, always picking the emptiest machine, they land about 3 per machine across all 512. In the afternoon an 8-GPU whole-machine training job arrives and needs a completely empty machine. There are none. Free GPUs are 4,096 minus 1,500, 2,596, and the job queues. The user sees 2,500 free GPUs and a job that won't start.\n\nWith bin packing, always picking the fullest machine that still fits, the 1,500 jobs fit into about 188 machines, 1,500 divided by 8, leaving 324 completely empty. The 8-GPU job starts immediately. So the default is bin packing, which in Kubernetes is the MostAllocated scoring. Fragmentation is the share of free GPUs on machines with fewer than 8 free, target at most 5 percent.\n\nWhen to spread instead: replicas of an inference service need fault-domain isolation, so anti-affinity keeps them off the same machine. But between services and other workloads we still pack: spread within a service, pack across services.\n\nPacking still fails over time, because jobs end at random times and leave one or two GPUs behind. Three remedies, cheapest first. Size-aware placement: put 1 to 2 GPU jobs on machines that already host small jobs and leave whole empty machines alone. Reservation: when a big job waits for a whole machine, hold one that's winding down, stop placing new work on it, and let it drain naturally without killing anyone. And active migration: move migratable notebooks or small inference replicas off a machine to free it, at the cost of restarts and warm-up, only for migratable workloads and only above a fragmentation threshold.\n\nThe reverse question: is 5 percent fragmentation really the target? It depends on the job shape distribution. If 90 percent of jobs are 1 to 2 GPU fine-tunes, whole-machine demand is rare and fragmentation barely matters. Fragmentation is defined relative to demand, so look at last week's size distribution first. Monitor fragmentation, the largest job that could start right now, and how many jobs are queued because of shape.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_pack",
+    "c_defrag"
+   ]
+  },
+  {
+   "nfr": "配额保证 + 抢占代价",
+   "focus": [
+    "preempt",
+    "queues",
+    "nodes"
+   ],
+   "q": "抢占一个训练作业到底要付多少代价？该抢谁、怎么抢？",
+   "zh": "**先算一次抢占的代价**\n\n假设：被抢占的是一个 256 卡训练作业，checkpoint 每 30 分钟存一次。\n- **硬杀**：平均丢半个间隔 = 15 分钟 × 256 卡 = **64 GPU 小时**；重启（重新排队、拉起、加载 checkpoint、预热）约 10 分钟 × 256 = **43 GPU 小时**。合计约 **107 GPU 小时**。\n- **给宽限期 + 信号**：调度器先发 SIGTERM，K8s 默认宽限期是 30 秒，训练作业可以把它调到几分钟，在信号处理里**立刻存一次 checkpoint**（异步 checkpoint 的话几秒到几十秒）。丢的进度接近 0，只剩重启的 43 GPU 小时，**约省六成**。\n- **抢小作业**：同样要释放 256 卡，如果能抢 32 个 8 卡的微调作业，每个丢 15 分钟 × 8 = 2 GPU 小时 + 重启，**合计也就几十 GPU 小时**。\n\n所以**选谁抢**要算账，不是按谁最方便：\n\n1. **只抢借用份额里的作业**（用别人的配额）；自己配额里的不能动，这是保证的含义。\n2. 在候选里排序：**优先级低 → 已运行的进度少 → 离下次 checkpoint 近 → 能被信号通知的**。\n3. **不可抢占的永远不抢**：没声明 `preemptible` 的、推理服务（在线）、刚启动还没到第一个 checkpoint 的（抢了等于白启动，反而浪费）。\n\n**抢多少**：算好需要多少卡，一次性选足够的受害者，不要一个一个抢 —— 抢一个、发现不够、再抢一个，每次都有宽限期，总时间成倍涨。\n\n**防止抢占风暴**：\n- 一个作业被抢占后，给它一个**保护期**（比如 1 小时内不再被抢），不然同一个作业被反复抢来抢去，一直在重启、从没推进。\n- 同一团队连续发起大量抢占时限流。\n\n**反过来问一句：这里真的需要抢占吗？** 能不抢就不抢：\n- **借用本身带「预期」**：借用的作业提交时就被告知「可能被抢」，并且要求它们能 checkpoint。\n- **给时间窗**：夜间 / 周末多借，白天配额主人回来了再还。\n- **扩容或买卡**如果抢占丢的 GPU 小时每月超过一台机器的成本，就该多买卡而不是多抢占。\n\n**怎么监控**：抢占次数、丢失 GPU 小时（按被抢占团队分）、「被抢占后重新开始用了多久」、同一个作业被抢占的次数（> 2 次就要看策略是不是有问题）。",
+   "en": "First, the cost of one preemption. Say the victim is a 256-GPU training job with a checkpoint every 30 minutes. A hard kill loses on average half an interval, 15 minutes times 256 GPUs, 64 GPU hours, plus a restart of about 10 minutes times 256, 43 GPU hours, so around 107. With a grace period and signal, the scheduler sends SIGTERM, Kubernetes defaults to a 30-second grace period which training jobs can raise to a few minutes, and the job checkpoints immediately in its signal handler. Lost progress is close to zero, leaving only the 43 GPU hours of restart, about 60 percent less. And if instead we can displace thirty-two 8-GPU fine-tunes, each loses 2 GPU hours plus restart, a few tens in total.\n\nSo choosing victims is arithmetic, not convenience. Only take from workloads using borrowed capacity; workloads inside their own team's quota are untouchable, which is what a guarantee means. Rank candidates by lowest priority, then least progress, then closest to the next checkpoint, then able to receive a signal. Never preempt workloads that aren't declared preemptible, inference services, or jobs that haven't reached their first checkpoint, since killing those wastes the startup.\n\nChoose all victims at once for the number of GPUs needed; preempting one at a time and rechecking multiplies the grace periods. Prevent preemption storms with a protection window, say an hour after a preemption, so the same job isn't bounced around and never progresses, and rate limit a team's preemptions.\n\nAnd the reverse question: do we really need preemption? Avoid it where possible. Tell borrowers at submission that they may be preempted and must checkpoint; use time windows so teams borrow more at night and the owners reclaim in the day; and if lost GPU hours per month exceed the cost of a machine, buy more GPUs instead. Monitor preemption count, lost GPU hours by team, time to restart after preemption, and repeated preemptions of the same job, more than two means the policy is wrong.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_preempt"
+   ]
+  },
+  {
+   "nfr": "排队公平",
+   "focus": [
+    "queues",
+    "sched"
+   ],
+   "q": "排队怎么才算公平？大作业会不会被小作业永远插队？",
+   "zh": "**先看大作业怎么被饿死**\n\n假设：一个 512 卡的作业在排队，需要 64 台**同时**空闲。\n集群 90% 满，不断有 1–8 卡的小作业结束，也不断有新的小作业进来。\n每次空出几张卡，就被后面的小作业补上。64 台同时空闲这件事**永远不会自然发生**。\n大作业排了三天，用户很生气。\n\n**解法：预留 + backfill（EASY backfill 的思路）**\n1. 队首的大作业**预留**：调度器算出「按现有作业的预计结束时间，最早什么时候能凑齐 64 台」，比如 6 小时后，**把这些机器标记为被它预留**。\n2. 在这 6 小时里，小作业可以**插队（backfill）到预留的机器上，只要它们能在 6 小时内跑完**，不会拖延大作业的开始时间。\n3. 这要求作业有 **max_run_time**（预计时长）。没有的作业只能保守假设「很长」，不能 backfill 进预留区。\n所以：大作业有下限保证，小作业又不让机器空着。Slurm 的 backfill 调度器是这个思路；Volcano、Kueue 也有类似的预留 / 严格 FIFO 选项。\n\n**多个团队之间的份额怎么公平**\n- **配额** 管「保证多少」，**公平份额**管「空闲资源怎么分」：多个团队都在借时，按权重分，不是先到先得。\n- **用量衰减**：最近用得多的团队优先级降一点（Slurm fairshare 就是用量按时间衰减），避免一个团队长期霸占；衰减周期要比作业时长长。\n- **aging**：排队越久优先级越高一点，防止永久饿死。\n\n**DRF 是什么，我们需要吗**\nDRF（Dominant Resource Fairness，Ghodsi et al., NSDI'11）：多种资源时，让每个用户的「**主导份额**」相等。论文里的例子：集群 9 CPU + 18 GB，用户 A 每个任务 1 CPU + 4 GB（主导是内存），用户 B 每个任务 3 CPU + 1 GB（主导是 CPU）。DRF 的结果：A 跑 3 个任务、B 跑 2 个任务，两人的主导份额都是 2/3。\n**反过来问：GPU 集群里需要 DRF 吗？** 大多数时候不需要。GPU 才是稀缺资源，CPU 和内存按「每卡配多少」绑定在 GPU 上（比如每卡 12 核 + 120 GB 内存），**主导资源基本总是 GPU**，DRF 退化成「按 GPU 数公平」。只有混合 CPU 作业（数据预处理、纯 CPU 服务）共享同一个池时，才需要真的算 DRF。\n\n**怎么监控**：按团队、按作业大小的排队时间 p95；最长排队作业的年龄（> 4 小时就告警）；backfill 命中率；各团队的「实际获得份额 ÷ 应得份额」。",
+   "en": "First, how a big job gets starved. Say a 512-GPU job needs 64 machines free at the same time. The cluster is 90 percent full; small jobs end and new ones arrive constantly, and every time a few GPUs free up, a small job fills them. 64 machines simultaneously free never happens naturally. The big job waits three days and the user is furious.\n\nThe fix is reservation plus backfill, the EASY backfill idea. The head-of-queue big job gets a reservation: the scheduler computes, from running jobs' expected end times, the earliest time 64 machines can be assembled, say six hours from now, and marks those machines as reserved for it. During those six hours small jobs may backfill onto the reserved machines as long as they finish within six hours and don't delay the big job. That requires jobs to declare a max run time; jobs without one are assumed long and can't backfill. So the big job has a lower bound on its wait and small jobs keep machines busy. Slurm's backfill scheduler works this way, and Volcano and Kueue have comparable reservation or strict-FIFO options.\n\nBetween teams: quota says what's guaranteed, fair share says how idle capacity is divided; when several teams borrow, they split by weight, not first come first served. Usage decay lowers priority for recently heavy users, as in Slurm fairshare, with a decay window longer than job runtimes. And aging raises priority with wait time to avoid permanent starvation.\n\nWhat's DRF and do we need it? Dominant Resource Fairness, from Ghodsi and others at NSDI 2011, equalizes each user's dominant share across multiple resources. The paper's example: 9 CPUs and 18 gigabytes; user A's tasks need 1 CPU and 4 gigabytes, memory-dominant, user B's need 3 CPUs and 1 gigabyte, CPU-dominant. DRF gives A 3 tasks and B 2 tasks, both with a dominant share of two thirds. The reverse question: in a GPU cluster do we need it? Mostly not. GPUs are the scarce resource, CPU and memory are bundled per GPU, so the dominant resource is almost always the GPU and DRF degenerates to fairness by GPU count. You only need real DRF when CPU-only workloads share the same pool.\n\nMonitor p95 wait by team and job size, the age of the longest-waiting job with an alert above 4 hours, backfill hit rate, and each team's actual share over its entitled share.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_fair",
+    "c_backfill"
+   ]
+  },
+  {
+   "nfr": "拓扑性能",
+   "focus": [
+    "sched",
+    "topo",
+    "nodes"
+   ],
+   "q": "多机训练作业放在哪里才不拖慢训练？拓扑怎么进调度？",
+   "zh": "**为什么拓扑影响训练速度**\n\n- 机内 8 张 H100 通过 NVLink / NVSwitch 互联，带宽约 900 GB/s（双向合计）。\n- 机间走 InfiniBand / RoCE，每口 400 Gb/s ≈ 50 GB/s，差一个数量级；而且网络是**分层**的：同一个 leaf 交换机下的机器之间只需 1 跳，跨 leaf 要经过 spine，多几跳、会和别人的流量争用，延迟和带宽都更差。\n- 大模型训练里 TP 通信放机内、PP / DP 通信跨机（见训练平台那题）。作业**被摊在很多 leaf 下**，跨机的集合通信就慢，MFU 直接掉。\n\n**调度器要知道什么**：每台机器的位置：所在 **leaf 交换机 / pod / rail**，每张卡的 NVLink 关系（8 卡全互联的话机内无所谓，其他机型要看）。这些放在集群视图里（节点 label 或自己的拓扑表）。\n\n**放置的两个层次**\n1. **机内**：要 4 卡的作业，必须放在同一台机器、NVLink 互联的 4 张卡上，不能拆在两台机器。要 8 卡就整机。\n2. **机间**：多机作业按层级找：先看有没有一个 **leaf 下**放得下全部；没有就找一个 **pod** 内；再不行才跨 pod。每往上一层，通信成本更高。\n\n**硬约束还是软偏好**\n- `topology: required`：必须在同一 pod，放不下就等。适合通信密集的大模型训练。\n- `topology: preferred`：尽量，放不下就退到更高一层。适合小作业和对通信不敏感的。\n- 排队时间和拓扑质量要**权衡**：等同一 pod 空出来可能多等一小时，放到跨 pod 可能 MFU 降 10–20%（这个数要用实测，而不是拍）。**用训练时长算**：作业要跑 10 天，MFU 差 10% 就多花一天，那等一小时值得；作业只跑 30 分钟，就别等。\n\n**拓扑和 bin packing 会打架吗**：会。bin packing 希望塞进最满的机器，拓扑希望同一 leaf 下有一大片空闲。折中：**以 leaf 为单位打包**——小作业优先放在已经有人用的 leaf 下，保住别的 leaf 的整块空闲给大作业。\n\n**怎么监控**：每个多机作业的**拓扑跨度**（占了几个 leaf / pod）、作业 MFU 和拓扑跨度的相关性（训练平台那边上报）、因 topology: required 而排队的作业数和排了多久。",
+   "en": "Why topology affects training speed. Inside a node, 8 H100s are connected by NVLink and NVSwitch at about 900 gigabytes a second. Between nodes, InfiniBand or RoCE gives 400 gigabits a port, about 50 gigabytes a second, an order of magnitude less, and the network is hierarchical: machines under the same leaf switch are one hop apart, while crossing leaves goes through spines, with more hops and contention from other traffic. In large training, tensor parallel stays inside the node and pipeline and data parallel cross nodes. If a job is spread across many leaves, cross-node collectives slow down and MFU drops.\n\nThe scheduler needs each machine's position, meaning leaf switch, pod and rail, and per-GPU NVLink relations, kept in the cluster view as node labels or a topology table.\n\nPlacement has two levels. Within a machine, a 4-GPU job must sit on four NVLink-connected GPUs of one machine, never split across two; an 8-GPU job takes a whole machine. Across machines, search hierarchically: first see whether everything fits under one leaf, otherwise within one pod, and only then across pods; each level up costs more communication.\n\nHard or soft: required means the same pod, wait if it doesn't fit, which suits communication-heavy large training. Preferred means try, and fall back to a higher level, which suits small or insensitive jobs. There's a trade-off between wait time and topology quality: waiting an hour for a single pod versus spreading with maybe 10 to 20 percent lower MFU, a number you should measure, not guess. Compare with run length: a 10-day job losing 10 percent loses a day, so an hour's wait is worth it; a 30-minute job shouldn't wait.\n\nDoes topology fight with bin packing? Yes. Packing wants the fullest machines, topology wants big empty areas under one leaf. The compromise is packing at leaf granularity: place small jobs under leaves that are already in use, and keep other leaves whole for big jobs. Monitor each multi-node job's topology span, the correlation between MFU and span as reported by the training side, and how many jobs wait because of a required constraint and for how long.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_topo"
+   ]
+  },
+  {
+   "nfr": "可用性与可观测",
+   "focus": [
+    "sched",
+    "qdb",
+    "mon"
+   ],
+   "q": "调度器挂了怎么办？怎么保证它不会成为单点？",
+   "zh": "**先分清「调度器」管的是什么**\n\n调度器只在**新作业要放置**和**要抢占**时才干活。已经在跑的作业，容器在节点上，Agent 在本地盯着，**不依赖调度器**。\n所以调度器挂了的影响是：**新作业放不进去、抢占不动**，在跑的不受影响。这个性质要明说，也要**在设计上保证**：不要让运行中的作业依赖调度器做心跳 / 续租。\n\n**怎么做高可用**\n1. **状态不放调度器里**：作业、配额、Placement 都在作业库（etcd / Postgres，多副本）；调度器是无状态的决策循环。\n2. **Leader election**：多个调度器实例，同一时刻只有一个 leader 在做决策（K8s 的 kube-scheduler、Kueue controller 都是这个模式）。leader 挂了，几秒到几十秒内换人。\n3. **重启后重建视图**：新 leader 从作业库和节点 Agent 的上报里重新构建集群视图。**绑定要幂等**：Placement 带版本号，写入用乐观并发，重复提交同一个 Placement 不会重复占卡。\n4. **分层降级**：放置挂了不影响队列的记录和用户查询；抢占挂了 -> 退化成「不抢，让它排队」，宁可慢也不乱杀。\n\n**两个调度器同时认为自己是 leader 怎么办**（脑裂）：以作业库的乐观并发为准 —— 两个 leader 都想占同一台机器的同一张卡，**只有一个能写成功**，另一个失败后重新读视图再算。\n\n**真正难的不是吞吐**：假设每天 8,000 个作业、峰值每秒 1 个，一个调度器绰绰有余。难的是 gang 放置需要在几百台机器里搜索满足拓扑的组合 —— 可以用「先按 leaf 分组、再在组内做打包」把搜索降下来，而不是全局穷举。\n\n**反过来问一句：为什么不拆成每个团队一个调度器？** 因为公平和借用需要全局视图。分开调度会重新引入「各自为政、借不出去」。要拆，也是按**资源池**（A100 池 / H100 池）拆，不是按团队。\n\n**怎么监控调度器自己**：每轮决策耗时（p95）、pending 作业数、决策循环有没有在跑（心跳）、leader 切换次数、绑定失败 / 冲突率、「调度循环最近一次成功是什么时候」—— 最后一项最重要，调度器**静默卡住**比崩溃更难发现。",
+   "en": "First, what the scheduler does. It only works when a new workload needs placement or when preemption is needed. Running workloads have containers on nodes with local agents watching them and don't depend on the scheduler. So if it dies, new workloads can't be placed and preemption stalls, but running work is unaffected. We state that and enforce it in design: running workloads must not depend on the scheduler for heartbeats or leases.\n\nFor high availability: keep state out of the scheduler, with workloads, quotas and placements in a replicated store like etcd or Postgres, and the scheduler as a stateless decision loop. Run several instances with leader election so only one decides at a time, as kube-scheduler and Kueue do, with failover in seconds to tens of seconds. On restart the new leader rebuilds its cluster view from the store and agent reports. Binding must be idempotent: placements carry a version and writes use optimistic concurrency, so resubmitting the same placement doesn't take GPUs twice. And degrade in layers: if placement is down, queue records and user queries still work; if preemption is down, we degrade to not preempting and letting work queue, because slow is better than killing randomly.\n\nSplit brain, two schedulers each thinking they lead: the store's optimistic concurrency decides. If both try to take the same GPU on the same machine, only one write succeeds and the loser rereads the view and recomputes.\n\nThe hard part isn't throughput. With 8,000 jobs a day and a peak of one a second, one scheduler is plenty. The hard part is searching hundreds of machines for a topology-feasible gang, which we cut down by grouping by leaf switch and packing within a group rather than searching globally.\n\nThe reverse question: why not one scheduler per team? Because fairness and borrowing need a global view; splitting brings back silos that can't lend. If we split, split by resource pool, like an A100 pool and an H100 pool, not by team.\n\nTo monitor the scheduler itself: decision latency at p95, pending count, whether the decision loop is alive, leader changes, bind conflicts, and the time since the last successful scheduling cycle. The last one matters most, because a silently stuck scheduler is harder to notice than a crashed one.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_ha"
+   ]
+  }
+ ],
+ "final": {
+  "zh": "**终版**：用户 → 提交 API（校验、映射团队队列、落作业库）→ 队列管理器（配额 + 借用 + 公平份额准入，大作业预留 + backfill）→ 放置调度器（gang 事务、拓扑感知、bin packing、集群视图来自节点 Agent）→ GPU 节点池。\n缺卡时抢占控制器只从借用份额里挑受害者，给宽限期让它存 checkpoint；Metrics 盯分配率 / 真实使用率 / 排队 p95 / 碎片率，整理器和闲置回收把碎片和白占的卡赶回来；解释服务把排队原因写成人话。调度器无状态、leader election，挂了不影响在跑的作业。",
+  "en": "Final design: users submit through an API that validates, maps to the team's queue and stores the workload. The queue manager admits by quota, borrowing and fair share, with reservation and backfill for big jobs. The placement scheduler makes gang placement a transaction, with topology awareness and bin packing over a cluster view fed by node agents, onto the GPU node pool. When GPUs are short, the preemption controller only takes victims from borrowed capacity and gives a grace period to checkpoint. Metrics track allocation, real usage, p95 wait and fragmentation; a defragmenter and idle reclaimer win back fragments and idle GPUs; an explain service turns queue reasons into plain language. The scheduler is stateless with leader election, so its failure doesn't affect running jobs.",
+  "levels": [
+   {
+    "lvl": "Mid",
+    "t": "能把六步走完；说出 gang scheduling 为什么要 all-or-nothing；知道配额、优先级、抢占这几个概念；能说出 K8s 默认调度器要加 Kueue / Volcano 或用 Slurm。"
+   },
+   {
+    "lvl": "Senior",
+    "t": "用部分分配死锁的 trace 讲清 gang；spread vs bin packing 用 1,500 个小作业算出碎片；借用池里抢占只动借用份额；算出抢占的 GPU 小时代价并用宽限期 + checkpoint 信号压下来；大作业靠预留 + backfill 不被饿死；拓扑分层放置。"
+   },
+   {
+    "lvl": "Staff",
+    "t": "用需求形状定义碎片、对碎片率目标反问「真的是目标吗」；对 DRF、抢占、按团队拆调度器逐个反问「真的需要吗」；讲清调度器不是吞吐问题是策略和搜索问题、静默卡住比崩溃更危险；把利用率拆成分配率 vs 真实使用率，把闲置卡变成可回收的成本。"
+   }
+  ]
+ },
+ "choices": {
+  "c_stack": {
+   "q": "用什么搭这个调度器：K8s + Kueue / Volcano，还是 Slurm，还是自己写？",
+   "bad": {
+    "t": "自己从头写一个调度器",
+    "why": "要重新实现容器启动、健康检查、设备插件、日志、重试，一两年的工作量，还没有社区修过的坑。除非有很特殊的需求，不值得。"
+   },
+   "good": {
+    "t": "Slurm",
+    "why": "HPC 训练的老牌方案：作业天然是 all-or-nothing（一次拿齐节点才开始），有成熟的 backfill、fairshare 和抢占，GPU 用 GRES 管。但常驻服务、容器化、弹性扩缩、notebook 这些在 Slurm 上不顺手，推理服务大多还在 K8s 上，两套系统各占一部分卡，碎片更严重。"
+   },
+   "great": {
+    "t": "K8s + 队列 / gang 层（Kueue 或 Volcano），已有 Slurm 的训练团队可以保留",
+    "why": "K8s 本来就跑推理服务和 notebook。默认调度器是一个 Pod 一个 Pod 放，没有 gang 和配额；Kueue 做准入（ClusterQueue、cohort 借用、整个 Workload 一起批准），Volcano 是批量调度器（PodGroup 的 minMember 做 gang，带 DRF、binpack 等插件）。选哪个看团队熟悉程度；统一一个池，利用率更高。"
+   },
+   "pick": "别重造轮子；真正要做的是策略（配额、抢占、拓扑），不是容器启动。"
+  },
+  "c_gang": {
+   "q": "多机训练作业怎么放？",
+   "bad": {
+    "t": "一个 Pod 一个 Pod 地放，谁先到谁先占",
+    "why": "两个各要 8 台的作业，各抢到 5 台，都缺 3 台、谁也不释放，10 台机器 80 张卡死锁空转。"
+   },
+   "good": {
+    "t": "gang scheduling：整组一起放，找不到就都不占",
+    "why": "避免死锁。但如果不看拓扑、不做预留，大作业会被源源不断的小作业饿死。"
+   },
+   "great": {
+    "t": "gang 放置当成一个事务 + 大作业预留 + backfill + 失败整组回收",
+    "why": "放置在内存视图里一次性找出完整的组再提交；排队的大作业预留机器，小作业只能 backfill 进不会拖延它的空隙；起不来的 Pod 超时后整组回收，避免占着卡半死不活。"
+   },
+   "pick": "训练的资源单位是「一整组」，不是一个 Pod。"
+  },
+  "c_quota": {
+   "q": "多个团队共享，配额怎么分？",
+   "bad": {
+    "t": "静态切分：每个团队固定分一块，互不借用",
+    "why": "A 团队夜里用 400，那 624 张空着；B 团队排队等卡。利用率被切碎，一般只能到 50–60%。"
+   },
+   "good": {
+    "t": "完全共享：谁先提交谁先用，不设保证",
+    "why": "利用率高。但某个团队把卡占满几周，别人一点保证都没有，不可接受。"
+   },
+   "great": {
+    "t": "保证配额 + 借用池 + 抢回：quota、borrowing_limit、lending_limit",
+    "why": "空闲的卡能借出去，主人需要时 10 分钟内拿回（只抢借用份额里的作业，给宽限期）。可以对借出量设上限，保护对延迟敏感的团队。"
+   },
+   "pick": "保证的含义是「需要时拿得回来」，而不是「永远独占」。"
+  },
+  "c_mix": {
+   "q": "训练、推理服务、notebook 放同一个池还是分开？",
+   "bad": {
+    "t": "各自一个独立集群",
+    "why": "每个池各自按峰值配卡：推理夜里空、训练白天抢不到；notebook 池里大量白占的卡也借不出去。总利用率低。"
+   },
+   "good": {
+    "t": "同一个池，不分优先级，先到先得",
+    "why": "利用率高了。但一个大训练作业把整个池吃满，推理服务扩不出副本，线上 SLO 崩。"
+   },
+   "great": {
+    "t": "同一个池，分优先级类：推理服务 > 训练 > notebook / 实验，推理有保留份额",
+    "why": "推理服务有保证份额、不可被抢占，夜里让给训练；训练可 checkpoint，可以被抢占；notebook 有闲置回收和时限。抢占顺序反过来：先抢 notebook 和可恢复的训练。"
+   },
+   "pick": "同池共享拿到利用率，优先级类拿回 SLO。"
+  },
+  "c_metrics": {
+   "q": "怎么判断集群「用得好」？",
+   "bad": {
+    "t": "看 GPU 分配率",
+    "why": "分配率 95% 看着很好，其实有一半的卡被 notebook 占着没在算，真实 SM 使用率只有 40%。"
+   },
+   "good": {
+    "t": "看分配率 + 平均排队时间",
+    "why": "知道有没有在排队，但平均值会掩盖大作业排了三天的事实；也看不出碎片。"
+   },
+   "great": {
+    "t": "分配率 / 真实使用率分开；排队 p50 / p95 按团队和作业大小拆；碎片率；抢占丢失的 GPU 小时",
+    "why": "每项都能指到一个动作：真实使用率低 → 闲置回收；大作业 p95 高 → 预留 / backfill；碎片率高 → 打包策略 / 整理；抢占丢失多 → 缩短 checkpoint 间隔或少借。"
+   },
+   "pick": "指标的价值在于它指出下一步做什么。"
+  },
+  "c_pack": {
+   "q": "新作业放哪台机器：最空的，还是最满的？",
+   "bad": {
+    "t": "Spread：总是挑最空的机器",
+    "why": "1,500 个 1 卡作业摊到 512 台，每台约 3 个，一台整机空闲都没有；8 卡作业在有 2,596 张空卡的集群里排队。"
+   },
+   "good": {
+    "t": "Bin packing：总是挑最满但放得下的机器",
+    "why": "1,500 个小作业塞进约 188 台，324 台整机留给大作业。但推理服务的副本也被塞到同一台，一台机器挂了一锅端。"
+   },
+   "great": {
+    "t": "Bin packing 为默认，服务内部用反亲和 spread，以 leaf 为单位打包",
+    "why": "小作业往已经有人的机器 / leaf 上塞，保住整机和整 leaf；同一个推理服务的副本分散到不同机器；碎片率仍然会爬升，就用预留和迁移治理。"
+   },
+   "pick": "服务内部散开（容灾），服务之间打包（保整块）。"
+  },
+  "c_defrag": {
+   "q": "碎片已经产生了，怎么治？",
+   "bad": {
+    "t": "不管，等作业自然结束",
+    "why": "作业结束时间随机，机器上永远留 1–2 张卡，大作业持续排队。"
+   },
+   "good": {
+    "t": "给排队的大作业预留正在收尾的机器",
+    "why": "不杀人，等自然腾空。但预留期里这些机器空着一部分，要配合 backfill 才不浪费。"
+   },
+   "great": {
+    "t": "预留 + 只迁移可迁移负载（notebook / 小推理副本）+ 只在碎片率超阈值时触发",
+    "why": "迁移有代价：notebook 要重启、有状态服务要预热，所以只对明确声明可迁移的做；碎片率低于阈值不动。先预留，实在不够才迁移。"
+   },
+   "pick": "治碎片的每个动作都有成本，按成本从低到高，用碎片率当开关。"
+  },
+  "c_preempt": {
+   "q": "借出去的卡要拿回来，该抢谁、怎么抢？",
+   "bad": {
+    "t": "直接 kill 最新的作业",
+    "why": "没有信号，训练作业平均丢半个 checkpoint 间隔：256 卡 × 15 分钟 = 64 GPU 小时，再加重启 43 GPU 小时，一次约 107 GPU 小时。"
+   },
+   "good": {
+    "t": "只抢借用份额里的作业 + 发 SIGTERM 给宽限期",
+    "why": "不动保证配额内的作业；宽限期里存 checkpoint，丢失降到约 43 GPU 小时（只剩重启）。但选受害者没有算账，可能抢到一个刚跑完大半的作业。"
+   },
+   "great": {
+    "t": "按「优先级低 → 进度少 → 离 checkpoint 近」选，一次选够，保护期防止风暴，不可抢占的永远不抢",
+    "why": "不可抢占 = 未声明的、推理服务、未到第一个 checkpoint 的；一次选足够多的受害者，不一个一个抢；抢占后 1 小时保护期；监控丢失 GPU 小时，超阈值就多买卡。"
+   },
+   "pick": "抢占的代价是 GPU 小时，可以算，也应该作为指标。"
+  },
+  "c_fair": {
+   "q": "多个团队都在借空闲的卡，怎么分才公平？",
+   "bad": {
+    "t": "先到先得",
+    "why": "提交频繁的团队总是占优；一个团队可以长期霸占借用池。"
+   },
+   "good": {
+    "t": "按权重的公平份额（DRF / 最大最小公平）",
+    "why": "每个团队按权重分到应得份额。但没有历史记忆：上周用得很多的团队这周还是平等对待。"
+   },
+   "great": {
+    "t": "权重公平份额 + 用量衰减 + aging；GPU 为主导资源时 DRF 退化成按卡数",
+    "why": "最近用得多的团队优先级降一点（衰减周期比作业时长长），排得久的优先级升一点；CPU / 内存按每卡绑定，主导资源就是 GPU，不必真的算 DRF；有 CPU 作业混跑才要。"
+   },
+   "pick": "公平要有记忆（用量衰减）和抗饿死（aging）。"
+  },
+  "c_backfill": {
+   "q": "大作业排队时，空出来的零散卡要不要给小作业？",
+   "bad": {
+    "t": "严格 FIFO，大作业不到谁也不能动",
+    "why": "大作业等凑齐 64 台期间，已经空出来的卡干等；利用率掉到 70% 以下。"
+   },
+   "good": {
+    "t": "不预留，谁能放谁放（贪心）",
+    "why": "利用率高。但大作业永远等不到 64 台同时空闲，饿死几天。"
+   },
+   "great": {
+    "t": "给队首大作业预留，小作业只能 backfill 进不会拖延它的空隙",
+    "why": "按现有作业的预计结束时间算出大作业最早开始时刻并预留；小作业必须声明 max_run_time，能在这之前结束才能插队。没有预计时长的作业不能 backfill。"
+   },
+   "pick": "给大作业一个有上界的等待时间，同时不让卡空着。"
+  },
+  "c_topo": {
+   "q": "多机作业放哪里：随便凑够卡，还是看拓扑？",
+   "bad": {
+    "t": "只看总卡数，凑够就放",
+    "why": "128 台可能散在十几个 leaf 下，跨机集合通信变慢，MFU 可能掉 10–20%（要实测），作业要跑 10 天就是多烧一两天。"
+   },
+   "good": {
+    "t": "硬约束：必须同一个 pod，放不下就等",
+    "why": "通信有保证。但排队时间可能翻倍，而且小作业 / 对通信不敏感的作业没必要等。"
+   },
+   "great": {
+    "t": "分层放置（leaf → pod → 跨 pod）+ required / preferred 两档 + 用作业时长算该不该等",
+    "why": "作业跑 10 天，MFU 差 10% 多花一天，等一小时值得；跑 30 分钟就别等。以 leaf 为单位打包，既保拓扑又不和 bin packing 冲突。"
+   },
+   "pick": "拓扑是权衡，不是教条：用「训练时长 × 性能损失」和「排队时间」比。"
+  },
+  "c_ha": {
+   "q": "调度器挂了怎么办？",
+   "bad": {
+    "t": "单实例，状态放内存",
+    "why": "挂了新作业全停，重启后集群视图和预留全丢；两个实例同时跑还会重复占卡。"
+   },
+   "good": {
+    "t": "多实例 + leader election，状态放数据库",
+    "why": "几十秒内换 leader，状态不丢。但重启后重建视图期间决策可能基于过期信息，冲突要靠写入时检查。"
+   },
+   "great": {
+    "t": "无状态决策循环 + leader election + 乐观并发绑定 + 分层降级 + 监控「最近一次成功调度是何时」",
+    "why": "运行中的作业不依赖调度器；Placement 带版本、幂等提交；抢占挂了就退化为不抢；静默卡住比崩溃更危险，要监控循环是否在推进。"
+   },
+   "pick": "调度器的目标是「挂了只影响新作业」，并且要能发现它静默卡住。"
+  }
+ },
+ "diagram": {
+  "w": 1040,
+  "h": 620,
+  "nodes": [
+   {
+    "id": "user",
+    "label": "团队 / 用户",
+    "sub": "训练 · 服务 · notebook",
+    "x": 80,
+    "y": 320,
+    "kind": "actor",
+    "info": "提交工作负载，声明 GPU 数、型号、优先级、是否可抢占、拓扑要求。查看排队原因和预计开始时间。"
+   },
+   {
+    "id": "api",
+    "label": "提交 API",
+    "sub": "校验 · 映射队列",
+    "x": 280,
+    "y": 320,
+    "kind": "svc",
+    "info": "校验请求（型号存在、不超过单作业上限）；身份从 token 取，映射到团队的队列；写作业库，返回 202。"
+   },
+   {
+    "id": "qdb",
+    "label": "作业库",
+    "sub": "Postgres / etcd",
+    "x": 280,
+    "y": 120,
+    "kind": "db",
+    "info": "workload: id, queue, kind, replicas, gpus_per_replica, priority_class, state, pending_reason\nplacement: workload_id, pod, node, gpu_ids, version\nqueue: quota, borrowing_limit, lending_limit"
+   },
+   {
+    "id": "queues",
+    "label": "队列管理器",
+    "sub": "配额 · 借用 · 公平",
+    "x": 490,
+    "y": 320,
+    "kind": "svc",
+    "info": "按优先级 + 公平份额（用量衰减 + aging）排序；检查团队配额含借用；通过后预留配额（admitted）；队首大作业预留机器、小作业 backfill；配额内没有空闲卡时通知抢占控制器。"
+   },
+   {
+    "id": "sched",
+    "label": "放置调度器",
+    "sub": "gang · 拓扑 · 打包",
+    "x": 730,
+    "y": 320,
+    "kind": "svc",
+    "info": "在内存集群视图上找出完整的一组节点（gang 当事务）；按 leaf → pod 分层满足拓扑；bin packing 打分；服务副本反亲和；提交绑定（乐观并发、幂等）。无状态 + leader election。"
+   },
+   {
+    "id": "nodes",
+    "label": "GPU 节点池",
+    "sub": "512 台 × 8 H100",
+    "x": 960,
+    "y": 320,
+    "kind": "gpu",
+    "info": "训练作业、推理服务、notebook 的容器跑在这里。机内 NVLink，机间 InfiniBand；按 leaf 交换机 / pod 分组。"
+   },
+   {
+    "id": "preempt",
+    "label": "抢占控制器",
+    "sub": "选受害者 · 宽限",
+    "x": 490,
+    "y": 120,
+    "kind": "svc",
+    "info": "只从借用份额里的作业挑受害者：优先级低 → 进度少 → 离 checkpoint 近；不可抢占的（未声明、推理服务、未到首个 checkpoint）不动；一次选足；发 SIGTERM + 宽限期；抢占后 1 小时保护期。"
+   },
+   {
+    "id": "topo",
+    "label": "集群视图",
+    "sub": "节点 · 拓扑 · 空闲卡",
+    "x": 730,
+    "y": 120,
+    "kind": "db",
+    "info": "每台机器：所在 leaf / pod / rail，空闲卡数和卡号，健康状态，已预留给谁。由节点 Agent 上报，调度器内存里一份、库里一份。"
+   },
+   {
+    "id": "agent",
+    "label": "节点 Agent",
+    "sub": "启动 · 上报",
+    "x": 960,
+    "y": 120,
+    "kind": "svc",
+    "info": "每台机器一个：拉起容器、挂 GPU、转发抢占信号；上报空闲卡、健康（DCGM Xid / ECC）和每张卡的真实使用率。运行中的作业不依赖调度器。"
+   },
+   {
+    "id": "mon",
+    "label": "Metrics",
+    "sub": "使用率 · 排队 · 碎片",
+    "x": 730,
+    "y": 520,
+    "kind": "svc",
+    "info": "分配率 vs 真实使用率；排队 p50 / p95（按团队、按作业大小）；碎片率；抢占次数和丢失 GPU 小时；调度循环最近一次成功时间。"
+   },
+   {
+    "id": "explain",
+    "label": "排队解释",
+    "sub": "原因 · 预计时间",
+    "x": 280,
+    "y": 520,
+    "kind": "svc",
+    "info": "把调度器每轮最早失败的那一关翻译成人话（配额 / 没空闲 / 形状 / 拓扑 / 前面有人），写回 pending_reason；用 max_run_time 估预计开始区间，没有就说未知。"
+   },
+   {
+    "id": "defrag",
+    "label": "整理器",
+    "sub": "预留 · 迁移",
+    "x": 490,
+    "y": 520,
+    "kind": "svc",
+    "info": "碎片率超阈值时触发：先给排队大作业预留正在收尾的机器；再对声明可迁移的 notebook / 小推理副本做迁移换出整机；其余不动。"
+   },
+   {
+    "id": "reaper",
+    "label": "闲置回收",
+    "sub": "notebook · 白占",
+    "x": 960,
+    "y": 520,
+    "kind": "svc",
+    "info": "分配了但真实使用率长期很低的卡（典型是 notebook）：先通知，再按策略释放；notebook 设置空闲超时和最大时长。"
+   }
+  ]
+ },
+ "followups": [
+  {
+   "tag": "原理",
+   "q_zh": "gang scheduling 是什么？为什么部分分配会死锁？",
+   "q_en": "What is gang scheduling, and why does partial allocation cause deadlock?",
+   "zh": "**一句话**：一个作业需要的所有资源（比如 8 台机器），**要么一起给齐，要么一个都不给**。\n\n**为什么需要它 —— 走一遍死锁**\n假设：集群有 16 台空闲机器，作业 A 要 8 台，作业 B 要 8 台。\n如果调度器一个 Pod 一个 Pod 地放（K8s 默认调度器就是这样，它不知道这些 Pod 是一家人），两个作业同时提交，交错地拿到资源：A 拿到 5 台、B 拿到 5 台，再剩下 6 台被后来的小作业占了。\n- A 缺 3 台，B 缺 3 台。\n- 训练作业没拿齐就**不能开始**（同步训练要所有 rank 都在），所以谁也不释放。\n- 结果：10 台机器（80 张卡）空转，直到有人手动杀掉一个。这是典型的**占有并等待**（hold and wait）死锁。\n\n**怎么实现**\n- **放置当成事务**：放置调度器在内存里的集群视图上，先找出完整的 8 台，找到了再一次性提交，找不到就什么都不占。\n- **准入也要 all-or-nothing**：Kueue 以整个 Workload 为单位批准配额；Volcano 用 PodGroup 的 minMember，不够就不放行；Slurm 的作业天然是这样 —— 拿齐节点才启动。\n- **起不来要整组回收**：8 台里有一台拉镜像失败，超时后整组释放，别让另外 7 台占着卡半死不活。\n\n**代价和副作用**：整组找位置比单个 Pod 难，大作业更容易被饿死 —— 所以要配 **预留 + backfill**；也更容易产生碎片，所以要配 bin packing。\n\n**对比**：弹性 / 无状态服务（推理副本）不需要 gang，能放几个先放几个，剩下的以后补。**需不需要 gang，取决于作业缺一个成员能不能开始。**",
+   "en": "Gang scheduling means all the resources a job needs, say 8 machines, are granted together or not at all.\n\nHere's the deadlock. Say 16 machines are free, job A needs 8 and job B needs 8. If the scheduler places pod by pod, as the default Kubernetes scheduler does since it doesn't know the pods belong together, and the two jobs are submitted at the same time, resources interleave: A gets 5, B gets 5, and the remaining 6 go to later small jobs. A is short by 3, B is short by 3. A training job can't start until it has everything, since synchronous training needs all ranks, so neither releases. 10 machines, 80 GPUs, sit idle until someone kills one. That's the classic hold-and-wait deadlock.\n\nImplementation: make placement a transaction. The scheduler finds the complete set of 8 in its in-memory cluster view and commits once; if it can't find a full set, it holds nothing. Admission is all or nothing too: Kueue admits a whole Workload against quota, Volcano uses a PodGroup with a minimum member count and doesn't release it until satisfied, and Slurm jobs naturally start only when all nodes are granted. And if one of the 8 fails to start, say an image pull fails, time out and release the whole group so the other 7 don't hold GPUs doing nothing.\n\nThe costs: finding a whole group is harder than placing one pod, so big jobs starve more easily, which needs reservation and backfill; and it creates more fragmentation, which needs bin packing. Contrast with elastic stateless services, like inference replicas, which don't need gang scheduling: place what fits now and add the rest later. Whether you need a gang depends on whether the job can start with a member missing."
+  },
+  {
+   "tag": "原理",
+   "q_zh": "DRF 是什么？举个例子算一遍。GPU 集群里它还有用吗？",
+   "q_en": "What is DRF? Walk through an example, and does it still matter in a GPU cluster?",
+   "zh": "**一句话**：Dominant Resource Fairness（Ghodsi et al., NSDI'11）：有多种资源时，每个用户有一个**主导资源**（占集群总量比例最高的那一种），DRF 让每个用户的**主导份额**相等。\n\n**论文里的例子，自己算一遍**\n- 集群：9 CPU，18 GB 内存。\n- 用户 A：每个任务 1 CPU + 4 GB。占比 1/9 CPU、4/18 = 2/9 内存 → **内存是主导**，每个任务主导份额 2/9。\n- 用户 B：每个任务 3 CPU + 1 GB。占比 3/9 = 1/3 CPU、1/18 内存 → **CPU 是主导**，每个任务主导份额 1/3。\n- 让两人主导份额相等：A 跑 x 个、B 跑 y 个，满足 (2/9)x = (1/3)y，且资源不超：CPU：x + 3y ≤ 9，内存：4x + y ≤ 18。\n- 解得 x = 3、y = 2：A 用 3 CPU + 12 GB，B 用 6 CPU + 2 GB，**两人主导份额都是 2/3**，CPU 用了 9/9，内存 14/18。\n\n**为什么比「每种资源各分一半」好**：A 只需要很多内存，B 只需要很多 CPU，按主导份额分，两人都能拿到最多的任务，而不会互相浪费对方不需要的那一种。\n\n**GPU 集群里还需要吗？**\n大多数时候不需要。GPU 才是最稀缺的，CPU 和内存按「每张卡配多少」绑在一起（比如每卡配 12 核 + 120 GB 内存，是机器规格决定的），**主导资源几乎总是 GPU**，DRF 就退化成按 GPU 数公平。\n什么时候要：同一个池里混了纯 CPU 作业（数据预处理、CPU 服务），这时 GPU 作业和 CPU 作业的主导资源不同，才需要真的算 DRF。Volcano 有 DRF 插件，Kueue 用的是按资源类型分别配额的模型。\n\n**面试里怎么说**：先说清 DRF 的定义和那个例子，再补一句「但我们这里主导资源基本是 GPU，所以先用按 GPU 的加权公平，有 CPU 混跑的时候再上 DRF」。",
+   "en": "Dominant Resource Fairness, from Ghodsi and others at NSDI 2011: with multiple resource types, each user has a dominant resource, the type where their share of the cluster is highest, and DRF equalizes every user's dominant share.\n\nThe paper's example, worked out. The cluster has 9 CPUs and 18 gigabytes. User A's tasks each need 1 CPU and 4 gigabytes: that's 1 ninth of the CPUs and 2 ninths of the memory, so memory is dominant, 2 ninths per task. User B's tasks each need 3 CPUs and 1 gigabyte: a third of the CPUs, one eighteenth of the memory, so CPU is dominant, one third per task. Equalize dominant shares: A runs x tasks and B runs y, with two ninths x equal to one third y, subject to x plus 3y at most 9 for CPU and 4x plus y at most 18 for memory. The answer is x equals 3 and y equals 2: A uses 3 CPUs and 12 gigabytes, B uses 6 CPUs and 2 gigabytes, and both have a dominant share of two thirds. CPUs are fully used and memory is 14 of 18.\n\nIt beats giving everyone half of each resource, because A needs lots of memory and B needs lots of CPU, so splitting by dominant share gets both the most tasks without wasting what the other doesn't need.\n\nDo we need it in a GPU cluster? Mostly not. GPUs are the scarce resource, and CPU and memory are bundled per GPU by the machine shape, say 12 cores and 120 gigabytes per GPU, so the dominant resource is almost always the GPU and DRF degenerates to fairness by GPU count. You need real DRF when CPU-only jobs, like preprocessing or CPU services, share the same pool, since then the dominant resources differ. Volcano has a DRF plugin; Kueue uses per-resource quotas. In an interview I'd state the definition and the example, then say we'd start with weighted fairness by GPU and add DRF if CPU workloads mix in."
+  },
+  {
+   "tag": "取舍",
+   "q_zh": "Kueue、Volcano、Slurm 怎么选？",
+   "q_en": "How would you choose between Kueue, Volcano and Slurm?",
+   "zh": "**先说它们各是什么**\n- **Slurm**：HPC 的集群作业调度器，历史最长。节点 + 分区 + 作业；GPU 用 GRES 管；有 backfill、多因素优先级（含 fairshare，用量衰减）、抢占（requeue / suspend / cancel 几种模式）、拓扑感知（topology 插件）。作业是 sbatch 脚本，**拿齐节点才启动，天然 gang**。\n- **Kubernetes 默认调度器**：一个 Pod 一个 Pod 地放，没有 gang、没有队列和团队配额。要补一个队列 / gang 层。\n- **Kueue**：K8s 的 job 排队 / 配额系统。核心概念 ClusterQueue（配额）、LocalQueue（命名空间入口）、cohort（借用池，有 borrowing / lending limit）、ResourceFlavor（不同 GPU 型号）；以**整个 Workload** 为单位批准配额（all-or-nothing），支持抢占策略（队内、借用回收）。它只管「准不准开始」，具体放置还是 kube-scheduler。\n- **Volcano**：K8s 的批量调度器。PodGroup（minMember = gang）、Queue（权重）、一套调度插件（gang、drf、proportion、binpack、priority、preempt、reclaim……）。它**自己替换放置**，能做更细的策略。\n\n**怎么选**\n- 已经有 Slurm、团队以训练为主：保留 Slurm；推理和 notebook 在 K8s，两个池，各自有碎片。\n- 一切在 K8s、要配额 + 借用 + 抢占：Kueue，更贴近 K8s 原生生态。\n- 要更激进的批量策略（DRF、binpack、复杂 gang）：Volcano。\n\n**我的倾向**：统一在 K8s 上，Kueue 管准入和配额，放置用 kube-scheduler 加拓扑插件；推理服务、notebook 和训练共享一个池 —— 因为**池越多，碎片和空闲越多**。\n**反过来问：值得为统一付出迁移成本吗？** 如果训练团队几百号人的工作流都在 Slurm 上，硬迁成本高，可以先保留 Slurm，用「一个池给 Slurm、一个池给 K8s、定期按负载移动机器」过渡。\n\n**别编的事实**：我知道每个系统的核心概念，具体的版本特性（比如 Kueue 的拓扑感知调度是较新的功能）我会说「较新版本在做」，不报版本号。",
+   "en": "What each one is. Slurm is the HPC job scheduler with the longest history: nodes, partitions and jobs, GPUs managed through GRES, backfill, multifactor priority including fairshare with usage decay, preemption in requeue, suspend or cancel modes, and topology plugins. A job starts only once all nodes are granted, so it's naturally a gang. The default Kubernetes scheduler places pod by pod, with no gang and no team queues or quotas, so you need to add a queueing and gang layer. Kueue is a job queueing and quota system for Kubernetes: ClusterQueues for quota, LocalQueues as namespace entry points, cohorts for borrowing with borrowing and lending limits, ResourceFlavors for GPU types, admission of a whole Workload all or nothing, and preemption policies within a queue and for reclaiming borrowed capacity. It decides whether a workload may start; placement is still kube-scheduler's. Volcano is a batch scheduler for Kubernetes with PodGroups where min member gives gang semantics, queues with weights, and plugins like gang, DRF, proportion, binpack, priority, preempt and reclaim. It replaces the placement step itself, so it can express finer policies.\n\nHow to choose. If you already have Slurm and a training-heavy team, keep it, with inference and notebooks on Kubernetes as a separate pool, accepting fragmentation in each. If everything is on Kubernetes and you need quota, borrowing and preemption, Kueue fits the ecosystem closely. If you want more aggressive batch policies like DRF, binpack and complex gangs, Volcano.\n\nMy preference: unify on Kubernetes, Kueue for admission and quota, kube-scheduler with topology plugins for placement, one shared pool for services, notebooks and training, because more pools mean more fragmentation and idle capacity. The reverse question: is unification worth the migration? If hundreds of people's workflows live in Slurm, hard migration is expensive, so keep Slurm and bridge by moving machines between a Slurm pool and a Kubernetes pool according to load. And on facts: I know each system's core concepts; for version-specific features, like Kueue's topology-aware scheduling being a newer feature, I'd say newer releases are working on it rather than quote versions."
+  },
+  {
+   "tag": "设计",
+   "q_zh": "借用池里，借出去的卡怎么抢回来？有哪些参数？",
+   "q_en": "In a borrowing pool, how do you take back lent GPUs, and what are the knobs?",
+   "zh": "**模型**：每个团队一个队列，有 `quota`（保证份额）。若干队列组成 cohort（借用池）：\n- `borrowing_limit`：我最多能再多借多少。\n- `lending_limit`：我最多能借出去多少（保护自己一部分永远留着）。\n- 抢占策略：队内（高优先级抢低优先级）、**借用回收**（reclaim：配额主人在配额内提交，可以抢走借用者）。\n\n**一个完整的 trace**（A、B 各 1,024 卡）\n1. 平时 A 只用 400，B 借了 A 的 476，用了 1,500。\n2. A 提交 476 卡作业。队列管理器判断：A 的使用 400 + 476 = 876 ≤ 1,024，**在保证范围内**；而集群没有空闲卡 → 触发 reclaim。\n3. 控制器找「正在用借用份额」的作业：B 超出自己 1,024 的那 476 卡对应的作业。B 配额内的作业**不能动**。\n4. 在 B 的借用作业里排序：优先级低、进度少、离 checkpoint 近的先。选够 476 卡为止。\n5. 发信号 + 宽限期 → 存 checkpoint → 释放 → A 的作业放置启动。\n\n**几个设计细节**\n- **借用不是白给的**：借用的作业提交时要打标 `preemptible: true`，且必须声明 checkpoint 信号；没有声明的作业**不允许使用借用份额**，只能用自己的配额。这样抢回时才有可抢的对象。\n- **lending_limit**：对延迟敏感的团队（比如线上推理团队）把 lending_limit 设小，保证一块自己随时能用的，不用靠抢占。\n- **借用优先级**：借的作业一律比「配额内」的作业优先级低一档，即使用户标了高优先级。\n- **抢回的粒度**：整作业抢（gang 作业不能抢一半，抢了就是整组停）。如果借用者只有一个 512 卡的大作业，抢回 100 卡也得整个停，**这就是借用池里大作业代价高的原因** —— 对大作业，借用额度给小一点，或者让它们用 spot 类别。\n- **滞后**：配额主人的需求有时是短暂的；设一个小的延迟（比如等 1–2 分钟再抢），避免为了一个很快就结束的小作业抢占一个大作业。\n\n**怎么监控**：每个团队的 `quota / used / borrowed / lent`；抢回的延迟（从「配额内作业进入 pending」到「它开始运行」，目标 10 分钟内）；被抢占的是谁、丢了多少 GPU 小时。",
+   "en": "The model: each team has a queue with a quota, and queues form a cohort, a borrowing pool. The knobs are a borrowing limit, the most I can borrow beyond quota; a lending limit, the most I'll lend out so I always keep part for myself; and preemption policies, within a queue where higher priority takes from lower, and reclaim, where a quota owner submitting within quota can take capacity back from borrowers.\n\nA full trace with A and B at 1,024 each. Normally A uses 400, and B borrows 476 of A's and uses 1,500. A submits a 476-GPU job. The queue manager checks that A at 400 plus 476 is 876, within its 1,024 guarantee, and the cluster has no free GPUs, so it triggers reclaim. The controller looks for workloads using borrowed capacity, meaning B's usage beyond its own 1,024; B's workloads inside its quota are untouchable. Among the borrowing workloads, rank by lower priority, less progress, closer to a checkpoint, and pick enough to free 476 GPUs. Send the signal with a grace period, checkpoint, release, and A's job is placed and starts.\n\nDesign details. Borrowing isn't free: a workload that uses borrowed capacity must be marked preemptible and declare a checkpoint signal; workloads that don't can only use their own team's quota, so there's always something reclaimable. Teams with latency-sensitive loads set a small lending limit so a block is always theirs without needing preemption. Borrowed workloads rank one priority tier below in-quota work, even if the user marked them high. Reclaim granularity is the whole job, because a gang can't be half-preempted: if the borrower is one 512-GPU job, taking back 100 GPUs stops all 512, which is why big jobs are expensive in the borrowing pool; give them smaller borrow allowances. And add a small delay, say a minute or two, before reclaiming, so we don't preempt a big job for a small request that ends quickly. Monitor quota, used, borrowed and lent per team, reclaim latency from in-quota pending to running with a 10-minute target, and who was preempted and how many GPU hours were lost."
+  },
+  {
+   "tag": "设计",
+   "q_zh": "notebook 占着卡不用，怎么发现、怎么处理？MIG 和时间片能解决吗？",
+   "q_en": "Notebooks hold GPUs without using them. How do you find and handle that, and do MIG or time-slicing help?",
+   "zh": "**问题的规模**（假设）：400 个 notebook，每个占 1 张整卡，4,096 卡里占了约 10%。平均真实使用率可能只有 5–10%：用户写代码、看结果、吃饭、下班，卡一直被占着。**这 400 张卡里约 90% 的算力是浪费的。**\n\n**怎么发现**：分配了 ≠ 在用。看 DCGM 的**SM 活跃度**和显存使用，而不是 `nvidia-smi` 那个「有 kernel 在跑」的 utilization。连续 N 分钟（比如 30 分钟）SM 活跃 < 5%、显存没变化，标成**闲置**。\n\n**怎么处理（从温柔到强硬）**\n1. **通知**：闲置 30 分钟发提醒（站内信，别弹窗）。\n2. **自动停机**：闲置 2 小时，保存工作目录（在持久化卷上，不在容器里），释放 GPU；用户再点「启动」重新排队。\n3. **最长时限**：每个 notebook 最长 8–12 小时一次，要续就重新申请。\n4. **优先级最低 + 可被抢占**：需要卡时，闲置的 notebook 先被抢。\n\n**MIG（Multi-Instance GPU）**：A100 / H100 可以把一张卡切成最多 7 个独立实例，有**硬隔离**的显存和算力。适合「很多小任务各要一点点」的 notebook 和小推理。\n- 好处：一张卡服务 7 个用户，利用率上去、碎片下来（切片大小固定）。\n- 代价：切法是预先配置的，重切要先清空这张卡；切片不能做 NVLink 多卡；大模型调试放不进去。\n**时间片（time-slicing）**：多个容器轮流用一张卡，**没有显存隔离**（一个 OOM 可能影响别人），延迟抖动大。适合开发 / 测试，不适合 SLO 要求高的。\n**MPS**：多进程共享，吞吐高，但隔离弱。\n\n**我的做法**：notebook 池里，**一部分卡配成 MIG（比如 3g.40gb 一半、1g.10gb 一半）**，默认给小实例；要整卡的用户走正常申请并有时限；闲置回收兜底。\n**反过来问：notebook 真的需要 GPU 吗？** 很多人只是写代码，跑一次小测试。可以让他们在 CPU notebook 里开发，**需要的时候提交一个短的 GPU 作业**去跑 —— 这样 GPU 用完就还，根本不会空占。\n\n**怎么监控**：闲置 GPU 小时 / 总 GPU 小时（目标 < 5%）；notebook 的平均真实使用率；被回收的次数和用户申诉率（回收太凶会被骂）。",
+   "en": "The scale, with assumptions: 400 notebooks each holding a whole GPU, about 10 percent of 4,096. Real usage may be 5 to 10 percent: people write code, look at results, go to lunch, go home, and the GPU stays held. About 90 percent of those 400 GPUs' compute is wasted.\n\nDetection: allocated isn't used. Watch DCGM SM activity and memory use, not the nvidia-smi utilization that only says a kernel was running. If SM activity stays under 5 percent and memory doesn't change for, say, 30 minutes, mark it idle.\n\nHandling, gentle to firm: notify after 30 idle minutes, in-app, not a popup. Auto-stop after 2 idle hours, saving the working directory on a persistent volume rather than in the container, releasing the GPU, so the user restarts through the queue. A maximum duration of 8 to 12 hours per session, renewable by requesting again. And lowest priority and preemptible, so idle notebooks are the first to be taken.\n\nMIG, multi-instance GPU, lets an A100 or H100 be split into up to 7 instances with hard isolation of memory and compute, good for many small notebook and small inference users: one GPU serves 7 people, utilization goes up and fragmentation goes down because slice sizes are fixed. The costs: the layout is configured in advance and repartitioning needs the GPU emptied, slices can't do multi-GPU NVLink, and large models don't fit. Time-slicing lets containers take turns on one GPU with no memory isolation, so one OOM can hurt others, and latency jitters; fine for dev and test, not for tight SLOs. MPS shares among processes with good throughput but weak isolation.\n\nMy approach: in the notebook pool configure some GPUs as MIG, default to small instances, whole-GPU requests go through normal allocation with a time limit, and idle reclaim is the backstop. And the reverse question: do notebooks need GPUs at all? Often people just write code and run one small test. Let them develop on CPU notebooks and submit a short GPU job when needed, so the GPU is returned the moment it's done and never sits idle. Monitor idle GPU hours over total, target under 5 percent, notebooks' average real usage, and reclaim counts and user complaints, because over-aggressive reclaim gets complaints."
+  },
+  {
+   "tag": "取舍",
+   "q_zh": "推理服务也放进同一个池，它的扩缩容和抢占要怎么特殊处理？",
+   "q_en": "If inference services share the same pool, how do their autoscaling and preemption differ from training?",
+   "zh": "**推理服务和训练的区别**（决定了调度策略不同）\n- **常驻**，不是跑完就结束；副本数随流量变（白天多、夜里少）。\n- **不能被抢占**：一个副本被杀，正在流式输出的请求就失败（见推理服务那题）。\n- **启动慢**：70B 副本拉权重 + 加载 + 预热要几分钟，不能临时抢。\n- **不要 gang**：8 个副本能先起 5 个，先服务着，剩下的以后补。\n\n**调度上怎么处理**\n1. **保留份额（reservation）**：给推理一个**保证的最低副本数**（quota 里划出来），不可被抢占、不可借出。\n2. **弹性部分用借用**：流量高峰时多出来的副本，借训练的空闲卡；高峰过去释放。\n3. **优先级最高**：需要扩容时，可以抢占训练作业的借用份额（和别的团队抢回配额同一套机制）。\n4. **预测式扩容**：因为冷启动几分钟，提前（比如按昨天同时段的曲线）把副本拉起来，别等流量到了才抢占训练。抢占训练也要时间（宽限期 + 存 checkpoint），所以**扩容信号要早**。\n5. **反亲和**：同一个服务的副本分散在不同机器、不同故障域；但服务之间打包。\n\n**对训练的影响**：推理白天高峰会把训练的借用份额拿走，夜里还回来。所以训练作业**要能适应「白天缩、夜里涨」**：可以 checkpoint 恢复，也可以弹性的 DP 作业缩小一组继续。\n\n**怎么算利用率账**：推理占 1,024 卡，夜里只用 300。同样的 724 张卡借给训练，一天多出约 12 小时 × 724 = **约 8,700 GPU 小时**（假设夜里 12 小时）。这笔账就是「同池」的价值。**反过来问：为什么不让推理单独一个池？** 单独池要按峰值配，夜里全浪费；同池要多做的是优先级、抢占、保护期这套机制 —— 如果团队没能力运维这套机制，单独池更稳，只是利用率低一些。\n\n**怎么监控**：推理副本的预留 vs 实际用量；扩容的触发到副本 ready 的时间；训练被推理抢占的次数和丢失 GPU 小时；推理 SLO 是否因调度原因失守（排队等卡导致的扩容延迟）。",
+   "en": "Inference services differ from training in ways that change scheduling. They're long-running, with replica counts following traffic, more by day and fewer at night. They can't be preempted, because killing a replica fails streams in flight. They start slowly: a 70B replica needs minutes to pull weights, load and warm up, so you can't grab capacity on demand. And they don't need gangs: if 8 replicas are wanted, 5 can start now and serve while the rest come later.\n\nIn scheduling: carve out a guaranteed minimum replica count in the quota, not preemptible and not lent. Let the elastic part borrow idle training GPUs at peak and release them afterwards. Give inference the highest priority, so on scale-out it can preempt training's borrowed capacity through the same reclaim mechanism. Scale predictively: because a cold start takes minutes, pull replicas up ahead of the curve, say from yesterday's same-hour pattern, rather than waiting for traffic and then preempting training, which itself takes time for the grace period and checkpoint, so the scaling signal must come early. And use anti-affinity so one service's replicas sit on different machines and failure domains, while packing between services.\n\nFor training, the daytime inference peak takes borrowed capacity and returns it at night, so training jobs must tolerate shrinking by day and growing by night: recover from checkpoints, or for elastic data-parallel jobs shrink a group and continue.\n\nThe utilization math: inference holds 1,024 GPUs but uses only 300 at night. Lending the other 724 to training for about 12 hours is roughly 8,700 GPU hours a day, assuming 12 night hours. That's the value of one pool. The reverse question: why not a dedicated inference pool? It must be sized for peak and idles at night; a shared pool needs the priority, preemption and protection machinery. If the team can't operate that, a dedicated pool is more stable at lower utilization. Monitor reserved versus actual replicas, time from scale trigger to ready replica, training preemptions by inference and lost GPU hours, and whether inference SLOs were missed for scheduling reasons."
+  },
+  {
+   "tag": "运维",
+   "q_zh": "GPU「分配率 95%」为什么不能说明集群用得好？怎么量真实使用率？",
+   "q_en": "Why doesn't 95% GPU allocation mean the cluster is well used, and how do you measure real usage?",
+   "zh": "**分配率 = 被预留给某个作业的卡 ÷ 总卡数**。它只说明「有人占着」，不说明「在算」。\n\n**三类「占着不干活」**\n1. **闲置的 notebook / 开发机**：人走了，卡还占着。\n2. **等待中的作业**：训练作业的 gang 已经起了，但在等数据加载、等别的 rank、卡在 hang 里（见训练平台那题）。\n3. **利用不充分的作业**：小模型跑在一张 H100 上，batch 很小，SM 只有 15% 在用。\n\n**怎么量真实使用率**\n- 不用 `nvidia-smi` 的 utilization（那是「采样窗口里有 kernel 在跑的时间比例」，batch=1 慢慢跑也能 100%）。\n- 用 **DCGM 的 SM active / tensor core active / 显存带宽占用**，按卡、按作业聚合。\n- 训练作业再看 **MFU**（训练平台上报）；推理看 KV 占用和 goodput。\n- 汇总成两个数：**分配率**（集群视角）和**有效使用率**（SM active 的加权平均）。比如分配 95%、有效 45% → 一半的卡在「占着」。\n\n**拿这个数能做什么**（每个都是动作）\n- 按团队 / 作业类型拆「分配 vs 使用」，找出最大的浪费来源。\n- 对长期低于阈值（比如 SM active < 10% 持续 1 小时）的作业发通知，闲置 notebook 自动回收。\n- 把这个数反馈给用户和团队负责人：「你们团队本月分配 100 万 GPU 小时，有效使用 35%」—— 比任何策略都更能改变行为。\n- 容量规划：看**有效使用率**而不是分配率决定要不要买卡。分配率 95% 但有效使用率 45% 时，买卡是错的，该做的是回收和调优。\n\n**折算成钱**（假设内部折算每卡每小时 $2.5）：4,096 卡 × 24 h × $2.5 ≈ $24.6 万 / 天。每提升 1% 的有效使用率约 $2,500 / 天。数字是假设，但这个量级让「值得为闲置回收做工程」变得明显。\n\n**怎么监控**：这就是监控本身；告警上要设「分配率高但有效使用率持续低」这一条。",
+   "en": "Allocation is GPUs reserved for a workload over total GPUs. It says someone holds them, not that they're computing.\n\nThree kinds of holding without working. Idle notebooks and dev machines, where the person left and the GPU is still held. Waiting jobs, where a training gang is up but waiting on data, on other ranks, or stuck in a hang. And under-used jobs, like a small model on an H100 with a tiny batch, using 15 percent of the SMs.\n\nTo measure real usage, don't use the nvidia-smi utilization number; it's the fraction of the sampling window in which a kernel was running, so batch size one can show 100 percent. Use DCGM's SM active, tensor core active and memory bandwidth, aggregated per GPU and per workload. For training add MFU as reported by the training side; for inference look at KV usage and goodput. Roll these into two numbers: allocation, the cluster's view, and effective utilization, the weighted SM active. Say 95 percent allocated and 45 percent effective means half the GPUs are held, not used.\n\nWhat you do with it, each an action. Break allocation versus use down by team and workload type to find the biggest waste. Notify on workloads below a threshold, say SM active under 10 percent for an hour, and auto-reclaim idle notebooks. Report it back to teams, something like: your team was allocated a million GPU hours this month with 35 percent effective use, which changes behavior more than any policy. And capacity planning should use effective use, not allocation: with 95 percent allocated and 45 percent effective, buying GPUs is the wrong answer.\n\nIn money, assuming an internal rate of 2.5 dollars per GPU hour: 4,096 times 24 times 2.5 is about 246 thousand dollars a day, so each percentage point of effective utilization is about 2,500 dollars a day. The rate is an assumption, but the order of magnitude shows why idle reclaim is worth engineering. For alerting, include the condition high allocation with persistently low effective use."
+  },
+  {
+   "tag": "原理",
+   "q_zh": "backfill 具体怎么算？用户把预计时长写得很离谱怎么办？",
+   "q_en": "How does backfill actually work, and what if users give wildly wrong run-time estimates?",
+   "zh": "**目标**：给队首的大作业一个确定的最晚开始时间，同时不让卡在等待期间空着。\n\n**走一遍**（假设：队首作业要 64 台，现在只有 20 台空闲）\n1. 把正在运行的作业按**预计结束时间**排序：1 小时后结束的释放 8 台，2 小时后释放 12 台，……算到第 6 小时累计能凑出 64 台。\n2. 于是**大作业的预留开始时间 = 6 小时后**。这 64 台（当前空闲的 20 台 + 之后陆续腾出的 44 台）被标记成「为它预留」。\n3. 现在有一个 2 卡、max_run_time = 2 小时的小作业：放在预留的空闲机器上，**2 小时 < 6 小时，到点就结束，不会拖延大作业** → 允许插队。\n4. 另一个 8 卡、max_run_time = 10 小时的作业：会占到 10 小时，6 小时时大作业要用这些机器，**拖延了大作业** → 不允许放进预留区，只能放在预留之外的机器上（如果有）。\n5. 每次有作业结束 / 提交，重新算一遍预留时间。后来的小作业不会把预留时间**推后**（只有运行中的作业意外变慢才会），这样大作业的等待有上界。\n\n**用户写得离谱怎么办**\n- **写太长**（懒得估，随手写 7 天）：这个作业几乎不能 backfill，排得更久 —— 自己吃亏，**天然的激励**让用户写准。\n- **写太短**（想插队，写 1 小时实际跑 5 小时）：**必须强制** —— 到了 max_run_time 就杀（Slurm 就是这么做的：超过 time limit 作业被终止）。否则 backfill 的保证就是空话。杀之前先发信号让它 checkpoint，并告诉用户「想跑更久就如实申请」。\n- **没有预计时长的作业**（服务、notebook）：不能 backfill；notebook 设最长时限后可以。\n- 可以用**历史数据**给建议：同一个用户、同一类作业过去平均跑多久，提交时提示「你上次类似作业跑了 3 小时，建议填 4 小时」。\n\n**限制**：预计结束时间越不准，预留越不可靠。所以预留时间要**周期性重算**，并且对被抢占 / 失败的作业，重算后预留可能往后推 —— 我们保证的是「不被后来的小作业推迟」，不是「绝对准点」。\n\n**怎么监控**：backfill 的命中率（小作业有多少是靠它跑起来的）、大作业从进入队首到开始的时间、被强制终止（超时）的作业比例、预留重算后被推迟的次数。",
+   "en": "The goal is to give the head-of-queue big job a definite latest start time while not letting GPUs sit idle in the meantime.\n\nA walk-through. Say the head job needs 64 machines and only 20 are free now. Sort running jobs by expected end time: one ends in an hour freeing 8 machines, another in two hours freeing 12, and so on, and cumulatively by hour 6 we can assemble 64. So the big job's reservation starts at hour 6, and those 64 machines, the 20 free now plus 44 freed later, are marked as reserved for it. Now a 2-GPU job with a max run time of 2 hours arrives. It can run on the reserved free machines, because 2 hours is less than 6 and it will be gone before the big job needs them, so it's allowed to jump the queue. Another 8-GPU job with a max run time of 10 hours would still be running at hour 6 and delay the big job, so it can't go into the reserved area, only onto machines outside the reservation if any exist. Every time a job ends or arrives, we recompute. Later small jobs never push the reservation back, only running jobs unexpectedly slowing down can, so the big job's wait has an upper bound.\n\nWhat if estimates are wildly wrong? If a user writes too long, say a week out of laziness, that job can hardly backfill and waits longer, so it punishes itself, a natural incentive to be accurate. If a user writes too short to jump the queue, say one hour for a five-hour job, we must enforce the limit and kill at max run time, which is how Slurm treats time limits; otherwise the backfill guarantee is empty. Send a signal first so it can checkpoint, and tell the user to request honestly if they need longer. Workloads with no run time, like services and notebooks, can't backfill, though a notebook with a maximum duration can. We can also suggest values from history: you ran a similar job for 3 hours last time, so 4 is a reasonable request.\n\nThe limitation: the less accurate the end-time estimates, the less reliable the reservation, so recompute periodically, and when jobs fail or are preempted the reservation can slip later. What we promise is that later small jobs won't delay it, not absolute punctuality. Monitor backfill hit rate, time from reaching the head to starting, the share of jobs killed at their time limit, and how often reservations were pushed back."
+  },
+  {
+   "tag": "痛点",
+   "q_zh": "面试官：「我们有个 256 卡的训练作业排队三天了，集群明明经常有 300 多张空卡，小作业却一直在跑。」你怎么接？",
+   "q_en": "Interviewer: \"A 256-GPU training job has been queued for three days even though the cluster often shows 300-plus free GPUs, while small jobs keep running.\" How do you respond?",
+   "zh": "**原则**：面试官讲痛点，**先给判断顺序和方案，再反问**。\n\n**先判断「为什么 300 张空卡凑不成 256 卡」**（几分钟能查完）：\n1. **碎片 / 形状**：这 300 张空卡分布在多少台机器上？如果是 100 台各剩 3 张，没有一台整机，256 卡（32 台整机）放不下。这是最常见的原因。\n2. **拓扑**：作业要求同一个 pod 内，空卡分散在几个 pod 里。\n3. **配额**：团队配额 / 借用额度已经用完，调度器根本没轮到放置。\n4. **前面有人**：队首有更大的作业占着预留，它排在后面。\n5. **饿死**：没有预留机制，空出来的卡总被后面的小作业先补上 —— 「300 张空卡」是瞬时快照，不同时刻是不同的 300 张。\n\n**再按成本从低到高给方案**\n- **立刻、几乎不花钱**：开启对队首大作业的**预留 + backfill**（要求小作业声明 max_run_time）。大作业有了明确的最晚开始时间。\n- **低**：放置策略从 spread 改成 **bin packing**，小作业往已经有人的机器上塞，保住整机；给小作业设「不要占完全空的机器」的偏好。\n- **中**：对排队超过阈值（比如 4 小时）的大作业触发整理器，**迁移可迁移的 notebook / 小推理副本**换出整机；必要时在借用池里抢回借出的卡。\n- **较大**：按作业大小的分布，划出一块**专供大作业的整 pod 区域**，小作业只能 backfill 进去 —— 用部分利用率换大作业的确定性。\n- 给用户看**排队原因**：「碎片：需要 32 台整机，现有 5 台」，别让他们对着一个 pending 猜。\n\n**最后两个反问**\n「这个集群的作业大小分布大概是怎样的？1–2 卡的小作业占多少？」\n「现在有预留 / backfill 吗？作业有没有声明预计时长？」",
+   "en": "The rule: give the diagnosis order and a plan first, then ask questions.\n\nFirst, why 300 free GPUs don't make 256. Check shape and fragmentation: how many machines are those 300 spread over? If it's 100 machines with 3 free each and no whole machine, a 256-GPU job needing 32 whole machines can't be placed, and this is the most common cause. Check topology: the job requires a single pod and the free GPUs are scattered across several. Check quota: the team's quota or borrow limit is exhausted, so placement is never reached. Check whether someone is ahead: a bigger job at the head holds a reservation. And check starvation: with no reservation, freed GPUs are always grabbed by later small jobs, and the 300 free is a snapshot, a different 300 at each moment.\n\nThen fixes, cheapest first. Immediate and nearly free: turn on reservation and backfill for the head-of-queue big job, requiring small jobs to declare max run time, so the big job has a definite latest start. Low: change placement from spread to bin packing and make small jobs avoid wholly empty machines. Medium: for jobs waiting beyond a threshold, say 4 hours, trigger the defragmenter to migrate migratable notebooks and small inference replicas off machines, and if needed reclaim lent GPUs in the borrowing pool. Larger: from the job size distribution, carve out whole-pod regions for big jobs where small jobs can only backfill, trading some utilization for predictability. And show users the pending reason, like fragmentation: needs 32 whole machines, only 5 available, instead of leaving them guessing.\n\nThen two questions back. What does the job-size distribution look like, and how many are 1 to 2 GPU jobs? And do you have reservation and backfill today, and do jobs declare expected runtime?"
+  },
+  {
+   "tag": "多问合一",
+   "q_zh": "面试官一口气问：「4,096 张卡要多少台机器、调度器要扛多大吞吐？抢占一个 256 卡的训练作业会损失多少？碎片率怎么算、怎么降？」",
+   "q_en": "Interviewer, all at once: \"How many machines for 4,096 GPUs and how much throughput must the scheduler handle, what does preempting a 256-GPU training job cost, and how do you compute and reduce fragmentation?\"",
+   "zh": "**先复述成编号，再逐条答**：\n「好，三个问题：一、4,096 卡是多少台机器、调度器要扛多大吞吐；二、抢占一个 256 卡训练作业的损失；三、碎片率怎么算、怎么降。我按顺序说。」\n\n**一、机器数和吞吐**\n- 4,096 ÷ 8 = **512 台**。每个 leaf 交换机假设带 16 台，就是 32 个 leaf；一个 pod 假设 8 个 leaf = 128 台、1,024 卡，共 4 个 pod（这是假设，真实拓扑看机房）。\n- 吞吐：假设 8,000 个作业 / 天，平均每 10 秒 1 个；峰值 10 倍 → 每秒 1 个。再算上状态变化事件（启动、结束、心跳），每秒几百条，**一个调度器 + 数据库绰绰有余**。难点不是吞吐，是 gang 的拓扑搜索 —— 512 台里找 32 台满足同一 pod，按 leaf 分组搜，毫秒到几十毫秒。\n- 集群视图：512 个节点 × 8 卡，状态内存里几 MB，随便放。\n\n**二、抢占损失**（checkpoint 每 30 分钟，假设）\n- 硬杀：平均丢 15 分钟 × 256 = 64 GPU 小时；重启 10 分钟 × 256 = 43 GPU 小时；合计约 **107 GPU 小时**。\n- 发信号存 checkpoint：丢失降到约 0，只剩重启的 **43 GPU 小时**，约省六成。\n- 折成时间：107 ÷ 256 ≈ 0.42 小时，相当于这个作业白烧了约 25 分钟。\n\n**三、碎片率**\n- 定义：空闲卡中，位于「空闲 < 8」的机器上的占比。比如空闲 300 张：其中 200 张在 100 台「各剩 2 张」的机器上，**碎片率 = 200 / 300 ≈ 67%**；5% 目标指的是这个。\n- 怎么降：bin packing 替代 spread；排队大作业预留；把可迁移的小负载挪走；只对「真的需要整机」的需求形状去降，先看作业大小分布。\n\n最后补一句：「三个问题里，你想让我展开哪一个？」",
+   "en": "Restate with numbers first: \"Three questions: how many machines and what throughput for 4,096 GPUs, what preempting a 256-GPU training job costs, and how fragmentation is computed and reduced. I'll take them in order.\"\n\nOne, machines and throughput. 4,096 divided by 8 is 512 machines. Assuming 16 machines per leaf switch that's 32 leaves, and assuming 8 leaves per pod, 128 machines or 1,024 GPUs, so 4 pods; that's an assumption, the real topology depends on the data center. Throughput: I assume 8,000 jobs a day, one every 10 seconds on average, ten times that at peak, so about one a second. Adding state-change events like starts, ends and heartbeats gives a few hundred events a second, which one scheduler and a database handle easily. The hard part isn't throughput, it's the topology search for a gang: finding 32 machines in one pod among 512, which grouping by leaf makes a matter of milliseconds to tens of milliseconds. The cluster view, 512 nodes by 8 GPUs, is a few megabytes in memory.\n\nTwo, preemption cost, assuming a checkpoint every 30 minutes. A hard kill loses on average 15 minutes times 256, 64 GPU hours, plus a 10-minute restart, 43 GPU hours, about 107 GPU hours total. Signaling a checkpoint first cuts lost progress to near zero, leaving the 43 GPU hours of restart, roughly 60 percent less. In wall-clock terms, 107 divided by 256 is about 0.42 hours, so the job effectively burned about 25 minutes.\n\nThree, fragmentation. Defined as the share of free GPUs on machines with fewer than 8 free. If 300 are free and 200 of them sit on 100 machines with 2 left each, fragmentation is 200 over 300, about 67 percent; the 5 percent target refers to this number. To reduce it: bin packing instead of spread, reservations for queued big jobs, migrating migratable small workloads, and only optimizing for shapes that are actually needed, after looking at the job size distribution. Then: \"Which of the three would you like me to go deeper on?\""
+  }
+ ],
+ "skeleton": "**一句话主线**：让大作业[[起得来]]，让小作业别把机器[[拆碎]]，让借出去的卡[[拿得回来]]。\n\n**需求**\n- 功能：提交负载，多机时[[一起放]] / 团队[[保证配额]]，空闲可借、需要拿回 / 看到[[排队原因]]\n- 非功能：小作业排队 p50 < [[5 分钟]]、大作业 p95 < [[4 小时]]；分配率 ≥ [[90%]]、碎片率 ≤ [[5%]]；抢回 [[10 分钟]]内、最多丢一个 checkpoint 间隔；调度器挂了不影响[[在跑的作业]]\n\n**实体**：Workload · Queue · Quota · Node · Placement · [[Preemption]]\n\n**API**：POST /workloads 返回 [[202]]；`pending_reason` 写成[[人话]]；`preemptible` + [[checkpoint_signal]]\n\n**HLD 三条**\n1. API → 队列管理器（准入）→ 放置调度器 → 节点池；不能一个 Pod 一个 Pod 放 → [[gang scheduling]]，放置是一个[[事务]]；K8s + [[Kueue / Volcano]]\n2. 配额 + [[cohort 借用池]]；抢回只动[[借用份额]]；优先级：[[推理]] > 训练 > notebook\n3. 看板：分配率 vs [[真实使用率]]；排队 [[p95]]；[[碎片率]]\n\n**深挖五个**\n- 碎片：spread 摊开后没有整机；默认 [[bin packing]]；服务内部[[反亲和]]；预留 + 迁移；反问「碎片是相对[[需求形状]]说的」\n- 抢占：硬杀约 [[107]] GPU 小时；发信号后约 [[43]]；按「优先级低 → 进度少 → 近 checkpoint」；[[保护期]]\n- 公平：大作业靠[[预留 + backfill]]；用量衰减 + [[aging]]；[[DRF]]（9 CPU 18 GB 例子 A 3 个 B 2 个）；GPU 为主导时退化成按卡数\n- 拓扑：机内 [[NVLink]]，机间分 leaf / pod；required vs preferred；用[[训练时长]]算该不该等\n- 可用：状态放库，[[leader election]]；乐观并发绑定；盯「最近一次[[成功调度]]」\n\n**数字**：4,096 卡 = [[512]] 台；NVLink 约 [[900 GB/s]]；IB 单口约 50 GB/s；K8s 默认宽限期 30 秒；MIG 最多 7 个实例",
+ "numbers": [
+  {
+   "k": "H100 SXM 节点形态",
+   "v": "8 张 GPU / 台，NVLink + NVSwitch 全互联",
+   "src": "NVIDIA HGX H100 规格"
+  },
+  {
+   "k": "H100 机内 NVLink 带宽",
+   "v": "约 900 GB/s（双向合计）",
+   "src": "NVIDIA 规格表（NVLink 4）"
+  },
+  {
+   "k": "InfiniBand NDR 单口",
+   "v": "400 Gb/s ≈ 50 GB/s",
+   "src": "NVIDIA / InfiniBand 规格"
+  },
+  {
+   "k": "MIG 最多切几份",
+   "v": "一张 A100 / H100 最多 7 个实例",
+   "src": "NVIDIA MIG 文档"
+  },
+  {
+   "k": "K8s Pod 默认终止宽限期",
+   "v": "30 秒（terminationGracePeriodSeconds）",
+   "src": "Kubernetes 官方文档"
+  },
+  {
+   "k": "DRF 论文例子",
+   "v": "9 CPU + 18 GB；A 每任务 1 CPU + 4 GB，B 每任务 3 CPU + 1 GB → A 跑 3 个、B 跑 2 个，主导份额都是 2/3",
+   "src": "Ghodsi et al., NSDI 2011"
+  },
+  {
+   "k": "K8s 打分策略",
+   "v": "LeastAllocated（偏 spread）/ MostAllocated（偏 bin packing）/ RequestedToCapacityRatio",
+   "src": "Kubernetes NodeResourcesFit 插件文档"
+  },
+  {
+   "k": "本题估算：机器数",
+   "v": "4,096 卡 = 512 台",
+   "src": "4,096 ÷ 8"
+  },
+  {
+   "k": "本题估算：spread 的碎片",
+   "v": "1,500 个 1 卡作业 spread 到 512 台后 0 台整机；bin packing 后约 324 台整机",
+   "src": "假设；1,500 ÷ 8 ≈ 188 台被占用"
+  },
+  {
+   "k": "本题估算：一次硬杀抢占",
+   "v": "256 卡、30 分钟 checkpoint → 约 107 GPU 小时；发信号后约 43",
+   "src": "假设；15 分钟 × 256 + 10 分钟 × 256"
+  },
+  {
+   "k": "本题估算：调度吞吐",
+   "v": "平均每 10 秒 1 个作业，峰值每秒约 1 个",
+   "src": "假设 8,000 作业 / 天、峰值 10 倍"
+  },
+  {
+   "k": "本题估算：每 1% 有效使用率",
+   "v": "约 2,500 美元 / 天",
+   "src": "假设内部折算 2.5 美元 / 卡·小时；4,096 × 24 × 2.5 × 1%"
+  }
+ ],
+ "defs": [
+  {
+   "term": "Gang scheduling",
+   "zh": "一个作业需要的全部资源要么一起给齐、要么一个都不给，避免部分分配的死锁。",
+   "en": "All of a job's resources are granted together or not at all, avoiding partial-allocation deadlock."
+  },
+  {
+   "term": "Bin packing",
+   "zh": "放置时挑最满但放得下的机器，把空闲集中成大块。",
+   "en": "Place work on the fullest machine that fits, concentrating free capacity into large blocks."
+  },
+  {
+   "term": "Fragmentation",
+   "zh": "空闲的卡凑不成作业需要的形状（比如整机），白白闲着。",
+   "en": "Free GPUs that can't form the shape jobs need, such as a whole machine, so they sit idle."
+  },
+  {
+   "term": "Quota / 配额",
+   "zh": "团队的保证份额：需要时一定能拿到的卡数。",
+   "en": "A team's guaranteed share: the GPUs it can always get when it needs them."
+  },
+  {
+   "term": "Cohort / 借用池",
+   "zh": "一组队列共享的池子，空闲配额可以借出，主人需要时收回。",
+   "en": "A pool shared by queues where idle quota can be lent and reclaimed by its owner."
+  },
+  {
+   "term": "Preemption",
+   "zh": "为了高优先级或配额内的作业，停掉低优先级的作业释放卡。",
+   "en": "Stopping lower-priority workloads to free GPUs for higher-priority or in-quota ones."
+  },
+  {
+   "term": "Backfill",
+   "zh": "大作业预留之后，允许能在预留开始前结束的小作业插队用空隙。",
+   "en": "After a big job reserves resources, small jobs that finish before the reservation starts may use the gaps."
+  },
+  {
+   "term": "DRF",
+   "zh": "多种资源时让每个用户的主导资源份额相等的公平算法。",
+   "en": "A fairness algorithm that equalizes each user's dominant-resource share across multiple resource types."
+  },
+  {
+   "term": "Topology-aware placement",
+   "zh": "放置时考虑机器在哪个交换机 / pod 下，让通信密集的作业挨在一起。",
+   "en": "Placement that considers which switch and pod machines sit under so communication-heavy jobs stay close."
+  },
+  {
+   "term": "MIG",
+   "zh": "把一张 GPU 切成最多 7 个有硬隔离的独立实例。",
+   "en": "Multi-Instance GPU: splits one GPU into up to seven hardware-isolated instances."
+  },
+  {
+   "term": "Fair share / 用量衰减",
+   "zh": "最近用得多的团队优先级降低，历史用量按时间衰减。",
+   "en": "Teams that used more recently get lower priority, with past usage decaying over time."
+  },
+  {
+   "term": "Effective utilization",
+   "zh": "按 SM 活跃度算的真实使用率，区别于「被分配」的比例。",
+   "en": "Real usage measured by SM activity, as distinct from the share of GPUs merely allocated."
+  }
+ ],
+ "asks": [
+  {
+   "zh": "现在排队最痛的是小作业等得久，还是大作业根本起不来？作业大小的分布大概怎样？",
+   "en": "Is the biggest pain small jobs waiting long, or big jobs that never start, and what does the job size distribution look like?"
+  },
+  {
+   "zh": "你们的 GPU 分配率和真实 SM 使用率差多少？闲置的 notebook 有没有统计过？",
+   "en": "How far apart are your GPU allocation and real SM usage, and have you measured idle notebooks?"
+  }
+ ]
+}

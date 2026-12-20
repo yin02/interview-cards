@@ -1,0 +1,781 @@
+{
+ "id": "a7",
+ "track": "ai",
+ "title": "模型注册与发布",
+ "subtitle": "registry · 权重分发 · shadow / canary · 回滚",
+ "prompt_en": "Design the path from a trained model to production inference: registering it, approval, distributing weights to hundreds of nodes, shadow, canary, full rollout, and rollback.",
+ "prompt_zh": "设计模型从训练产出到线上推理服务的整条路：注册、审批、权重分发、shadow、canary、全量、回滚。",
+ "hook": "这题考的不是「会不会写一个发布流水线」。\n面试官想看三件事：\n\n1. 你知道模型发布和普通服务发布不一样 —— 权重是几十到上百 GB，分发本身就能把存储打爆；同一个 prompt 在新模型上行为可能变，而且没有报错。\n2. 你分得清 shadow、canary、A/B 各自能发现什么、发现不了什么，并且能算出 canary 要看多久才有统计意义。\n3. 你把回滚当成一等公民 —— 回滚判据是什么、多快、旧版本要不要保温、租户钉了旧版本怎么办。\n\n所以整场的主线是：**让每一次发布都可追溯、可分阶段、可秒级撤回。**",
+ "steps": [
+  {
+   "key": "req",
+   "zh": "开场先报路线：「我先对需求和规模，再列实体和接口，画一个模型怎么从注册走到全量，然后按功能一条条搭高层设计，最后挑几个点深挖。」\n\n### 功能需求（top 3）\n\n1. 训练团队把一个模型注册成**不可变的版本**，带完整 lineage（数据、代码、超参、评测结果）；评测和审批通过后才能进入发布流程。\n2. 发布到推理服务：权重分发到所有相关节点，按 **shadow → canary → 全量**逐步放量，每个阶段有明确的通过条件。\n3. 出问题能**回滚**（自动或一键）；租户可以**钉住**某个版本；旧版本按策略下线。\n\n**Out of scope**：训练本身、评测平台内部（只消费它的结论）、推理引擎内部调度（推理服务那题）、计费。\n\n### 非功能需求（量化）\n\n1. **分发速度与存储安全**：新版本 70B 权重（140 GB）推到 200 个节点 < 10 分钟；对象存储的出口流量有上界，不能因为一次发布影响训练 checkpoint 读写和别的服务。\n2. **回滚速度**：触发回滚后 2 分钟内，100% 流量回到旧版本；自动判据在 5 分钟内能发现明显劣化。\n3. **影响面可控**：canary 阶段最多 5% 的用户流量受新模型影响；shadow 阶段对用户零影响。\n4. **可追溯与不可变**：线上任何一个请求都能追到 模型版本 → 训练数据 / 代码 / 评测；已发布的版本不允许被覆盖。\n5. **多租户兼容**：钉了版本的租户零感知变化；旧版本下线前至少 90 天通知（**假设**，实际看合同）。\n\n**Out of scope**：跨 region 强一致发布、分钟内全球秒级切换。\n\n### 规模（先问，再报假设）\n\n- 推理集群 **200 个 GPU 节点**（假设），跑 70B（TP=4，每台 2 副本）、8B 和各团队的 LoRA。\n- 发布频率：70B 约每月 1 次；8B 和微调版每周 2–3 次。\n- 在线流量沿用推理服务那题的假设：峰值 500 req/s，70B 约 100 req/s。\n- 估算我先不做，到「分发」「canary 要看多久」这两个决策点再算。",
+   "en": "I'll start with the route: requirements and scale, entities and API, how a model goes from registration to full rollout, then the high-level design one functional requirement at a time, and a few deep dives.\n\n**Functional.** One, a training team registers a model as an immutable version with full lineage: data, code, hyperparameters and eval results; only after evaluation and approval can it enter the release flow. Two, release to the inference service: distribute weights to all relevant nodes and ramp through shadow, canary and full rollout, each stage with explicit pass criteria. Three, roll back when something's wrong, automatically or with one click; tenants can pin a version; old versions are retired by policy. Out of scope: training, the evaluation platform internals, which I consume as a verdict, how the inference engine schedules requests, and billing.\n\n**Non-functional.** Distribution speed and storage safety: a new 70B version, 140 gigabytes, reaches 200 nodes in under 10 minutes, and object-store egress is bounded so one release doesn't hurt training checkpoint I/O or other services. Rollback speed: within 2 minutes of triggering, 100 percent of traffic is back on the old version, and automatic criteria detect clear degradation within 5 minutes. Controlled blast radius: at most 5 percent of user traffic sees a canary, and shadow has zero user impact. Traceability and immutability: any production request traces to model version, training data, code and evals, and a published version can't be overwritten. And multi-tenant compatibility: tenants who pinned a version see no change, and old versions get at least 90 days notice before retirement, an assumption that depends on contracts.\n\n**Scale.** I'll assume 200 GPU nodes running the 70B at tensor parallel 4 with two replicas per node, the 8B, and team LoRAs. Releases: the 70B about monthly, the 8B and fine-tunes two or three times a week. Traffic follows the inference-service assumptions: 500 requests a second at peak, about 100 on the 70B. I'll do the math at the distribution and canary-duration decisions."
+  },
+  {
+   "key": "ent",
+   "zh": "初版，只列名词，字段到 HLD 落库的时候再补：\n\n- **ModelVersion**：一个不可变的模型版本 = 权重文件 + tokenizer + 聊天模板 + 生成配置，用内容哈希（digest）标识。\n- **Lineage**：这个版本从哪来：训练作业、数据快照、代码提交、超参、父版本（基座 / 上一版）、评测结果。\n- **Alias / Stage**：可移动的指针，如 `prod`、`canary`，指向某个不可变版本。\n- **Release**：一次发布：把哪个版本、按什么阶段计划、放到哪些池子。有状态机。\n- **Rollout Stage**：发布的一个阶段（shadow / 1% / 5% / 25% / 100%），带通过条件和观察窗口。\n- **TenantPin**：租户钉住的版本，和它的弃用时间表。\n\n「版本不可变、别名可移动」是这题的核心：线上说的 `llama-70b:prod` 永远能翻译成一个确定的 digest。",
+   "en": "Nouns only. ModelVersion is an immutable version: weights plus tokenizer, chat template and generation config, identified by a content digest. Lineage says where it came from: the training job, data snapshot, code commit, hyperparameters, parent version and eval results. Alias or Stage is a movable pointer like prod or canary that points at an immutable version. Release is one rollout: which version, which stage plan, to which pools, with a state machine. Rollout Stage is one step such as shadow, 1, 5, 25 or 100 percent, with pass criteria and an observation window. And TenantPin is a version a tenant pinned, with its deprecation schedule. Immutable versions with movable aliases is the core idea: production's llama-70b prod always resolves to one definite digest."
+  },
+  {
+   "key": "api",
+   "zh": "```\nPOST /v1/models/{name}/versions   {weights_uri, tokenizer, chat_template, lineage: {train_job, data_snapshot, code_commit, hparams, parent}}\n                                  -> 201 {version_id, digest}        # 不可变，重复提交相同内容返回同一个 digest\nGET  /v1/models/{name}/versions/{v}   -> {digest, lineage, evals, approvals, aliases}\nPUT  /v1/models/{name}/aliases/{alias}  {version_id}                 # 移动别名，需要审批\n\nPOST /v1/releases   {model, version_id, plan: [shadow, 1%, 5%, 25%, 100%], pools, auto_rollback: true}  -> 202 {release_id}\nGET  /v1/releases/{id}   -> {state, stage, metrics_vs_control, gate_status}\nPOST /v1/releases/{id}:advance | :pause | :rollback\n\nPUT  /v1/tenants/{t}/pins   {model, version_id, sunset_ack?}\n```\n\n几个要讲出来的点：\n\n- **版本创建是幂等的**：同样内容 → 同一个 digest，不会出现两个「一样的」版本。\n- `aliases` 是**唯一允许改动**的东西，每次改动记审计日志。线上请求用 `model: llama-70b` 走 `prod` 别名，用 `llama-70b@<version>` 就是钉版本。\n- Release 是长任务（几小时到几天）：202 + 状态机；`metrics_vs_control` 把新版本和同时段的旧版本并排放。\n- `:rollback` 是一等操作，不是「再发布一次旧版本」。\n- 租户和团队从 token 取，不信 body。",
+   "en": "Creating a version takes weights location, tokenizer, chat template and lineage, and returns a digest; it's immutable and idempotent, so the same content returns the same digest. Get version returns digest, lineage, evals, approvals and aliases. Moving an alias requires approval. Creating a release takes the model, version, a stage plan such as shadow, 1, 5, 25 and 100 percent, the pools and an auto-rollback flag, and returns 202. Get release shows state, stage, metrics versus control and gate status; advance, pause and rollback are verbs. Tenants can pin versions.\n\nPoints to call out. Version creation is idempotent, so there are never two identical versions. Aliases are the only mutable thing, with every change audited: a request for llama-70b goes through the prod alias, while llama-70b at a version is pinning. Release is a long task, hours to days, so 202 plus a state machine, and metrics versus control puts the new version next to the old one over the same time window. Rollback is a first-class operation, not publishing the old version again. And team and tenant identity come from the token."
+  },
+  {
+   "key": "flow",
+   "zh": "一个模型从训练产出到全量，走这几步（后面所有深挖都挂在其中一步上）：\n\n1. **注册**：训练作业结束后，把权重（safetensors 分片）+ tokenizer + 聊天模板传到对象存储，算 digest，在 Registry 创建 ModelVersion，同时**自动写入 lineage**。\n2. **审批**：自动触发评测（评测平台的门禁结论）+ 安全 / 合规检查 + 人工签字；通过后版本状态变成 approved，才能发布。\n3. **分发预拉**：发布控制器让权重分发层把新权重**提前**推到目标节点的本地 NVMe（旧版本还在服务，没有影响）。\n4. **shadow**：Router 把一份线上流量**镜像**到新版本，响应丢弃，只记录和对比。\n5. **canary → 全量**：按 1% → 5% → 25% → 100% 放量，每一级和**同时段的旧版本**比较指标；达标才进入下一级。\n6. **观察与回滚**：任何阶段触发回滚条件，流量立即切回旧版本；全量后旧版本保温一段时间再下线。",
+   "en": "Here is a model's path from training output to full rollout, and each deep dive hangs off one step. First, register: when training ends, upload sharded safetensors weights plus tokenizer and chat template to object storage, compute a digest, create the ModelVersion in the registry, and write lineage automatically. Second, approval: an automatic evaluation gate verdict, security and compliance checks, and human sign-off; only approved versions can be released. Third, distribution and pre-pull: the release controller has the distribution layer push the new weights ahead of time to local NVMe on target nodes while the old version keeps serving. Fourth, shadow: the router mirrors a copy of live traffic to the new version, discards responses and only records and compares. Fifth, canary to full: ramp 1, 5, 25, then 100 percent, comparing metrics against the old version over the same time window at each step. Sixth, observe and roll back: at any stage a rollback trigger shifts traffic back immediately, and after full rollout the old version stays warm for a while before retirement."
+  }
+ ],
+ "hld": [
+  {
+   "fr": "1) 训练团队把模型注册成不可变版本，带 lineage；评测和审批通过后才能发布",
+   "zh": "先搭最少的组件：\n\n训练 / 发布团队 → **Registry** → **元数据库**（Postgres）+ **对象存储**（权重）。再加一个**审批门**：自动评测结论 + 安全扫描 + 人工签字。\n\n**元数据库里落什么**：\n- `model_version.id / name / digest / weights_uri / tokenizer_digest / chat_template_digest / gen_config / created_at / state(registered|approved|rejected|deprecated)`\n- `lineage.version_id / train_job_id / data_snapshot_id / code_commit / hparams / parent_version / base_model`\n- `eval_result.version_id / eval_run_id / suite / verdict`、`approval.version_id / reviewer / decision / time`\n- `alias.model / name(prod|canary) / version_id / updated_by`\n\n**权重怎么存**\n- 权重是几十到上百 GB：70B bf16 = 140 GB，FP8 = 70 GB。存成 **safetensors 分片**（比如每片几个 GB），外加一个 manifest（文件名 + 每片的 sha256）。\n- **safetensors** 只是张量数据，不会像 pickle 那样在加载时执行任意代码 —— 对「来自训练作业的文件」这点很重要，是安全扫描的一部分。\n- digest = 整个 manifest 的哈希。分发的每一跳都校验它。\n- 微调版：**LoRA 作为基座版本的子版本**，只存几十到几百 MB 的 adapter（推理服务那题）。全量微调则是一份完整的新权重，**没法靠去重省空间** —— 每个权重都变了一点。\n\n**版本不可变 + 别名可移动**\n线上用 `prod` 这类别名，别名指向一个确定版本；发布 = 移动别名；回滚 = 把别名移回去。路径覆盖式（`s3://models/llama-70b/latest`）的做法，等于没有版本：出了问题没法说「上一个是哪个」，也没法复现。\n\n**审批**见取舍卡：评测门禁是前置条件，人工签字是兜底并留痕。",
+   "en": "Minimum components: the training or release team, a registry, a metadata database in Postgres, and object storage for weights, plus an approval gate combining the automatic evaluation verdict, a security scan and human sign-off.\n\nThe database holds model versions with digest, weights location, tokenizer and chat-template digests, generation config and state; lineage with training job, data snapshot, code commit, hyperparameters, parent version and base model; eval results and approvals; and aliases like prod with who last moved them.\n\nStoring weights. They're tens to hundreds of gigabytes: a 70B in bf16 is 140 gigabytes, in FP8 70. Store them as sharded safetensors, a few gigabytes per shard, plus a manifest with file names and a sha256 per shard. Safetensors is just tensor data and unlike pickle can't execute arbitrary code on load, which matters for files coming from training jobs and is part of the security scan. The digest is a hash of the manifest, verified at every hop of distribution. For fine-tunes, a LoRA is a child of its base version with only tens to hundreds of megabytes of adapter, as in the inference-service question; a full fine-tune is a complete new set of weights that can't be saved by deduplication because every weight changed slightly.\n\nImmutable versions with movable aliases: production uses aliases like prod pointing at a definite version; releasing moves the alias, rolling back moves it back. Overwriting a path like models slash llama-70b slash latest is no versioning at all: after an incident you can't say which version was previous, and you can't reproduce anything. Approval is a trade-off card: the evaluation gate is a precondition, and human sign-off is the backstop with an audit trail.",
+   "add": [
+    "team",
+    "reg",
+    "regdb",
+    "store",
+    "gate"
+   ],
+   "edges": [
+    "team>reg:注册",
+    "reg>regdb:元数据",
+    "reg>store:权重",
+    "reg>gate:送审",
+    "gate>regdb:结论"
+   ],
+   "choices": [
+    "c_registry",
+    "c_approve"
+   ]
+  },
+  {
+   "fr": "2) 发布到推理服务：权重分发，shadow → canary → 全量",
+   "zh": "加四样东西：\n\n- **发布控制器**：一个状态机，按计划推进阶段，检查每一级的通过条件。\n- **权重分发层**：把权重从对象存储推到几百个节点（深挖 1）。\n- **Router**：按权重把流量分给不同版本的副本，并能**镜像**流量给 shadow。\n- **推理副本**：同一个模型的新旧版本同时存在，各自一组副本。\n\n**一次 70B 发布的 trace**（假设：16 个 TP=4 副本在服务 prod）\n1. 发布控制器创建 Release，让分发层把新版本预拉到**全部**节点的 NVMe（旧版本还在服务，零影响）。\n2. 起 **1 个**新版本副本（占 4 张 H100），加载权重；需要额外 GPU（surge），或者先缩掉一个旧副本腾位置。\n3. **shadow**：Router 把 10% 的线上请求复制一份发给新副本，响应不返回用户。对比新旧输出的长度、格式、延迟、拒答率；用 judge 对抽样做成对比较。通过 → 下一步。\n4. **canary 1%**：新副本接 1% 的**真实**流量（按会话 id 哈希，保证同一场对话不在两个版本间跳）。和同时段旧版本比较，观察 30 分钟且达到最少样本量。\n5. 依次 **5% → 25% → 100%**，每一级随副本数增加（新版本副本一边扩、旧版本一边缩）。\n6. 全量后**旧版本保温**一段时间（比如 24 小时），然后下线。\n\n**三个关键决策**：\n- **怎么推进**：一次切全量、滚动更新（K8s Deployment 的 maxSurge / maxUnavailable，默认各 25%）、还是按流量比例渐进。模型发布适合**按流量渐进**，因为要的是比较指标，不只是副本替换（取舍卡）。\n- **怎么切流量**：按请求随机、按会话 / 用户哈希、还是按租户。\n- **发布期间多出来的 GPU 从哪来**：surge 要多占卡，GPU 紧张时只能边缩边扩，容量会短暂下降。",
+   "en": "Four additions. A release controller, a state machine that advances stages and checks each stage's pass criteria. A weight distribution layer that pushes weights from object storage to hundreds of nodes, a deep dive. A router that splits traffic by weight across versions and can mirror traffic to shadow. And inference replicas where old and new versions of the same model coexist, each with its own set of replicas.\n\nA trace of a 70B release, with 16 tensor-parallel-4 replicas serving prod. The controller creates the release and has distribution pre-pull the new version to all nodes' NVMe while the old version serves, zero impact. It starts one new-version replica, 4 H100s, and loading weights needs extra GPUs, a surge, or first shrinking one old replica to make room. Shadow: the router copies 10 percent of live requests to the new replica and discards the responses; we compare output length, format, latency and refusal rate, and a judge does pairwise comparison on a sample. Then canary at 1 percent with real traffic, routed by hash of conversation id so a conversation doesn't hop between versions, compared against the old version over the same window, for 30 minutes and a minimum sample size. Then 5, 25 and 100 percent, with new replicas growing as old ones shrink. After full rollout the old version stays warm for something like 24 hours, then retires.\n\nThree key decisions. How to advance: all at once, a rolling update like Kubernetes maxSurge and maxUnavailable, 25 percent each by default, or by traffic percentage; model releases fit traffic-based ramps because what we want is comparative metrics, not just replica replacement. How to split traffic: random per request, hash by conversation or user, or by tenant. And where the extra GPUs come from during release: a surge needs more cards, and when GPUs are tight we shrink and grow in lockstep, temporarily reducing capacity.",
+   "add": [
+    "rollout",
+    "dist",
+    "nodes",
+    "router"
+   ],
+   "edges": [
+    "reg>rollout:发布",
+    "store>dist:权重",
+    "rollout>dist:预拉",
+    "dist>nodes:分发",
+    "rollout>router:切流量",
+    "router>nodes:请求"
+   ],
+   "choices": [
+    "c_rollout",
+    "c_route"
+   ]
+  },
+  {
+   "fr": "3) 出问题能回滚；租户可以钉版本；旧版本按策略下线",
+   "zh": "加四样东西：\n\n- **线上指标**：新旧版本并排：错误率、延迟、输出形态（长度、拒答、格式合法率）。\n- **线上 Judge 抽样**：对 canary 和对照的真实流量抽样，成对比较，得到胜率和置信区间。\n- **回归集**：从真实流量脱敏沉淀的一批 prompt（含各租户、各类任务），每个候选版本发布前跑一遍。\n- **租户配置**：每个租户钉住的版本、弃用时间表、通知状态。\n\n**回滚怎么触发**（深挖 3 展开）：发布控制器盯着指标，任何一级触发硬条件（错误率、延迟、崩溃）→ **自动回滚**；软条件（质量下降的统计证据）→ 暂停并通知人。回滚 = Router 把权重切回旧版本。\n\n**租户钉版本**\n- 租户请求里写 `model: llama-70b@2025-11-03`（钉死）或 `model: llama-70b`（跟随 `prod` 别名）。\n- 钉了版本的请求**不参与** canary，也不会被 prod 别名的移动影响。\n- 代价：只要有租户钉着，旧版本就得有副本在跑 —— 钉得越多，GPU 成本越高。\n\n**旧版本下线**\n- 每个版本有生命周期：`active → deprecated（宣布弃用，给截止日期）→ retired（关闭）`。\n- 平台提供**按版本的用量面板**：谁还在用，用了多少。\n- 下线前 ≥ 90 天通知（假设），临近时对还在用的租户再提醒，截止日灰度关闭（先限流再关闭）。\n\n**成本账**（假设）：一个 70B 旧版本哪怕流量很少，也至少要 2 个副本做高可用 = 8 张 GPU。5 个旧版本被钉着 = 40 张卡，按每卡每小时 2.5 美元算约 7.2 万美元 / 月。所以**弃用时间表本身是成本控制**（深挖 5）。",
+   "en": "Four additions. Online metrics, with old and new versions side by side: error rate, latency and output shape such as length, refusal and format validity. Online judge sampling: pairwise comparison on sampled real traffic from the canary and control, giving a win rate with a confidence interval. A regression set: de-identified prompts distilled from real traffic across tenants and task types, run on every candidate before release. And tenant configuration: pinned versions, deprecation schedules and notification state.\n\nHow rollback triggers is the third deep dive: the release controller watches metrics; any hard condition at any stage, such as error rate, latency or crashes, triggers automatic rollback; soft conditions, meaning statistical evidence of quality loss, pause and notify a human. Rollback is the router shifting weights back to the old version.\n\nTenant pinning. Tenants write llama-70b at a specific version to pin, or just llama-70b to follow the prod alias. Pinned requests don't take part in canaries and aren't affected when the prod alias moves. The cost: as long as anyone is pinned, the old version needs replicas running, so more pinning means more GPU cost.\n\nRetirement. Each version has a lifecycle: active, deprecated with a deadline announced, then retired. The platform offers a usage dashboard per version showing who still uses it. At least 90 days notice, an assumption, reminders to remaining users as the date approaches, and gradual shutdown on the deadline, throttling first, then closing.\n\nThe cost, with assumptions: even a lightly used old 70B version needs at least 2 replicas for availability, 8 GPUs. Five pinned old versions are 40 GPUs, at 2.5 dollars per GPU hour about 72 thousand dollars a month. So the deprecation schedule is itself cost control.",
+   "add": [
+    "mon",
+    "judge",
+    "tenant",
+    "regset"
+   ],
+   "edges": [
+    "nodes>mon:指标",
+    "mon>rollout:回滚信号",
+    "judge>rollout:质量判定",
+    "regset>judge:回归集",
+    "router>regset:采样",
+    "tenant>router:钉版本"
+   ],
+   "choices": [
+    "c_pin"
+   ]
+  }
+ ],
+ "dives": [
+  {
+   "nfr": "分发速度与存储安全",
+   "focus": [
+    "dist",
+    "store",
+    "nodes"
+   ],
+   "q": "140 GB 的权重推到 200 台机器，怎么不把对象存储打爆？",
+   "zh": "**先算最朴素做法的账**\n\n- 200 个节点，每个都从对象存储拉 140 GB：总出口 = 200 × 140 GB = **28 TB**。\n- 假设对象存储对这个 bucket 能持续给 50 GB/s：28 TB ÷ 50 GB/s = 560 秒 ≈ **9 分钟**。如果被限速到 10 GB/s → 47 分钟。\n- 更糟的是：**同一时刻**训练的 checkpoint 读写、别的服务的下载都在抢同一个存储前端；对象存储常见的表现是返回限流（503 Slow Down），各节点一起重试，整体更慢。\n- 如果这时有一个节点中途失败重拉，又是 140 GB。\n\n**分层分发**\n1. **区域缓存层**：每个可用区（AZ）放几台带 NVMe 的缓存节点（或者一个区域镜像桶）。**每个 AZ 只从对象存储拉一份**：3 个 AZ → 对象存储出口 3 × 140 GB = **420 GB**，比 28 TB 少约 67 倍。\n2. **节点间 P2P**：AZ 内的节点把权重**切成块**（比如 64 MB 一块），一边下载、一边把已经下载好的块转给别的节点。每个节点同时从多个 peer 拉不同的块，整体时间接近「一台机器的下载时间」，而不是「N 台机器排队」。这是 Dragonfly、Uber Kraken 这类镜像分发系统的思路，权重文件同样适用。\n3. **时间**（假设）：单机有效下载速度 1–2 GB/s（受 NVMe 写入限制）→ 140 GB ÷ 1.5 GB/s ≈ **约 90 秒**；再加种子节点从对象存储拉的时间（每个 AZ 的缓存节点 140 GB ÷ 10 GB/s ≈ 14 秒起），整体 **1–3 分钟**，满足 < 10 分钟。\n4. **每一块都校验 sha256**（对着 manifest），最后校验整体 digest；坏块只重拉那一块。\n5. **断点续传**：节点重启或网络闪断，从已有的块接着拉。\n\n**限速和优先级**：分发流量打上低优先级标记，**限制对象存储出口的总速度**（比如不超过 20 GB/s），保证不影响训练 checkpoint 读写。慢一点没关系，因为是预拉，旧版本还在服务。\n\n**反过来问一句：真的每台机器都需要这份权重吗？** 不一定。\n- 70B 只跑在 70B 池的节点上，不用推给 8B 池。\n- 灰度阶段只先推给**canary 副本所在的少量节点**；等 canary 过了 25%，再推给剩下的。这样一个在 shadow 阶段就被发现有问题的版本，**浪费的分发流量只有几个节点**。\n- 所以「预拉到全部节点」应该是**按阶段预拉**，不是一开始就全推。\n\n**怎么监控**：分发进度（每节点已完成的块 %）、对象存储出口流量和限流次数、慢节点（拖尾：一个慢节点会让整个发布卡住，超时后换源或跳过它）、校验失败率。",
+   "en": "First the arithmetic of the naive approach. 200 nodes each pulling 140 gigabytes from object storage is 28 terabytes of egress. If the bucket sustains 50 gigabytes a second, that's 560 seconds, about 9 minutes; throttled to 10 gigabytes a second, 47 minutes. Worse, at the same time training checkpoint I/O and other downloads hit the same storage front end; a typical symptom is throttling errors, 503 Slow Down, with all nodes retrying together, which makes it slower. And one node failing midway and refetching costs another 140 gigabytes.\n\nLayered distribution. A regional cache tier: a few NVMe cache nodes, or a regional mirror bucket, per availability zone, so each zone pulls once from object storage; with 3 zones that's 3 times 140, 420 gigabytes, about 67 times less than 28 terabytes. Peer-to-peer inside the zone: split the weights into chunks, say 64 megabytes, and while downloading, serve finished chunks to other nodes; each node pulls different chunks from several peers at once, so total time approaches one machine's download time instead of N machines queueing. That's the idea behind image distribution systems like Dragonfly and Uber's Kraken, and it works for weight files too. Time, assuming an effective 1 to 2 gigabytes a second per node limited by NVMe writes: 140 over 1.5, about 90 seconds, plus seeding from object storage, 14 seconds or so at 10 gigabytes a second, so 1 to 3 minutes overall, well under 10. Verify sha256 for each chunk against the manifest and the overall digest at the end, refetching only bad chunks. And resume from existing chunks after a restart or network blip.\n\nRate limit and prioritize: mark distribution traffic as low priority and cap the object store egress, say under 20 gigabytes a second, so training checkpoint I/O is unaffected. Slower is fine because it's a pre-pull and the old version keeps serving.\n\nThe reverse question: does every machine need this weight? No. The 70B only goes to the 70B pool, not the 8B pool. In the canary phase only push to the few nodes hosting canary replicas, and push to the rest after the canary passes 25 percent, so a version caught in shadow wastes distribution to only a few nodes. Pre-pull should be staged, not everything at the start.\n\nMonitor distribution progress per node, object store egress and throttling counts, slow nodes, since one straggler can stall the whole release so after a timeout switch its source or skip it, and verification failure rate.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_dist",
+    "c_preload"
+   ]
+  },
+  {
+   "nfr": "影响面可控",
+   "focus": [
+    "router",
+    "nodes",
+    "rollout"
+   ],
+   "q": "shadow、canary、A/B 各发现什么问题？canary 要看多久才有统计意义？",
+   "zh": "**三种手段回答三个不同的问题**\n\n**Shadow（影子）**：把线上流量**复制**一份给新版本，响应丢弃。\n- 能发现：**不依赖用户反应**的问题 —— 崩溃、OOM、延迟 / 吞吐、输出格式错误（JSON 不合法）、输出长度和拒答率的分布变化、和旧版本相比的质量差异（离线 judge）。\n- 发现不了：用户行为的反应（点踩、重试、放弃）；**有副作用的操作**（agent 的工具调用 —— shadow 时必须是 dry-run，不能真的下单、发邮件）。\n- 成本：新版本要额外吃一份流量的 GPU，响应延迟不影响用户。\n- 隐私：复制流量等于多一份数据流，要遵守数据保留和脱敏规则。\n\n**Canary（金丝雀）**：把**一小部分真实流量**真正交给新版本。\n- 能发现：真实负载下的错误率、延迟（含长尾）、资源问题，**用户行为信号**（重试率、点踩率）。\n- 风险：这批用户真的受影响，所以流量比例要小、要能立刻撤。\n- 它回答的是「**有没有坏**」。\n\n**A/B 实验**：把用户**随机分组**，长期（几天）比较业务和质量指标。\n- 回答的是「**更好吗**」：任务完成率、留存、满意度。需要足够的用户量和时间才有统计功效。\n- 和 canary 的区别：canary 是安全检查，时间短、看红线；A/B 是价值测量，时间长、看提升。多数模型发布只需要 shadow + canary，A/B 留给「我们认为它更好、要量化多好」的大版本。\n\n**canary 要看多久 —— 算一下**\n- 目标：能发现错误率从 0.5% 涨到 1.0%（翻倍）。每组样本量的经验公式：n ≈ 16 × p̄(1−p̄) ÷ Δ²（5% 显著性、80% 功效）。p̄ = 0.75%，Δ = 0.5% → n ≈ 16 × 0.00744 ÷ 0.000025 ≈ **4,800 个请求**。\n- 70B 约 100 req/s。**canary 1%** = 1 req/s → 4,800 秒 ≈ **80 分钟**。**5%** = 5 req/s → 960 秒 ≈ **16 分钟**。25% → 约 3 分钟。\n- 所以 1% 那一级只能抓**大问题**（错误率涨 10 倍之类），要抓翻倍这种要到 5%。\n- 延迟 p95 同理：估 p95 需要足够多的样本（几千个请求），否则一个慢请求就能让 p95 跳。\n- **要覆盖高峰和长尾流量**：至少有一级经历一个流量高峰；canary 流量里要有各类租户和长上下文请求，不能只来自一个租户。\n\n**对照要「同时段」**：新旧版本的指标必须在**同一个时间窗口**里并排比较（同时跑），不能拿 canary 的 30 分钟去比旧版本昨天的平均 —— 时段效应（白天夜里的流量形态不同）会让比较完全失真。\n\n**反过来问：shadow 真的需要吗？** 如果新模型和旧模型**架构、tokenizer、聊天模板都没变**，只是微调了数据，评测门禁 + 小比例 canary 就够了，shadow 的 GPU 开销不值得。**shadow 值得的场景**：换了基座、换了量化方式（FP8）、换了推理引擎版本 —— 这些是「行为 / 数值可能出人意料」的改动。",
+   "en": "Three tools answer three different questions.\n\nShadow copies live traffic to the new version and discards the responses. It finds problems that don't depend on user reaction: crashes, OOMs, latency and throughput, format errors like invalid JSON, shifts in output length and refusal rate, and quality differences against the old version through an offline judge. It can't find user-behavior reactions like thumbs-down, retries and abandonment, nor side effects: an agent's tool calls must be dry-run during shadow so nothing real gets ordered or emailed. Cost: the new version needs GPUs for the extra traffic, with no latency impact on users. And copying traffic is another data flow, so retention and redaction rules apply.\n\nCanary gives a small share of real traffic to the new version for real. It finds error rate and latency under real load including tails, resource problems, and user-behavior signals like retry and thumbs-down rates. The risk is that those users are really affected, so the share is small and instantly revocable. It answers: is it broken?\n\nAn A/B experiment randomly splits users and compares business and quality metrics over days. It answers: is it better? Task completion, retention, satisfaction, with enough users and time for statistical power. The difference from canary: canary is a safety check, short, looking at red lines; A/B measures value, long, looking at improvement. Most model releases need only shadow plus canary; A/B is for big versions where we believe it's better and want to quantify how much.\n\nHow long must a canary run? Let's compute. To detect error rate going from 0.5 to 1.0 percent, doubling, the rule of thumb per group is n of about 16 times p-bar times 1 minus p-bar over delta squared, at 5 percent significance and 80 percent power. With p-bar 0.75 percent and delta 0.5 percent, that's about 4,800 requests. The 70B gets about 100 requests a second. At a 1 percent canary that's 1 a second, 4,800 seconds, about 80 minutes. At 5 percent it's 5 a second, 960 seconds, 16 minutes. At 25 percent, about 3 minutes. So the 1 percent stage only catches big problems, like a tenfold error increase; catching a doubling needs 5 percent. Latency p95 is the same: estimating p95 needs thousands of requests or one slow request makes it jump. Cover a traffic peak in at least one stage, and make canary traffic include all kinds of tenants and long-context requests, not one tenant.\n\nCompare against control over the same time window, running concurrently, never a 30-minute canary against yesterday's old-version average; time-of-day effects would wreck the comparison.\n\nThe reverse question: is shadow really needed? If the new model has the same architecture, tokenizer and chat template and was only fine-tuned on different data, the evaluation gate plus a small canary is enough and shadow's GPU cost isn't worth it. Shadow pays off when the base model changed, the quantization changed, say to FP8, or the engine version changed, the kinds of change where behavior or numerics can surprise you.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_stage"
+   ]
+  },
+  {
+   "nfr": "回滚速度",
+   "focus": [
+    "rollout",
+    "mon",
+    "router"
+   ],
+   "q": "什么指标触发回滚？自动还是人工？回滚到底多快？",
+   "zh": "**回滚判据分三层**\n\n**一、硬指标 → 自动回滚**（明确、快、不需要判断）\n- 错误率（5xx、超时、引擎崩溃 / 重启）canary 比对照高，且统计显著或超过绝对阈值（例如 > 2%）。\n- 延迟：TTFT p95 / TPOT p95 比同时段对照差 20% 以上（假设阈值）。\n- OOM、GPU 显存异常、副本反复重启。\n- 输出完整性：空输出率、被截断（`finish_reason=length`）比例、JSON / 工具调用解析失败率突然升高。\n这些不需要人判断，一旦越线就回滚，然后通知。\n\n**二、软指标 → 暂停 + 通知人**（需要判断）\n- 拒答率、平均输出长度的显著偏移（可能是改进，也可能是退步）。\n- **线上 judge 抽样**：对 canary 和对照的同一类请求成对比较（双顺序），胜率的置信区间下界低于 50% − 容忍值。\n- 用户反馈（点踩率）上升，但样本不够。\n这些信号常常是「变了」而不是「坏了」，让人来看。\n\n**三、事后信号 → 人工回滚**\n- 客户投诉、业务指标缓慢变化（要几天才看得出来的）。\n\n**自动回滚的两个坑**\n- **阈值太敏感，来回抖**：对照组本身也有波动。要求 **N 个连续窗口**越线，并且用置信区间而不是点估计。\n- **回滚本身出问题**：回滚后要继续监控，确认指标回到对照水平；如果旧版本也坏了（不是新版本的问题，是上游依赖故障），回滚不会修复，所以回滚的条件要写成「**新版本比同时段的旧版本差**」，不是「指标超过绝对值」—— 否则上游整体故障时会把一个没问题的新版本误回滚掉。\n\n**回滚到底多快：取决于旧版本在不在**\n- **canary 阶段（≤ 25%）**：旧版本副本一直在服务 ≥ 75% 流量，回滚 = Router 把新版本权重设为 0，**秒级**。\n- **全量之后**：新版本占 100%，旧副本已经缩掉了：回滚要重新拉起旧版本副本。旧权重还在节点 NVMe 缓存里：加载 140 GB ÷ 5 GB/s（假设）≈ 28 秒，加上引擎初始化、CUDA graph、预热，**3–5 分钟**，滚动进行。\n- 要让全量后的回滚也是秒级：全量后**保温**一段时间（取舍卡）。\n\n**回滚 SLO**：2 分钟内 100% 流量回到旧版本 —— 这就**要求旧版本副本在保温期内一直活着**，至少占到能承接全部流量的容量，或者回滚时先降级（限流）再逐步恢复。\n\n**怎么监控回滚本身**：每个 Release 的 `metrics_vs_control` 曲线；回滚演练（每季度故意触发一次，测真实耗时）；回滚触发次数和原因分布（哪类指标最常触发，说明哪类评测没拦住）。",
+   "en": "Rollback criteria come in three layers.\n\nHard metrics trigger automatic rollback because they're clear, fast and need no judgment: error rate, meaning 5xx, timeouts and engine crashes or restarts, higher in canary than control and either statistically significant or above an absolute threshold like 2 percent; latency, TTFT or TPOT p95 more than 20 percent worse than the same-window control, an assumed threshold; OOMs, abnormal GPU memory and replicas restarting repeatedly; and output integrity, meaning empty output rate, truncation by finish reason length, and JSON or tool-call parse failures suddenly up. Cross the line, roll back, then notify.\n\nSoft metrics pause and notify a human, since they usually mean changed rather than broken: significant shifts in refusal rate or average output length, which could be improvement or regression; online judge sampling, pairwise with both orders on matching request types, where the lower bound of the win-rate interval falls below 50 percent minus a tolerance; and thumbs-down rate rising on insufficient samples. Third, after-the-fact signals like customer complaints and slowly moving business metrics lead to manual rollback.\n\nTwo pitfalls of automatic rollback. Thresholds too sensitive and flapping, since the control group fluctuates too: require several consecutive windows over the line and use confidence intervals, not point estimates. And the rollback itself misfiring: write the condition as the new version being worse than the old version over the same window, not metrics exceeding an absolute value, otherwise an upstream outage would roll back a perfectly good new version. Keep monitoring after rollback to confirm metrics return to the control level.\n\nHow fast is rollback? It depends on whether the old version is still there. During canary at 25 percent or less, old replicas are still serving 75 percent or more, so rollback is the router setting the new version's weight to zero, seconds. After full rollout, if old replicas were scaled down, rollback has to start them again; old weights are still in node NVMe cache, loading 140 gigabytes at an assumed 5 gigabytes a second is 28 seconds, plus engine initialization, CUDA graphs and warm-up, 3 to 5 minutes, done in a rolling fashion. To make post-rollout rollback also seconds, keep the old version warm for a while, a trade-off card. The 2-minute rollback SLO therefore requires old replicas to stay alive during the bake period at capacity close to full traffic, or to degrade first with throttling and recover gradually.\n\nMonitor the metrics-versus-control curve for each release, run rollback drills quarterly to measure real time, and track rollback counts and which metric triggered them, since the most frequent trigger shows which evaluation failed to catch it.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_rollback",
+    "c_warm"
+   ]
+  },
+  {
+   "nfr": "行为兼容（LLM 特有）",
+   "focus": [
+    "judge",
+    "regset",
+    "router"
+   ],
+   "q": "同一个 prompt 在新模型上行为变了，没有报错，怎么发现？prompt 和模型版本怎么耦合？",
+   "zh": "**这是 LLM 发布和普通服务发布最大的区别**\n\n普通服务：新版本要么对要么错，错了通常有报错。\nLLM：新模型对同一个 prompt **都返回 200**，但：\n- 输出格式变了（原来稳定输出 JSON，现在偶尔多一句「好的，以下是……」，下游解析崩了）。\n- 更爱拒答，或更不爱拒答。\n- 变长了 / 变短了（影响成本和 UI）。\n- 租户精心调过的 prompt 突然不灵了。\n**没有任何 5xx**，监控是绿的。\n\n**发现手段（两层）**\n1. **发布前：回归集**\n   - 从真实流量里脱敏沉淀一批 prompt（按租户、任务类型分层，覆盖 JSON 输出、工具调用、长上下文、多语言、拒答边界），几千到几万条。\n   - 候选版本在回归集上和当前 prod 版本**逐条对比**：规则检查（格式合法率、长度分布、拒答率）+ judge 成对比较 + 对「必须保持不变」的用例做精确检查。\n   - 这是评测平台那题的内部评测集的一种，但**来源是线上真实 prompt，而不是公开 benchmark**。\n2. **发布中：线上 judge 抽样**\n   - 对 shadow 和 canary 的流量，抽样 10%（假设）的请求，把新旧输出送给 judge 做成对比较（双顺序）。\n   - 成本：canary 5% × 100 req/s = 5 req/s，抽样 10% = 0.5 次 judge 调用 / 秒 = 约 1,800 次 / 小时，很小。\n   - 输出：胜率 + 置信区间，按租户 / 任务类型分桶，一个租户的退步不被整体平均掩盖。\n   - 和**规则型护栏指标**一起看：格式合法率、输出长度分布、拒答率、工具调用成功率。\n\n**prompt 与模型的耦合**\n- **聊天模板（chat template）属于模型版本的一部分**：不同模型用不同的特殊 token 和角色格式。模板错了，模型不报错，但输出质量悄悄变差。所以注册时 `chat_template_digest` 和权重一起存，不允许分开改。\n- **系统 prompt / 工具定义**是我们自己平台上的 prompt：和模型一起作为一个**发布单元（bundle）**：(模型版本, 系统 prompt 版本, 采样参数)。\n- **一次只改一个变量**：模型和 prompt 同时改，出问题时分不清是哪个导致的。要么先发模型（prompt 不动），要么先发 prompt（模型不动）。\n- **租户自己的 prompt** 我们改不了：所以才需要回归集和钉版本 —— 新模型对他们的 prompt 不一定兼容，给他们时间迁移。\n- **采样参数默认值**（temperature、top_p）也属于版本配置：新模型的合理默认值可能不同。\n\n**反过来问：这套是不是过度了？** 如果每次发布只是同一个基座上换一份 LoRA（只改一个小领域），回归集覆盖该租户的 prompt + 规则护栏就够了，不用每次都全套 judge 抽样。**当基座或聊天模板变化时，才是全套。**",
+   "en": "This is the biggest difference between LLM releases and ordinary service releases. An ordinary service is right or wrong, and wrong usually errors. A new LLM returns 200 for the same prompt but the output format changed, say it used to reliably emit JSON and now sometimes adds a friendly sentence first and downstream parsing breaks; or it refuses more or less; or it's longer or shorter, affecting cost and UI; or a tenant's carefully tuned prompt stops working. No 5xx at all, and the dashboard is green.\n\nTwo layers of detection. Before release, a regression set: distill de-identified prompts from real traffic, stratified by tenant and task type and covering JSON output, tool calls, long context, multilingual and refusal boundaries, thousands to tens of thousands of them. Compare the candidate against the current prod version item by item: rule checks on format validity, length distribution and refusal rate; a pairwise judge; and exact checks for cases that must not change. It's one kind of internal eval set from the evaluation-platform question, but sourced from real production prompts rather than public benchmarks.\n\nDuring release, online judge sampling: for shadow and canary traffic, sample say 10 percent of requests and send old and new outputs to a judge for pairwise comparison with both orders. Cost: canary at 5 percent of 100 requests a second is 5 a second, sampling 10 percent is 0.5 judge calls a second, about 1,800 an hour, small. Output is a win rate with an interval, bucketed by tenant and task type so one tenant's regression isn't averaged away. Read it together with rule-based guardrails: format validity, output length distribution, refusal rate and tool-call success.\n\nCoupling between prompt and model. The chat template is part of the model version: different models use different special tokens and role formats, and a wrong template doesn't error but quietly degrades output. So register the chat-template digest with the weights and don't allow changing it separately. System prompts and tool definitions on our platform ship with the model as one release unit: model version, system prompt version and sampling parameters. Change one variable at a time: if you change both, you can't tell which broke things; release the model with prompts untouched, or the prompt with the model untouched. Tenants' own prompts are outside our control, which is exactly why we need a regression set and pinning: a new model isn't guaranteed compatible with their prompts, so give them time to migrate. And default sampling parameters like temperature and top-p belong to the version config too, since a sensible default may differ between models.\n\nThe reverse question: is all this overkill? If a release is just a different LoRA on the same base, changing one small domain, the regression set covering that tenant's prompts plus rule-based guardrails is enough, without full judge sampling every time. The full treatment is for when the base model or chat template changes.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_regress",
+    "c_prompt"
+   ]
+  },
+  {
+   "nfr": "多租户兼容",
+   "focus": [
+    "tenant",
+    "router",
+    "nodes"
+   ],
+   "q": "租户钉了旧版本，旧版本什么时候能下线？钉版本的成本谁出？",
+   "zh": "**为什么租户要钉版本**\n- 他们的 prompt 是针对某个模型版本调出来的；模型一换，输出格式 / 风格变了，下游解析、评测、合规审核都要重做。\n- 受监管的业务需要**可复现**：同样的输入要能在审计时得到同样的行为。\n- 所以平台要同时提供：**别名**（`llama-70b` 跟随最新 prod，给愿意跟进的人）和**钉死的版本**（`llama-70b@v3`，行为冻结）。云厂商的模型快照 + 弃用时间表就是这个做法。\n\n**代价**：每个被钉着的旧版本都要一直有副本在跑。\n- 假设：一个 70B 旧版本流量很小，仍需 ≥ 2 个副本做高可用 = 8 张 GPU。5 个旧版本 = 40 张卡。\n- 按内部折算每卡每小时 2.5 美元（假设）：40 × 720 小时 × 2.5 ≈ **7.2 万美元 / 月**。\n- 而这些副本的**真实利用率很低**（流量小），碎片 / 浪费很大。\n\n**怎么降低成本**\n1. **合并多版本到更少副本**（如果引擎支持）：LoRA 微调版可以多个 adapter 挂在一个基座上（推理服务那题）；全量微调版不行，权重不同。\n2. **低流量版本降级 SLA**：流量很小的老版本用单副本 + 较慢的恢复时间，并明确告知租户。\n3. **缩到零 + 按需拉起**：极低频的版本，没流量时缩到 0，第一个请求冷启动（几分钟）；对钉版本的租户要明说「冷启动可能很慢」。\n4. **用量面板**：让租户和平台都看得见，每个旧版本有多少流量、花多少钱。成本可见，迁移才有动力。\n\n**下线策略（弃用时间表）**\n- 版本生命周期：`active → deprecated → retired`。宣布 deprecated 时给出**截止日期**，**至少 90 天**（假设，按合同）。\n- 弃用前：提前提供**迁移工具**：把租户的回归 prompt 在新旧版本上并排跑，给他们看差异 —— 这样迁移的成本更低。\n- 临近截止：邮件 / 控制台提醒 → 开始**对还在用的请求加告警响应头** → 截止日灰度关闭（先限流再返回明确错误并指向新版本），而不是突然全关。\n- **例外**：极少数不能迁移的租户可以签「延长支持」，**按实际 GPU 成本收费**。\n- 下线 ≠ 删除：retired 版本的权重和 lineage **保留**（只是不再被服务），审计和复现还需要。\n\n**反过来问：真的要支持这么多旧版本吗？** 看商业模式。内部平台：可以强势要求「版本最多保留 2 个、每个 N 个月」，用配额成本倒逼迁移；对外 API：合同和生态约束更多，弃用期更长。**策略是产品决策，不是技术决策** —— 技术上要做到的是：让「保留成本」和「迁移进度」看得见。\n\n**怎么监控**：每个版本的 QPS、占用 GPU、占比、最后活跃的租户列表；弃用倒计时和仍在使用的租户数。",
+   "en": "Why tenants pin. Their prompts were tuned for a specific model version; when the model changes, output format and style change, and downstream parsing, evaluation and compliance review all have to be redone. Regulated businesses need reproducibility: the same input yields the same behavior at audit time. So the platform offers both an alias, llama-70b following the latest prod for those who want to keep up, and a pinned version like llama-70b at v3 with frozen behavior. Cloud providers' model snapshots plus deprecation schedules work this way.\n\nThe cost: every pinned old version needs replicas running. Assume a low-traffic old 70B still needs at least 2 replicas for availability, 8 GPUs; five old versions are 40 GPUs. At an assumed internal 2.5 dollars per GPU hour, 40 times 720 hours times 2.5 is about 72 thousand dollars a month, for replicas with very low real utilization.\n\nWays to reduce it. Consolidate versions onto fewer replicas where the engine supports it: LoRA fine-tunes can share a base with many adapters, as in the inference-service question, but full fine-tunes can't since the weights differ. Lower the SLA for low-traffic versions: a single replica and slower recovery, stated clearly to tenants. Scale to zero with on-demand start for very rare versions, so the first request cold-starts for minutes, warning pinned tenants. And a usage dashboard showing each old version's traffic and cost, because visible cost creates motivation to migrate.\n\nRetirement policy. Lifecycle is active, deprecated, retired. When announcing deprecation, give a deadline, at least 90 days as an assumption, per contract. Before that, offer migration tooling: run the tenant's regression prompts on old and new versions side by side so they can see differences, making migration cheaper. Near the deadline, send emails and console reminders, start adding warning response headers on requests still using the old version, and shut it down gradually, throttling first and then returning a clear error pointing to the new version, not an abrupt cutoff. For the rare tenants who can't migrate, extended support priced at the actual GPU cost. And retired isn't deleted: weights and lineage stay, unserved, because audits and reproduction still need them.\n\nThe reverse question: do we really need to support so many old versions? It depends on the business model. For an internal platform you can insist on at most two versions kept, each for N months, using quota cost to push migration; for an external API, contracts and ecosystem push toward longer deprecation. The policy is a product decision, not a technical one; what we must build is visibility of retention cost and migration progress. Monitor per-version QPS, GPUs, share, the list of last active tenants, and deprecation countdowns with the number of tenants still using each version.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_sunset"
+   ]
+  },
+  {
+   "nfr": "可追溯与不可变",
+   "focus": [
+    "reg",
+    "regdb",
+    "gate"
+   ],
+   "q": "线上一个请求出了问题，怎么追到是哪个模型、用什么数据训练的？",
+   "zh": "**要打通的链**：请求 → 服务它的模型版本 → 训练作业 → 数据快照 / 代码 / 超参 → 评测结果和审批记录。\n\n**一、请求这端**\n- 每个请求的日志里带 `model_version_digest`（不是别名 —— 别名会移动，当时的 `prod` 指向谁，要靠别名的变更历史）、`replica_id`、`release_id`、`stage`（canary / control）。\n- 响应头里也回 `x-model-version`，调用方自己出问题时能附上。\n- 别名变更有审计日志：`(alias, from_version, to_version, who, when, release_id)`。这样「某个时刻 prod 指向谁」可以完全还原。\n\n**二、版本这端（Registry）**\n- ModelVersion 不可变，digest = manifest 的哈希，创建后**不允许覆盖**；对象存储对权重路径开启**写一次**（object lock / 版本控制）的保护。\n- Lineage 在**训练作业提交时自动写入**：\n  - `train_job_id`、`data_snapshot_id`（数据集的不可变快照，不是「最新的那个目录」）、`code_commit`、`hparams`、`base_model` / `parent_version`、`framework_version`、`seed`。\n  - 手填文档一定会过期、会漏、会写错；从训练作业**自动采集**，注册时校验必填项齐全，缺了拒绝注册。\n- 评测和审批记录挂在版本上：`eval_run_id`（评测平台里可追到题目级）、谁批的、什么时候批的。\n\n**三、一个事故复盘的例子**（假设）\n1. 客户反馈 11 月 3 日 14:00 前后某类请求输出变短。\n2. 查审计日志：14:00 的 `prod` 别名指向 `v3.2`（digest `sha256:ab…`），前一天是 `v3.1`。\n3. 在 Registry 对比两个版本：lineage 里 `data_snapshot_id` 不同，v3.2 多了一批新的指令数据；评测记录里 v3.2 的长回答类评测集通过了门禁，但**没有覆盖这个客户的任务类型**。\n4. 结论：不是平台 bug，是评测覆盖缺口 → 把这类 prompt 补进回归集。\n整个追溯用了几分钟，是因为每一环都有稳定的 ID。\n\n**反过来问：lineage 要记到多细？** 记到「能复现训练」和「能回答合规问题」就够：数据快照 ID（不用存数据本身，只存指向不可变快照的指针）、代码 commit、配置。**不要**把每个训练样本的列表塞进 Registry —— 那是数据平台的事，Registry 存引用。\n\n**怎么监控**：缺少 lineage 的版本数（应该是 0）、别名变更是否都带 release_id、对象存储上被修改或删除权重对象的告警（应该永远不触发）。",
+   "en": "The chain to connect: request, the model version that served it, the training job, the data snapshot, code and hyperparameters, and eval results and approval records.\n\nThe request side. Every request log carries the model version digest, not the alias, because aliases move and what prod pointed to at the time is answered by the alias change history; plus replica id, release id and stage, canary or control. The response header returns the model version so callers can attach it to reports. Alias changes have an audit log of alias, from version, to version, who, when and release id, so what prod pointed to at any moment can be fully reconstructed.\n\nThe version side, in the registry. A ModelVersion is immutable, its digest is a hash of the manifest, overwriting is forbidden, and the object store enables write-once protection such as object lock or versioning on weight paths. Lineage is written automatically when the training job is submitted: job id, data snapshot id, which is an immutable snapshot rather than whatever the latest directory is, code commit, hyperparameters, base model or parent version, framework version and seed. Hand-filled documents will go stale, be incomplete and be wrong, so collect from the training job and validate required fields at registration, rejecting registrations with gaps. Eval and approval records hang on the version: the eval run id, traceable down to items in the evaluation platform, who approved and when.\n\nAn incident example, assumed. A customer reports that around 14:00 on November 3 some requests started producing shorter outputs. The audit log says prod pointed to v3.2 at 14:00 and v3.1 the day before. Comparing the two in the registry, the data snapshot differs, with v3.2 adding a batch of new instruction data, and v3.2 passed the gate on the long-answer eval sets, but none covered this customer's task type. Conclusion: not a platform bug but an evaluation coverage gap, so add that kind of prompt to the regression set. The whole trace took minutes because every link has a stable ID.\n\nThe reverse question: how detailed should lineage be? Enough to reproduce training and answer compliance questions: data snapshot ID, which is a pointer to an immutable snapshot and not the data itself, the code commit, and the config. Don't put a list of every training sample into the registry; that belongs to the data platform, and the registry stores references. Monitor the number of versions missing lineage, which should be zero, whether every alias change carries a release id, and alerts for any modification or deletion of weight objects, which should never fire.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_lineage"
+   ]
+  }
+ ],
+ "final": {
+  "zh": "**终版**：训练作业自动写 lineage、注册不可变 ModelVersion（safetensors + 聊天模板，digest 标识）→ 审批门（评测门禁 + 安全扫描 + 人工签字）→ 发布控制器按阶段推进：权重经区域缓存 + P2P 预拉到节点 NVMe → shadow（镜像流量，副作用 dry-run）→ 按会话哈希的 canary 1% → 5% → 25% → 100%，每级和同时段旧版本比较。\n线上指标 + 规则护栏 + judge 抽样 + 回归集盯行为变化；硬指标自动回滚、软指标暂停通知；全量后旧版本保温；租户可钉版本，弃用有时间表和成本面板。",
+  "en": "Final design: training jobs write lineage automatically and register an immutable ModelVersion, safetensors plus chat template identified by digest. An approval gate combines the evaluation gate, a security scan and human sign-off. A release controller advances in stages: weights are pre-pulled through regional caches and peer-to-peer to node NVMe; shadow mirrors traffic with side effects dry-run; then canary at 1, 5, 25 and 100 percent routed by conversation hash, each compared with the old version over the same window. Online metrics, rule-based guardrails, judge sampling and a regression set watch for behavior changes; hard metrics trigger automatic rollback and soft ones pause and notify; the old version stays warm after full rollout; and tenants can pin versions, with deprecation schedules and a cost dashboard.",
+  "levels": [
+   {
+    "lvl": "Mid",
+    "t": "能把六步走完；知道版本要不可变、权重存对象存储；知道 shadow / canary / 全量逐步放量；知道出问题要能回滚。"
+   },
+   {
+    "lvl": "Senior",
+    "t": "算出 28 TB 出口 → 区域缓存 + P2P 降到约 420 GB；分清 shadow / canary / A/B 各发现什么；用 n ≈ 16p(1−p)/Δ² 算 canary 要看多久；回滚判据分硬 / 软、对照要同时段；LLM 特有的行为回归（回归集 + 线上 judge 抽样）；聊天模板属于模型版本。"
+   },
+   {
+    "lvl": "Staff",
+    "t": "对 shadow、全量预拉、保留多个旧版本反问「真的需要吗」；把回滚速度和保温成本放在一起权衡；钉版本的成本可见、弃用时间表当成本控制；一次只改一个变量；lineage 自动采集而不是手填，并讲清评测覆盖缺口才是线上事故的常见根因。"
+   }
+  ]
+ },
+ "choices": {
+  "c_registry": {
+   "q": "模型版本怎么标识，才能保证线上跑的是哪一个说得清？",
+   "bad": {
+    "t": "按路径覆盖：s3://models/llama-70b/latest",
+    "why": "新权重覆盖旧权重，没有历史；出了事故说不清「上一个是哪个」，也没法回滚、没法复现；覆盖到一半时节点还可能读到混合的文件。"
+   },
+   "good": {
+    "t": "按版本号 / tag（v3.1、v3.2）",
+    "why": "有历史了。但 tag 可以被人重新指向别的内容，「v3.2」在两周后可能不是当初的那份；不同团队的版本号规则也不一致。"
+   },
+   "great": {
+    "t": "不可变版本 + 内容 digest + 可移动别名（prod / canary）",
+    "why": "digest 是 manifest 的哈希，所有分发环节都校验它；对象存储开启写一次保护；线上用别名、发布 = 移动别名、回滚 = 移回去；别名变更有审计日志，任意时刻 prod 指向谁可以完全还原。"
+   },
+   "pick": "版本不可变，别名可移动：能变的东西只有一个，而且每次变动都有记录。"
+  },
+  "c_approve": {
+   "q": "什么条件下模型可以进入发布流程？",
+   "bad": {
+    "t": "训练的人说好了就发",
+    "why": "没有统一的标准，评测没跑全、安全没看，事故之后说不清是谁批的、依据是什么。"
+   },
+   "good": {
+    "t": "必须通过评测门禁才能发布",
+    "why": "有了客观依据。但评测覆盖不到的风险（安全、合规、许可证、权重文件本身是否安全）没人看；门禁被绕开了也无记录。"
+   },
+   "great": {
+    "t": "评测门禁（前置条件）+ 安全 / 合规扫描 + 人工签字（兜底），全部留审计记录",
+    "why": "扫描检查权重格式（safetensors、无 pickle）、许可证、敏感数据；人工签字允许对门禁结论做 override，但必须写原因并留痕；没有 override 的门禁最后会被人绕开。"
+   },
+   "pick": "自动化负责一致性，人负责例外，审计负责事后。"
+  },
+  "c_rollout": {
+   "q": "新版本怎么推给线上？",
+   "bad": {
+    "t": "一次替换全部副本",
+    "why": "新版本的问题 100% 用户立刻受影响；回滚要重新拉旧权重，几分钟起步；没有任何比较对象。"
+   },
+   "good": {
+    "t": "滚动更新：每次替换 25% 的副本（K8s 的 maxSurge / maxUnavailable 默认各 25%）",
+    "why": "比一次替换好。但是按副本推进，流量比例不精确，也没有和旧版本并排比较的机制；中途发现问题时，已替换的那批副本要重新换回。"
+   },
+   "great": {
+    "t": "按流量比例渐进：shadow → canary 1% → 5% → 25% → 100%，每级与同时段旧版本比较，通过条件和观察窗口明确",
+    "why": "新旧副本并存，Router 控制比例，回滚就是改权重；每一级要求最少样本量（错误率翻倍要约 4,800 个请求）；代价是发布期间要多占 GPU（surge）。"
+   },
+   "pick": "模型发布要的是比较，不是替换：先有对照，再放量。"
+  },
+  "c_route": {
+   "q": "canary 的流量怎么切？",
+   "bad": {
+    "t": "按请求随机",
+    "why": "同一场多轮对话的前后两轮可能由不同模型回答，体验不一致；prefix cache 也命中不了，TTFT 变差。"
+   },
+   "good": {
+    "t": "按租户切：先让 A 租户全量用新版本",
+    "why": "简单、好沟通。但只有一个租户的流量形态，不能代表全体；该租户有问题时是 100% 受影响。"
+   },
+   "great": {
+    "t": "按会话 id 哈希切（canary 流量跨所有租户），钉了版本的租户排除在外",
+    "why": "同一场对话始终落在同一个版本；覆盖各类租户和请求类型；比例可精确控制；并保证 canary 里有长上下文、高峰期流量。"
+   },
+   "pick": "一致性（同一会话同一版本）和代表性（覆盖各类流量）要同时满足。"
+  },
+  "c_pin": {
+   "q": "租户想要冻结模型行为，怎么支持？",
+   "bad": {
+    "t": "不支持，永远只有 latest",
+    "why": "租户的 prompt、下游解析、合规审核都对着某个版本调的，每次换模型都要重做；受监管的业务没法接入。"
+   },
+   "good": {
+    "t": "支持钉版本，旧版本永远保留",
+    "why": "租户满意。但旧版本越攒越多，每个至少 2 个副本 = 8 张 GPU，5 个旧版本约每月 7.2 万美元（假设），而且这些副本几乎没流量。"
+   },
+   "great": {
+    "t": "别名 + 钉死版本并存，旧版本有弃用时间表 + 用量成本面板 + 迁移工具",
+    "why": "弃用至少提前 90 天（假设，按合同），期间提供新旧并排对比工具；低流量版本降级 SLA 或缩到零；极少数不能迁移的签延长支持，按 GPU 成本收费。"
+   },
+   "pick": "钉版本是对租户的承诺，弃用时间表是这个承诺的成本控制。"
+  },
+  "c_dist": {
+   "q": "140 GB 权重推到 200 台机器，怎么分发？",
+   "bad": {
+    "t": "每个节点各自从对象存储拉",
+    "why": "200 × 140 GB = 28 TB 出口；对象存储被限速（503）时所有节点一起重试更慢；同时挤占训练 checkpoint 和别的服务；一个节点失败重拉又是 140 GB。"
+   },
+   "good": {
+    "t": "每个节点拉，对象存储前加 CDN / 限速排队",
+    "why": "出口压力小了，但本质还是 N 份流量；排队让总时间线性变长，200 台可能要一小时。"
+   },
+   "great": {
+    "t": "区域缓存层（每个 AZ 只拉一份，420 GB）+ 节点间 P2P 分块传输 + 逐块校验 + 低优先级限速 + 断点续传",
+    "why": "时间约 1–3 分钟（假设单机 1–2 GB/s）；对象存储出口降约 67 倍；限速保证不影响训练 I/O；按阶段预拉，只先推给 canary 节点。"
+   },
+   "pick": "几百个节点拉同一份大文件，本质是广播问题，用树 / P2P 解，不用对象存储硬扛。"
+  },
+  "c_preload": {
+   "q": "新版本权重怎么切换到正在服务的节点上？",
+   "bad": {
+    "t": "停掉旧副本，再拉权重、加载、启动新副本",
+    "why": "每个副本有几分钟不可用，容量骤降；下载 140 GB 的时间也算在停机里；失败了旧版本已经停了。"
+   },
+   "good": {
+    "t": "滚动更新，每次替换一部分，新副本启动时现拉权重",
+    "why": "容量不会全掉。但每个新副本的启动时间仍包含下载权重，整个发布拖得很长，且拉权重的流量集中在发布瞬间。"
+   },
+   "great": {
+    "t": "发布前把权重预拉到节点 NVMe，旧版本继续服务；切换时只做本地加载（假设 5 GB/s 约 28 秒 + 引擎初始化）；GPU 紧张时先缩后扩",
+    "why": "下载和切换解耦：下载慢也不影响线上；回滚也能用本地缓存的旧权重；需要 NVMe 能同时放新旧两份（140 GB × 2 对一块几 TB 的盘不是问题）。"
+   },
+   "pick": "把「搬权重」和「换版本」拆成两步：前者可以慢、可以提前，后者要快。"
+  },
+  "c_stage": {
+   "q": "发布前怎么知道新模型「没坏」，又怎么知道它「更好」？",
+   "bad": {
+    "t": "评测通过就直接全量",
+    "why": "评测集覆盖不到真实流量的形态：长上下文、特殊格式、某个租户的奇怪 prompt；负载下的延迟、OOM、工具调用副作用也都没验证。"
+   },
+   "good": {
+    "t": "评测 + canary 5%",
+    "why": "能发现大部分真实问题。但直接给真实用户，没有一个「零影响」的阶段，崩溃类问题也要伤到 5% 用户；比较对象也不同时段。"
+   },
+   "great": {
+    "t": "按改动风险选组合：shadow（零影响）→ canary（同时段对照，有样本量要求）→ 需要量化价值时再做 A/B",
+    "why": "shadow 抓崩溃、格式、延迟，工具调用 dry-run；canary 抓真实负载和用户信号（1% 抓大问题，5% 才能抓错误率翻倍）；换基座 / 量化 / 引擎版本才值得 shadow，只换 LoRA 则评测 + 小 canary 就够。"
+   },
+   "pick": "shadow 问「会不会崩」，canary 问「有没有坏」，A/B 问「更好吗」，不同的问题用不同的手段。"
+  },
+  "c_rollback": {
+   "q": "什么条件触发回滚，自动还是人工？",
+   "bad": {
+    "t": "人工盯着看板，觉得不对再回滚",
+    "why": "半夜发布没人盯；发现和决策都慢，用户已经受影响了几十分钟。"
+   },
+   "good": {
+    "t": "硬阈值自动回滚：错误率 > X%、延迟 > Y ms",
+    "why": "快。但阈值是绝对值：上游依赖整体故障时，一个没问题的新版本会被误回滚；对照组波动时会来回抖。"
+   },
+   "great": {
+    "t": "相对同时段对照的硬指标自动回滚（带置信区间、连续窗口）；软指标（质量、拒答、长度）暂停通知人；事后信号人工回滚",
+    "why": "「新版本比同时段旧版本差」才算数；错误率、TTFT / TPOT p95、OOM、空输出 / 截断 / JSON 解析失败率走自动；judge 胜率下界、拒答率偏移只暂停；回滚后继续监控确认恢复。"
+   },
+   "pick": "明确的坏自动处理，模糊的变化交给人，两者都要和同时段对照比。"
+  },
+  "c_warm": {
+   "q": "全量之后，旧版本要不要继续保留着？",
+   "bad": {
+    "t": "全量完成立刻缩掉旧版本副本",
+    "why": "回滚要重新拉起旧副本：加载 + 引擎初始化 + 预热，3–5 分钟，期间用户持续受影响；2 分钟的回滚 SLO 做不到。"
+   },
+   "good": {
+    "t": "旧权重保留在节点 NVMe 缓存里",
+    "why": "磁盘便宜，回滚不用重新下载（加载约 28 秒）。但仍要重启副本，几分钟；冷的 prefix cache 还会让 TTFT 抖一阵。"
+   },
+   "great": {
+    "t": "保温期（如 24 小时）：保留一部分旧版本副本在线（比如占总量 25%）+ 全部节点 NVMe 缓存旧权重；回滚先切到保温副本、限流，再滚动恢复",
+    "why": "代价是保温期多占一部分 GPU（按 70B 池 16 个副本算，保 4 个就是 16 张卡 × 24 小时）；换来回滚秒级起步。保温期长度看这类版本出事的历史分布。"
+   },
+   "pick": "回滚速度是用保温成本买的，买多少看事故代价。"
+  },
+  "c_regress": {
+   "q": "新模型对同一个 prompt 行为变了（没报错），怎么发现？",
+   "bad": {
+    "t": "只看错误率和延迟",
+    "why": "新模型全部返回 200，JSON 格式悄悄变了、拒答多了、输出变短，监控全绿，下游解析崩了才被租户发现。"
+   },
+   "good": {
+    "t": "发布前跑公开 benchmark，对比总分",
+    "why": "能看出通用能力的大变化。但公开 benchmark 不是我们租户的 prompt，格式遵循、拒答边界、特定租户的任务完全没覆盖。"
+   },
+   "great": {
+    "t": "线上沉淀的回归集（按租户 / 任务分层）逐条对比 + 规则护栏（格式合法率、长度、拒答率）+ canary / shadow 的 judge 抽样（成对、双顺序，按租户分桶）",
+    "why": "judge 抽样成本小（5% canary 抽 10% = 0.5 次/秒）；分桶避免一个租户的退步被平均掉；基座 / 聊天模板变化时才上全套。"
+   },
+   "pick": "LLM 的回归不会报错，只能靠对比：用真实 prompt、成对比较、分租户看。"
+  },
+  "c_prompt": {
+   "q": "模型版本和 prompt / 聊天模板怎么一起管理？",
+   "bad": {
+    "t": "模型和 prompt 各自独立发布，谁改谁上",
+    "why": "模型和系统 prompt 同一天都改了，出问题分不清是谁；聊天模板和权重对不上，模型不报错、质量悄悄变差。"
+   },
+   "good": {
+    "t": "prompt 放配置中心版本化，模型版本单独管理",
+    "why": "各自可追溯。但没有「这个模型配这版 prompt」的绑定，回滚模型时 prompt 没跟着回滚。"
+   },
+   "great": {
+    "t": "聊天模板 digest 属于模型版本；(模型版本, 系统 prompt 版本, 采样参数) 作为一个发布单元；一次只改一个变量",
+    "why": "注册时一起校验；发布 / 回滚都按单元；租户自己的 prompt 不归我们管，所以靠回归集 + 钉版本兜底。"
+   },
+   "pick": "一次只改一个变量：否则出了问题，你分不清是谁。"
+  },
+  "c_sunset": {
+   "q": "旧版本什么时候下线？",
+   "bad": {
+    "t": "永远不下线，租户想用多久用多久",
+    "why": "旧版本越攒越多，5 个旧版本约 40 张卡、每月约 7.2 万美元（假设），而且每个副本几乎没流量；运维面也越来越大。"
+   },
+   "good": {
+    "t": "定一个日期，到期强制关闭",
+    "why": "成本可控。但租户没有迁移时间和工具，突然关闭引发事故，信任受损。"
+   },
+   "great": {
+    "t": "生命周期 active → deprecated → retired；至少 90 天通知（假设）+ 迁移工具 + 用量面板 + 告警响应头 + 灰度关闭；极少数例外按 GPU 成本收费；权重和 lineage 保留",
+    "why": "迁移工具把租户的回归 prompt 在新旧版本上并排跑；截止日先限流再返回明确错误；retired 不是删除，审计和复现还需要。"
+   },
+   "pick": "弃用时间表是成本控制，也是对租户的承诺，两边都要做到。"
+  },
+  "c_lineage": {
+   "q": "lineage（数据、代码、评测）怎么记，才能事故时追得到？",
+   "bad": {
+    "t": "上线后让训练同学补一份文档",
+    "why": "一定会过期、漏项、写错；事故时发现「这个版本用的数据快照没人记得」。"
+   },
+   "good": {
+    "t": "注册时手填字段，Registry 校验必填项",
+    "why": "有了结构化。但手填仍会出错，而且数据「最新目录」这种可变引用无法复现。"
+   },
+   "great": {
+    "t": "训练作业提交时自动采集（作业 id、不可变数据快照 id、代码 commit、超参、父版本）；缺项拒绝注册；请求日志带 digest，别名变更有审计",
+    "why": "请求 → digest → 训练作业 → 数据 / 代码 / 评测，每一环有稳定 ID；只存引用，不把训练样本清单塞进 Registry。"
+   },
+   "pick": "追溯能力要在产生信息的地方自动采集，不能事后补。"
+  }
+ },
+ "diagram": {
+  "w": 1040,
+  "h": 620,
+  "nodes": [
+   {
+    "id": "team",
+    "label": "训练 / 发布团队",
+    "sub": "注册 · 发布",
+    "x": 80,
+    "y": 320,
+    "kind": "actor",
+    "info": "训练作业结束后注册模型；发起发布、看 metrics_vs_control、暂停 / 推进 / 回滚。"
+   },
+   {
+    "id": "reg",
+    "label": "Registry",
+    "sub": "版本 · 别名 · lineage",
+    "x": 280,
+    "y": 320,
+    "kind": "svc",
+    "info": "创建不可变 ModelVersion（幂等，相同内容得到相同 digest）；训练作业自动写 lineage，缺项拒绝；别名（prod / canary）是唯一可变的东西，每次变更记审计。"
+   },
+   {
+    "id": "regdb",
+    "label": "元数据库",
+    "sub": "Postgres",
+    "x": 280,
+    "y": 120,
+    "kind": "db",
+    "info": "model_version: id, name, digest, weights_uri, tokenizer_digest, chat_template_digest, gen_config, state\nlineage: train_job_id, data_snapshot_id, code_commit, hparams, parent_version\nalias: model, name, version_id, updated_by\napproval / eval_result"
+   },
+   {
+    "id": "gate",
+    "label": "审批门",
+    "sub": "评测 · 安全 · 签字",
+    "x": 80,
+    "y": 120,
+    "kind": "svc",
+    "info": "评测平台的门禁结论（前置）+ 安全扫描（safetensors、无 pickle、许可证）+ 人工签字（可 override，必须写原因）；全部留审计记录。"
+   },
+   {
+    "id": "store",
+    "label": "对象存储",
+    "sub": "权重 · 写一次",
+    "x": 490,
+    "y": 120,
+    "kind": "db",
+    "info": "safetensors 分片 + manifest（每片 sha256）；开启写一次保护，不允许覆盖。70B bf16 = 140 GB，FP8 = 70 GB。LoRA 是基座的子版本，只存 adapter。"
+   },
+   {
+    "id": "rollout",
+    "label": "发布控制器",
+    "sub": "状态机 · 自动回滚",
+    "x": 490,
+    "y": 320,
+    "kind": "svc",
+    "info": "Release 状态机：预拉 → shadow → canary 1% / 5% / 25% → 100% → 保温 → 下线旧版本。每级检查通过条件（最少样本量 + 相对同时段对照的指标）；硬指标越线自动回滚，软指标暂停通知。"
+   },
+   {
+    "id": "dist",
+    "label": "权重分发层",
+    "sub": "区域缓存 · P2P",
+    "x": 730,
+    "y": 120,
+    "kind": "svc",
+    "info": "每个 AZ 一个缓存层只从对象存储拉一份；AZ 内节点 P2P 分块传输、逐块 sha256 校验、断点续传；限速（如出口 ≤ 20 GB/s）保证不影响训练 I/O；按阶段预拉。"
+   },
+   {
+    "id": "router",
+    "label": "Router",
+    "sub": "流量切分 · 镜像",
+    "x": 730,
+    "y": 320,
+    "kind": "svc",
+    "info": "按权重把流量分给不同版本副本；canary 按会话 id 哈希切，钉了版本的租户排除；shadow 时把请求镜像给新版本、丢弃响应（工具调用 dry-run）；回滚 = 把新版本权重设为 0。"
+   },
+   {
+    "id": "nodes",
+    "label": "推理副本",
+    "sub": "新旧版本并存",
+    "x": 960,
+    "y": 320,
+    "kind": "gpu",
+    "info": "70B TP=4 副本（每台 2 个）+ 8B + LoRA。权重从本地 NVMe 加载（假设 5 GB/s 约 28 秒 + 引擎初始化）；全量后旧版本保温一段时间；各自上报指标。"
+   },
+   {
+    "id": "mon",
+    "label": "线上指标",
+    "sub": "新旧同时段对照",
+    "x": 960,
+    "y": 520,
+    "kind": "svc",
+    "info": "错误率、TTFT / TPOT p95、OOM / 重启、空输出 / 截断 / JSON 解析失败率、拒答率、输出长度分布、点踩率；新版本和同时段旧版本并排，带置信区间。"
+   },
+   {
+    "id": "judge",
+    "label": "线上 Judge",
+    "sub": "抽样 · 成对",
+    "x": 490,
+    "y": 520,
+    "kind": "svc",
+    "info": "对 shadow / canary 流量抽样（假设 10%），把新旧输出送 judge 成对比较（双顺序），按租户 / 任务分桶给胜率和置信区间；结果送发布控制器决定暂停或回滚。"
+   },
+   {
+    "id": "regset",
+    "label": "回归集",
+    "sub": "真实 prompt 脱敏",
+    "x": 280,
+    "y": 520,
+    "kind": "db",
+    "info": "从线上流量脱敏沉淀的 prompt，按租户和任务类型分层（JSON 输出、工具调用、长上下文、多语言、拒答边界），几千到几万条；候选版本发布前和 prod 逐条对比。"
+   },
+   {
+    "id": "tenant",
+    "label": "租户配置",
+    "sub": "钉版本 · 弃用",
+    "x": 730,
+    "y": 520,
+    "kind": "db",
+    "info": "tenant_pin: tenant, model, version_id\ndeprecation: version_id, announced_at, sunset_at, notified\n每个版本的用量、占用 GPU、最后活跃租户。"
+   }
+  ]
+ },
+ "followups": [
+  {
+   "tag": "原理",
+   "q_zh": "为什么模型版本要「不可变 + 别名」？tag 不行吗？",
+   "q_en": "Why should model versions be immutable with movable aliases? Why aren't plain tags enough?",
+   "zh": "**要解决的问题**：线上说「我们跑的是 llama-70b 的 prod」，半年后出了合规问题，要能回答**当时跑的到底是哪一份权重、怎么训出来的**。\n\n**三种做法对比**\n- **路径覆盖**：`s3://models/llama-70b/latest`。新权重直接覆盖旧的。没有历史、没法回滚、没法复现；覆盖到一半节点还可能读到新旧混合的文件，这是最危险的。\n- **可变 tag**：`v3.2` 这样的版本号。比覆盖强，但 tag 是一个**名字**，可以被人重新指向别的内容（有人「修了个小问题」就重新上传到 v3.2）。两周后的 v3.2 不一定是当初的 v3.2。\n- **内容 digest**：版本 id = 权重文件清单（每个分片的 sha256）的哈希。内容变一个字节 digest 就变。**这个 id 不可能指向两份不同的内容** —— 这就是「不可变」的含义。\n\n**别名为什么还需要**：digest 对人不友好，线上也不该到处写 digest。所以加一层**可移动的指针**：`prod`、`canary` 指向某个 digest。\n- 发布 = 把 `prod` 移到新 digest。\n- 回滚 = 把 `prod` 移回去。\n- 能变的东西**只有别名**，而且每次移动都带 `(from, to, who, when, release_id)` 写审计日志，所以「某一时刻 prod 指向谁」可以完全还原。\n这和容器镜像的 tag 指向 digest 是同一个思路。\n\n**还要配合**\n- 对象存储对权重路径开**写一次**保护，物理上拒绝覆盖。\n- 分发的每一跳都校验 digest（见分发那题），所以节点上加载的就是这个版本，不会是半份。\n- 对调用方：`model: llama-70b` 走 `prod` 别名；`model: llama-70b@<version>` 是钉死。\n\n**对比**：覆盖 = 没有版本；tag = 有名字没有保证；digest + 别名 = 有保证且好用。",
+   "en": "The problem to solve: production says we run llama-70b prod, and six months later a compliance question arrives, and we must answer which exact weights were running and how they were trained.\n\nThree approaches. Path overwrite, like models slash llama-70b slash latest: new weights overwrite old ones, with no history, no rollback and no reproduction; and an overwrite in progress can leave nodes reading a mix of old and new files, the most dangerous part. A mutable tag like v3.2: better than overwriting, but a tag is only a name and can be repointed to other content, say someone fixes a small problem and re-uploads to v3.2; two weeks later v3.2 may not be the original v3.2. A content digest: the version id is a hash of the weight manifest, the sha256 of each shard, so changing one byte changes the digest. That id can't point to two different contents, which is what immutable means.\n\nWhy aliases on top: digests are unfriendly and shouldn't be written everywhere in production, so we add movable pointers: prod and canary point to a digest. Release moves prod to a new digest; rollback moves it back. The only mutable thing is the alias, and every move is audited with from, to, who, when and release id, so what prod pointed to at any moment can be reconstructed. It's the same idea as container image tags pointing to digests.\n\nSupporting pieces: write-once protection on weight paths in object storage, so overwriting is physically refused; digest verification at every hop of distribution, so what a node loads is exactly this version and never half of it; and for callers, a model name goes through the prod alias, while name at version is pinning. In contrast: overwriting is no versioning, tags are names without guarantees, and digest plus alias is both guaranteed and convenient."
+  },
+  {
+   "tag": "设计",
+   "q_zh": "几百个节点同时拉一份 140 GB 的权重，P2P 分发具体怎么做？",
+   "q_en": "Hundreds of nodes pulling the same 140 GB of weights: how does peer-to-peer distribution actually work?",
+   "zh": "**问题的本质**：一份大文件要送到很多台机器 —— 这是**广播**问题，不是 N 个独立下载。\n\n**朴素做法的账**：200 台 × 140 GB = **28 TB** 出口。假设对象存储给这个 bucket 持续 50 GB/s → 9 分钟；被限速到 10 GB/s → 47 分钟；同时还会挤占训练 checkpoint 读写。\n\n**P2P 分发怎么做**\n1. **切块**：权重文件按固定大小切块（比如 64 MB），manifest 里记每块的 sha256。\n2. **种子**：每个可用区（AZ）选少数**种子节点**（或专门的缓存节点）从对象存储拉。其余节点**不碰对象存储**。\n3. **块级转发**：节点一边下载一块，一边就能把已有的块转发给别的节点（pipeline）。节点向调度者（tracker / 调度服务）问「哪些 peer 有我缺的块」，**同时从多个 peer 拉不同的块**，哪个快用哪个。\n4. **拓扑感知**：优先从同机架 / 同 AZ 的 peer 拉，跨 AZ 的流量昂贵，只由 AZ 的种子去拉一次。\n5. **校验**：每块拉完校验 sha256，错了重拉那一块；全部完成后校验整体 digest。\n\n**时间估算**（假设）\n- 对象存储出口：3 个 AZ × 140 GB = **420 GB**（比 28 TB 少约 67 倍），种子节点拉 140 GB ÷ 10 GB/s 约 14 秒起。\n- 节点之间：单机有效接收速度假设 1–2 GB/s（受 NVMe 写入限制）→ 140 GB ÷ 1.5 GB/s ≈ 90 秒。\n- 因为是流水线，整体 ≈ 一个节点的下载时间 + 树的深度 × 一块的传输时间，约 **1–3 分钟**，和节点数几乎无关（200 台还是 2,000 台差不多），这是 P2P 最好的性质。\n\n**坑**\n- **拖尾**：一个慢节点（慢盘、网卡降速）会让整个发布卡在 99%。每个节点设超时，超时就换源或标记节点待排查，发布可以对「达到 98% 节点」放行。\n- **磁盘写入是瓶颈**：多个节点同时往 NVMe 写，要控制并发块数。\n- **安全**：节点间传权重，要走内网并校验 digest，防止被篡改的块传播。\n- **用现成的**：Dragonfly（CNCF 项目）、Uber 的 Kraken 是为镜像分发做的 P2P 系统，思路一样；权重文件可以复用，不必从零写。\n\n**怎么监控**：每节点的完成进度、对象存储出口和限流次数、P2P 流量占比（理想是对象存储只被种子访问）、拖尾节点列表。",
+   "en": "The essence: one big file going to many machines is a broadcast problem, not N independent downloads. The naive numbers: 200 nodes times 140 gigabytes is 28 terabytes of egress; at 50 gigabytes a second from the bucket that's 9 minutes, throttled to 10 it's 47, and it competes with training checkpoint I/O.\n\nHow P2P works. Chunking: split the weight files into fixed-size chunks, say 64 megabytes, with a sha256 per chunk in the manifest. Seeds: pick a few seed nodes, or dedicated cache nodes, per availability zone to pull from object storage; everyone else never touches it. Chunk-level forwarding: while a node downloads a chunk it can already forward chunks it has to others, a pipeline; nodes ask a tracker or scheduler which peers have the chunks they lack and pull different chunks from several peers at once, using whichever is fastest. Topology awareness: prefer peers in the same rack or zone, since cross-zone traffic is expensive and only the zone's seeds pull from outside. And verification: check sha256 per chunk, refetch bad ones, then verify the overall digest.\n\nTime, with assumptions. Object-store egress is 3 zones times 140 gigabytes, 420 gigabytes, about 67 times less than 28 terabytes, with seeds pulling in about 14 seconds at 10 gigabytes a second. Between nodes, assume an effective 1 to 2 gigabytes a second receive rate limited by NVMe writes, so 140 over 1.5 is about 90 seconds. Because it's pipelined, the total is about one node's download time plus tree depth times one chunk's transfer time, around 1 to 3 minutes, nearly independent of node count, 200 or 2,000 look much the same, which is P2P's best property.\n\nPitfalls. Stragglers: one slow node, a slow disk or a downgraded NIC, can stall the release at 99 percent; give each node a timeout, switch source or flag it, and let the release proceed once 98 percent of nodes are done. Disk writes can be the bottleneck, so limit concurrent chunks. Security: weights move between nodes, so use the internal network and verify digests so a tampered chunk can't propagate. And use existing systems: Dragonfly, a CNCF project, and Uber's Kraken are P2P systems built for image distribution with the same ideas, and they can be reused for weights. Monitor per-node progress, object-store egress and throttling counts, the P2P traffic share, ideally with object storage touched only by seeds, and the list of stragglers."
+  },
+  {
+   "tag": "原理",
+   "q_zh": "canary 要看多久、给多少流量，才能发现错误率翻倍？",
+   "q_en": "How long and how much traffic does a canary need to detect a doubled error rate?",
+   "zh": "**一句话**：看多久不是拍脑袋，是由「要检测的差异」和「canary 每秒收到多少请求」算出来的。\n\n**公式**（两组比例的经验公式，5% 显著性、80% 功效）：每组需要 n ≈ 16 × p̄(1−p̄) ÷ Δ²。p̄ 是两组错误率的平均，Δ 是差。\n\n**走数字**：旧版本错误率 0.5%，要能发现新版本到 1.0%（翻倍）。\n- p̄ = 0.75%，Δ = 0.5%。σ² = 0.0075 × 0.9925 ≈ 0.00744。\n- n ≈ 16 × 0.00744 ÷ 0.000025 ≈ **4,800 个请求**（每组）。\n\n**换成时间**（70B 峰值约 100 req/s）：\n- canary 1% = 1 req/s → 4,800 秒 ≈ **80 分钟**。\n- canary 5% = 5 req/s → 960 秒 ≈ **16 分钟**。\n- canary 25% = 25 req/s → 192 秒 ≈ **3 分钟**。\n- 夜里流量是白天的 1/3–1/5，同样的比例要多看好几倍时间。\n\n**这告诉我们什么**\n1. **1% 这一级只能抓大问题**：如果新版本错误率直接涨 10 倍（0.5% → 5%），所需样本只有几百个，几分钟就能发现。翻倍这种细微的，要到 5% 或更久。\n2. 所以每一级的**观察窗口 = max(最短时间, 达到最少样本量的时间)**，不能只写「30 分钟」。\n3. **比较要对着同时段对照**，且用置信区间：新版本 6 个错误 vs 旧版本 3 个错误（同样流量），区间很宽，不能说显著 —— 所以也不能把这种波动当回滚依据。\n\n**其它指标不一样**\n- **延迟 p95**：估计 p95 本身需要几千个样本，否则一个慢请求就让它跳。\n- **质量指标（judge 胜率）**：每个请求只是一个二值样本（赢 / 输），检测 5 个百分点的胜率差需要约几百对，judge 抽样是有成本的，所以抽样率和观察窗口要一起算。\n- **罕见的坏**：只在某类请求上才触发的问题（长上下文、特定工具），总量够了也可能没覆盖到。canary 流量要**按类别分层**，保证每类都有样本。\n\n**面试里怎么说**：我不会写「canary 观察 30 分钟」，而是「**至少 X 个请求且至少覆盖一次高峰**，X 由要检测的差异算出来」。",
+   "en": "In one sentence, how long isn't a guess: it's computed from the difference you want to detect and how many requests per second the canary receives.\n\nThe rule of thumb for two proportions, at 5 percent significance and 80 percent power: each group needs n of about 16 times p-bar times 1 minus p-bar over delta squared, where p-bar is the average of the two error rates and delta is their difference.\n\nWith numbers: old error rate 0.5 percent, and we want to detect the new version at 1.0 percent, a doubling. p-bar is 0.75 percent, delta 0.5 percent, sigma squared is about 0.00744, so n is about 16 times 0.00744 over 0.000025, about 4,800 requests per group.\n\nIn time, with the 70B at about 100 requests a second at peak: a 1 percent canary is 1 a second, 4,800 seconds, 80 minutes; 5 percent is 5 a second, 960 seconds, 16 minutes; 25 percent is 25 a second, 192 seconds, 3 minutes. At night, traffic is a third to a fifth of daytime, so the same share takes several times longer.\n\nWhat it tells us. The 1 percent stage only catches big problems: if error rate jumps tenfold, 0.5 to 5 percent, a few hundred samples suffice and a few minutes will show it; subtle doublings need 5 percent or longer. So each stage's observation window is the max of a minimum duration and the time to reach the minimum sample size, not just 30 minutes. And always compare against the same-window control with confidence intervals: 6 errors versus 3 at the same traffic has a very wide interval, not significant, so don't roll back on that noise either.\n\nOther metrics differ. Latency p95 needs thousands of samples just to estimate, otherwise one slow request makes it jump. Quality metrics like judge win rate: each request is a binary win or loss, detecting a 5-point win-rate difference needs a few hundred pairs, and judge sampling costs money, so sampling rate and window are computed together. And rare failures that only occur on some request types, like long context or specific tools, may not be covered even with enough total volume, so stratify canary traffic by category and make sure each has samples.\n\nIn an interview I wouldn't say observe the canary for 30 minutes; I'd say at least X requests and at least one traffic peak, where X is computed from the difference we want to detect."
+  },
+  {
+   "tag": "取舍",
+   "q_zh": "shadow 流量要不要做？有副作用的 agent 请求怎么办？",
+   "q_en": "Is shadow traffic worth doing, and what about agent requests that have side effects?",
+   "zh": "**shadow 的收益**：零用户影响地拿到真实流量上的新旧对比。\n- 抓崩溃 / OOM（长上下文请求触发的显存问题）、延迟和吞吐、输出格式（JSON 合法率）、长度分布、拒答率。\n- 抓「对同一个真实 prompt，新旧输出差多少」—— 用 judge 抽样成对比较。\n- **canary 做不到的**：canary 的问题会伤到真实用户，shadow 不会。\n\n**shadow 的成本**\n1. **GPU**：shadow 比例 X% 的流量就要 X% 的额外算力。10% 的 70B shadow = 约 10 req/s ≈ 额外 1.6 个副本（每个副本约 6 req/s，来自 a1 的 100 req/s ÷ 16 副本）。\n2. **数据**：复制流量 = 多一份用户数据流，要遵守数据保留、脱敏、租户的数据处理协议；有的租户合同明确不允许把数据给「未发布的模型」。\n3. **复杂度**：Router 要能镜像、新版本的响应要被丢弃或落库对比，不能回到用户。\n\n**有副作用的 agent 请求**\n- 一个 agent 请求里，模型输出一个**工具调用**（下单、发邮件、写数据库），由客户端执行。**shadow 版本输出的工具调用必须永远不被执行**。\n- 做法：shadow 的响应只存档**不返回、不触发任何执行**；评估时只比较「它会调用哪个工具、参数是否合法」，不真的运行。\n- 更安全：shadow 请求在到达新版本前，就被标成 `dry_run`，网关层拒绝执行任何带副作用的出口。\n- **多轮 agent** 的 shadow 更难：新版本的第 1 步输出和旧版本不同，第 2 步的输入就不一样了，只能比较第一步，**无法 shadow 一整条轨迹**。想比较整条轨迹，要靠回归集里的**模拟环境**（回放工具返回）。\n\n**什么时候值得做**\n- 换**基座**、换**量化**（FP8 / INT4）、换**推理引擎版本**、换**聊天模板** —— 这些「数值或行为可能出乎意料」的变化，shadow 值得。\n- 只是同一基座上换了份 LoRA / 加了点领域数据，评测门禁 + 回归集 + 小比例 canary 已经够了，**不值得为它付 10% 的 GPU**。\n\n**反过来问：能不能不做 shadow 而用「离线回放」？** 可以：把过去一天的流量（脱敏）存下来，在新版本上离线重放，不占线上算力、不实时复制数据。缺点是不能抓「当前真实负载下」的延迟和 OOM 问题。我会**离线回放 + 小比例 canary** 组合，把 shadow 留给高风险改动。",
+   "en": "Shadow's benefit is a zero-user-impact comparison of old and new on real traffic. It catches crashes and OOMs, such as memory problems triggered by long-context requests, latency and throughput, output format, JSON validity, length distributions and refusal rate; and how different old and new outputs are for the same real prompt, with a pairwise judge on a sample. Canary can't do this without hurting real users; shadow doesn't.\n\nIts costs. GPUs: shadowing X percent of traffic needs X percent extra compute; a 10 percent shadow of the 70B is about 10 requests a second, around 1.6 extra replicas at about 6 requests a second each, from the earlier 100 over 16. Data: copying traffic is another flow of user data and must respect retention, redaction and tenant data-processing agreements; some tenant contracts forbid sending data to unreleased models. And complexity: the router must mirror, and the new version's responses must be discarded or stored for comparison, never returned.\n\nAgent requests with side effects. A model outputs a tool call, like placing an order, sending an email or writing to a database, executed by the client. A shadow version's tool calls must never be executed. So shadow responses are archived, not returned and not acted upon, and evaluation only compares which tool would be called and whether the arguments are valid, without running it. Safer still, mark shadow requests as dry-run before they reach the new version, and have the gateway refuse any side-effecting egress. Multi-turn agents are harder: the new version's step one differs, so step two's input differs, and you can only compare the first step, not shadow a whole trajectory; for whole trajectories rely on simulated environments in the regression set that replay tool responses.\n\nWhen it's worth it: changing the base model, quantization like FP8 or INT4, the inference engine version or the chat template, the changes where numerics or behavior may surprise. For just another LoRA on the same base or a bit more domain data, the evaluation gate, regression set and a small canary are enough, and it's not worth 10 percent of the GPUs.\n\nThe reverse question: can we skip shadow and use offline replay? Yes: store yesterday's de-identified traffic and replay it offline on the new version, using no online compute and copying no live data. The drawback is it can't catch latency and OOM problems under current real load. I'd combine offline replay with a small canary and keep shadow for high-risk changes."
+  },
+  {
+   "tag": "设计",
+   "q_zh": "回滚判据里的「对照」怎么设计？为什么不能用绝对阈值？",
+   "q_en": "How do you design the control group in rollback criteria, and why not use absolute thresholds?",
+   "zh": "**绝对阈值的问题**\n\n假设：规则写的是「canary 错误率 > 2% 就回滚」。\n场景一：上游依赖（比如向量库）故障，全站错误率升到 3%。新旧版本都一样坏，但规则把**一个没有问题的新版本回滚了**，还让大家以为是新版本的问题，真正的故障被掩盖。\n场景二：新版本把错误率从 0.3% 涨到 1.5%（5 倍）。没超过 2%，没回滚，但这显然是坏了。\n**绝对阈值同时有误报和漏报。**\n\n**相对同时段对照**\n- 对照 = **同一时间窗口里、跑旧版本的那部分流量**，不是昨天、不是上周。这样时段效应（白天 / 夜里、周一 / 周末的流量形态不同）、上游故障、外部事件对两组影响一样，**差值**才反映新版本本身。\n- 判据写成：「canary 的指标 − control 的指标」的**置信区间下界**超过阈值，而不是单看 canary 的值。\n\n**对照的两个陷阱**\n1. **两组流量要可比**：随机（按会话哈希）切分才能保证两组请求构成一样；如果 canary 全给了某个租户，对照是全体，差异里混着租户效应。\n2. **对照也要够大**：旧版本占 99%，它的指标估计很准；canary 只有 1%，是估计的瓶颈（样本量由 canary 决定，见 canary 时长那题）。\n\n**阈值 + 置信区间 + 连续窗口**\n- 例：「TTFT p95：canary 比对照差 20% 以上，且置信区间下界 > 10%，连续 3 个 5 分钟窗口」才回滚。\n- 窗口太短会抖，太长会慢；**硬指标**（崩溃、OOM）可以用短窗口，**统计类指标**要更长。\n- 保留一个**绝对安全线**作为兜底：比如错误率 > 20% 无论对照如何，立刻回滚 —— 这是「明显出大事了」，不需要统计。\n\n**回滚的原因要记录**：哪一条判据触发的、当时的 canary 值 / 对照值 / 区间。事后统计哪类判据最常触发，反推评测该补什么。\n\n**反过来问：对照需要精确吗？** 对大多数指标，「旧版本同时段」这个对照已经足够好，不必做更复杂的因果推断（像合成对照之类）。**够用就好**：把复杂度花在样本量和分层上，而不是花哨的统计。",
+   "en": "The problem with absolute thresholds. Say the rule is roll back if canary error rate exceeds 2 percent. Scenario one: an upstream dependency, like the vector store, fails and site-wide error rate goes to 3 percent. Old and new versions are equally bad, yet the rule rolls back a new version that was fine, makes everyone think it was the new version's fault, and hides the real incident. Scenario two: the new version raises error rate from 0.3 to 1.5 percent, five times worse, which doesn't cross 2 percent, so no rollback, yet it's clearly broken. Absolute thresholds give both false alarms and misses.\n\nThe fix is comparing against a same-window control: the share of traffic served by the old version in the same time window, not yesterday and not last week. Then time-of-day, day-of-week, upstream failures and external events affect both groups equally, and the difference reflects the new version itself. The criterion becomes: the lower bound of the confidence interval of canary minus control exceeds the threshold, rather than looking at the canary's value alone.\n\nTwo traps. The two traffic groups must be comparable: random split by conversation hash makes the compositions equal; if the canary all went to one tenant while control is everyone, the difference includes a tenant effect. And the control must be large enough too: the old version has 99 percent so its estimate is precise, while the canary at 1 percent is the bottleneck, the sample size is set by the canary, as in the canary duration question.\n\nThreshold, interval and consecutive windows. For example, roll back when TTFT p95 is more than 20 percent worse than control, with the interval's lower bound above 10 percent, for 3 consecutive 5-minute windows. Too-short windows flap and too-long ones are slow; hard metrics like crashes and OOMs can use short windows, statistical metrics need longer. Keep an absolute safety line as a backstop: error rate above 20 percent triggers rollback regardless of control, since that's obviously an emergency and needs no statistics.\n\nRecord why each rollback happened: which criterion, and the canary value, control value and interval at that time. Afterwards count which criteria fire most and infer what evaluation should be added.\n\nThe reverse question: does the control need to be precise? For most metrics, the old version in the same window is good enough, and no fancier causal inference like synthetic controls is needed. Spend complexity on sample sizes and stratification, not on fancy statistics."
+  },
+  {
+   "tag": "运维",
+   "q_zh": "全量之后旧版本要保温多久、保温多少？怎么算划不划算？",
+   "q_en": "How long and how much should the old version stay warm after full rollout, and how do you decide it's worth it?",
+   "zh": "**为什么要保温**\n全量后，如果旧版本的副本都缩掉了，回滚要：重新调度 GPU → 本地 NVMe 加载 140 GB（假设 5 GB/s ≈ 28 秒）→ 引擎初始化、CUDA graph、预热 → 起来后 **prefix cache 是冷的**，TTFT 还要抖一阵。合计 3–5 分钟，而且是滚动进行，100% 恢复更久。回滚 SLO 是 2 分钟，做不到。\n\n**保温的几种档位**（70B 池 16 个副本，每个 4 张 H100）\n1. **不保温**：旧副本全缩。成本 0。回滚 3–5 分钟起，期间服务能力受损。\n2. **只保留 NVMe 上的旧权重**：成本几乎为 0（磁盘便宜）。回滚 3–5 分钟 → 稍好，省了下载。\n3. **保留一部分旧副本在线**（比如 25% = 4 个副本 = 16 张卡）：回滚时先把流量切给这 4 个副本（配合限流），同时滚动拉起其余副本。**切换秒级**，恢复全容量分钟级。\n4. **保留全部旧副本**：成本翻倍（32 张卡）。回滚秒级且全容量。\n\n**算账**（假设每卡每小时 2.5 美元）\n- 档位 3：16 张卡 × 24 小时 × 2.5 = **960 美元 / 次发布**。\n- 档位 4：32 张卡 × 24 小时 × 2.5 = **1,920 美元 / 次**。\n- 70B 每月 1 次发布，一年 12 次：档位 3 约 1.15 万美元 / 年。\n- 对比：一次线上事故（用户受影响 10 分钟 vs 秒级回滚）的代价 —— 如果这条服务每分钟的收入 / 信誉损失可估，就能比较。通常每月 1 次发布保温 1 天，成本远低于一次事故。\n- 8B 和 LoRA 发布更频繁（每周 2–3 次），但每个副本只要 1 张卡，保温成本更低；对 LoRA 更省：旧 adapter 几百 MB 本来就挂在基座上，**回滚就是 Router 换 adapter 名**，不需要保温副本。\n\n**保温多久**\n- 看**事故发生的时间分布**：大多数模型发布问题在 **几小时到 1–2 天**内暴露（高峰、不同类型流量轮过一遍）；超过一周才暴露的（比如慢变化的业务指标）通常不靠回滚解决，而是靠修复或再发布。\n- 起步：**24 小时**，且至少覆盖一个完整的流量高峰。之后看复盘数据调整。\n- 保温结束 = 控制器自动缩掉旧副本，但**保留 NVMe 上的旧权重**（再保留一周）和 Registry 里的版本记录。\n\n**反过来问：每次发布都值得保温吗？** 按风险分档：换基座 / 量化 / 引擎版本 → 档位 3 或 4；同基座换 LoRA → 不保温（回滚就是换 adapter）；小版本 → 档位 2。**把保温成本和发布风险挂钩**。\n\n**怎么监控**：保温期的剩余时间、回滚演练的真实耗时（每季度一次）、回滚发生时的恢复曲线（切流量用时、恢复全容量用时）。",
+   "en": "Why keep it warm. After full rollout, if the old version's replicas are scaled down, rollback means rescheduling GPUs, loading 140 gigabytes from local NVMe, at an assumed 5 gigabytes a second about 28 seconds, then engine initialization, CUDA graphs and warm-up, and afterwards the prefix cache is cold so first-token latency wobbles. That's 3 to 5 minutes, done in a rolling fashion so full recovery is even longer. The rollback SLO is 2 minutes, so it can't be met.\n\nThe options, for a 70B pool of 16 replicas at 4 H100s each. One, no warm-keeping: scale all old replicas down, zero cost, rollback 3 to 5 minutes or more with degraded service meanwhile. Two, only keep old weights on NVMe: nearly free since disk is cheap, rollback still 3 to 5 minutes but saves the download. Three, keep a share of old replicas online, say 25 percent, 4 replicas, 16 GPUs: on rollback shift traffic to those 4 immediately, with throttling, while rolling up the rest; the switch is seconds, full capacity returns in minutes. Four, keep all old replicas: doubles the cost, 32 GPUs, and rollback is instant at full capacity.\n\nThe money, at an assumed 2.5 dollars per GPU hour. Option three is 16 GPUs times 24 hours times 2.5, 960 dollars per release; option four is 1,920. With a monthly 70B release, option three is about 11.5 thousand dollars a year. Compare with an incident where users are affected for 10 minutes versus seconds: if you can estimate revenue or trust loss per minute you can compare, and usually keeping warm for a day once a month costs far less than one incident. The 8B and LoRA releases are more frequent, two or three a week, but each replica is a single GPU so warm-keeping is cheaper; for LoRAs it's cheapest of all, since the old adapter of a few hundred megabytes already sits on the base, and rollback is the router switching adapter names with no warm replicas needed.\n\nHow long? It depends on when incidents show up. Most model-release problems appear within hours to a day or two, after peaks and different traffic types have rotated through; problems that take over a week to appear, like slowly changing business metrics, are normally solved by fixing and re-releasing, not by rollback. Start with 24 hours covering at least one full traffic peak and adjust from postmortem data. When the warm period ends, the controller scales old replicas down but keeps the old weights on NVMe for another week and the version record in the registry.\n\nThe reverse question: is warm-keeping worth it for every release? Tier it by risk: base model, quantization or engine changes get options three or four; a LoRA on the same base gets none since rollback is an adapter swap; minor versions get option two. Tie warm-keeping cost to release risk. Monitor remaining warm time, real rollback drill durations each quarter, and recovery curves when rollbacks happen, time to shift traffic and time to full capacity."
+  },
+  {
+   "tag": "设计",
+   "q_zh": "回归集怎么从线上流量里建？隐私怎么办？多久更新？",
+   "q_en": "How do you build a regression set from production traffic, what about privacy, and how often do you refresh it?",
+   "zh": "**回归集的作用**：回答「**新模型对我们真实租户的 prompt，行为有没有变**」。公开 benchmark 回答不了这个，因为它不包含我们租户的格式要求、系统 prompt、工具定义。\n\n**怎么建**\n1. **采样**：从线上流量里按租户 × 任务类型**分层抽样**，不是随机抽 —— 随机抽会被大租户和常见任务占满，低频但重要的（JSON 输出、工具调用、长上下文、多语言、拒答边界）没有样本。每个层至少几十条。\n2. **规模**：几千到几万条。再大，每次发布跑一遍的成本（生成 + judge）不划算；再小，分桶后每桶样本不够。\n3. **脱敏**：去掉个人信息（姓名、邮箱、电话、证件号）、密钥；用规则 + 小模型识别，抽查人工复核。**只收租户同意用于质量保障的流量**（按合同 / 数据处理协议）；不同意的租户，改成让他们**自己提交一小批代表性 prompt**，由我们保存。\n4. **标注期望行为**：不需要每条都有标准答案。分三类：\n   - **必须不变**（格式遵循：输出必须是合法 JSON、符合某个 schema）：写成规则检查。\n   - **有参考答案**：精确匹配 / 数值比对。\n   - **开放式**：旧版本输出当作基线，judge 成对比较，只看「新版本是否明显更差」。\n5. **版本化**：回归集本身是一个不可变版本（和评测集同一套规则），发布记录里记它用的是哪一版。\n\n**怎么用**\n- 候选版本在回归集上和 prod **逐条对比**，按租户 / 任务出报告；某个租户的通过率低于门槛，该租户的**钉版本迁移提示**里就附上差异样例。\n- 发布门禁里：规则类检查 100% 通过（或不比 prod 差），开放式类 judge 胜率下界不低于 50% − 容忍值。\n\n**多久更新**\n- 业务在变：新租户、新工具、新 prompt 格式。**每月滚动更新**一部分（比如替换 20%），保留一批「老用例」做长期趋势。\n- **事故驱动**：每次线上事故，把触发它的 prompt 类型加进回归集（这是最重要的来源）。\n- **防过期**：定期看回归集覆盖的租户 / 任务占线上流量的比例，掉了就补。\n\n**反过来问：回归集会不会变成新的「训练目标」？** 会 —— 如果有人把回归集的 prompt 当作训练数据，通过率就失真了。和评测集一样：**不进训练数据**，数据流水线有黑名单，访问受限。\n\n**怎么监控**：回归集覆盖的租户 / 任务比例、每次发布的通过率趋势、由回归集拦下的发布数、**线上事故里有多少是回归集本该覆盖却没覆盖的**。",
+   "en": "The regression set answers: does the new model behave differently on our real tenants' prompts. Public benchmarks can't answer that because they lack our tenants' format requirements, system prompts and tool definitions.\n\nHow to build it. Sampling: stratify by tenant and task type, not random, because random sampling is swamped by big tenants and common tasks, leaving no samples for the rare but important cases: JSON output, tool calls, long context, multilingual and refusal boundaries. At least a few dozen per stratum. Size: thousands to tens of thousands; larger isn't worth running on every release, smaller leaves too few per bucket. Redaction: remove personal information like names, emails, phone numbers and IDs, and secrets, using rules plus a small model with human spot checks, and only collect traffic whose tenants agreed to quality-assurance use under their contract or data-processing agreement; for those who don't, ask them to submit a small representative prompt set themselves, which we store. Expected behavior needn't be a gold answer for every item: three kinds. Must not change, like format adherence where the output must be valid JSON matching a schema, written as rule checks. Items with reference answers, checked by exact match or numeric comparison. And open-ended items, using the old version's output as a baseline with a pairwise judge, looking only at whether the new version is clearly worse. And version the set itself as immutable, like eval sets, recording which version each release used.\n\nHow to use it. Compare the candidate with prod item by item, reporting per tenant and task; if a tenant's pass rate is below the bar, their pinned-version migration notice includes example differences. In the gate: rule-based checks must pass 100 percent or be no worse than prod, and for open-ended items the lower bound of judge win rate must be no less than 50 percent minus a tolerance.\n\nRefresh. The business changes with new tenants, tools and prompt formats, so roll part of it monthly, say replace 20 percent, and keep older cases for long-term trends. Incident-driven: after every production incident add the prompt type that triggered it, the most important source. And watch coverage: the share of production traffic by tenant and task that the set covers, filling in when it drops.\n\nThe reverse question: will the regression set become a new training target? It can, if someone uses its prompts as training data, the pass rate becomes meaningless. As with eval sets: keep it out of training data with a blocklist in the data pipeline and restricted access. Monitor coverage, pass-rate trends per release, how many releases it blocked, and how many production incidents were things the set should have covered but didn't."
+  },
+  {
+   "tag": "取舍",
+   "q_zh": "租户应该默认跟随 latest，还是默认钉版本？",
+   "q_en": "Should tenants default to following latest or to a pinned version?",
+   "zh": "**两种默认值，各有各的人群**\n\n**默认跟随别名（`llama-70b` → prod）**\n- 好处：租户自动用上改进（更好的模型、安全补丁、修掉的 bug）；平台**只需要维护很少的版本**，旧版本很快就能下线，GPU 成本低。\n- 坏处：行为会在租户不知情时变化。他们的 prompt、下游解析、合规审核都建立在旧行为上，一次发布就可能让他们的生产出问题 —— 而且出问题时他们找的是平台。\n- 适合：内部团队、做实验的、对行为变化不敏感的，或者已经有自己回归测试的。\n\n**默认钉版本**\n- 好处：行为冻结，**零惊喜**，受监管业务可复现；平台的发布不会伤到任何人。\n- 坏处：租户可能**一直不升级**，旧版本越攒越多，成本涨；他们错过安全补丁和质量改进；升级时跨度很大（从 v1 直接到 v5），迁移更痛苦。\n- 适合：外部客户、受监管业务、对稳定性要求高于新能力的。\n\n**我的做法：两个都提供，默认「跟随」，但让钉版本成本低、迁移也低成本**\n1. **别名分层**：`llama-70b`（跟随 prod）、`llama-70b-stable`（只在重大版本才动、变更提前通知）、`llama-70b@v3`（钉死）。租户选自己的风险偏好。\n2. **变更通知**：跟随别名的租户，在别名移动前 N 天（比如 7 天）收到预告，附**回归集对比报告**（对该租户的 prompt 有哪些差异）。给他们时间自己测。\n3. **钉版本有成本可见**：用量 / GPU 成本面板；弃用时间表（至少 90 天，假设）；迁移工具（并排跑他们的 prompt）。\n4. **跟随者进 canary，钉版本者不进**：钉了的请求绕过 canary 流量切分，保证它们**真的**零变化。\n\n**数字**（假设）：30 个租户，其中 5 个钉着旧版本 → 5 × 8 张卡 = 40 张卡、约 7.2 万美元 / 月。如果能通过激励（成本可见、时间表）把其中 3 个迁走，就省下 24 张卡、约 4.3 万美元 / 月。\n\n**反过来问：真的要给钉版本这个选项吗？** 对内部平台，可以说「最多保留 2 个版本，各 6 个月」，不提供更长的钉版本，成本和复杂度都低。对外 API：没有这个选项，企业客户进不来。**这是产品决策，不是技术决策** —— 技术要做的是让两条路径都安全。\n\n**怎么监控**：跟随者和钉版本者的比例、各版本流量占比、弃用倒计时内还在使用旧版本的租户数、别名移动后跟随者的投诉率。",
+   "en": "Two defaults, each for a different crowd.\n\nDefault to following the alias, llama-70b pointing at prod. Pros: tenants automatically get improvements, better models, safety patches and bug fixes, and the platform maintains few versions, so old versions retire quickly and GPU cost is low. Cons: behavior changes without tenants' knowledge. Their prompts, downstream parsing and compliance review are built on old behavior, one release can break their production, and when it does they come to the platform. Fits internal teams, experimenters, and tenants who are insensitive to behavior change or already have their own regression tests.\n\nDefault to pinning. Pros: behavior is frozen, no surprises, regulated businesses can reproduce results, and the platform's releases can't hurt anyone. Cons: tenants may never upgrade, old versions pile up and cost grows, they miss safety patches and quality improvements, and upgrades eventually span a huge gap, v1 straight to v5, which is more painful. Fits external customers, regulated businesses, and those who value stability over new capability.\n\nMy approach: offer both, default to following, but make pinning cheap to see and migration cheap to do. Tiered aliases: llama-70b following prod, llama-70b-stable that only moves for major versions with advance notice, and llama-70b at v3 fully pinned; tenants choose their risk preference. Change notices: followers get a heads-up N days before the alias moves, say 7, with a regression-set comparison report showing differences on their prompts, giving them time to test. Visible cost of pinning: a usage and GPU cost dashboard, a deprecation schedule of at least 90 days as an assumption, and migration tooling that runs their prompts side by side. And followers join canaries while pinned tenants bypass the canary split, so pinned requests truly see zero change.\n\nNumbers, assumed: 30 tenants, 5 pinning old versions, is 5 times 8 GPUs, 40 GPUs, about 72 thousand dollars a month. If incentives, cost visibility and schedules move 3 of them off, we save 24 GPUs, about 43 thousand a month.\n\nThe reverse question: must we offer pinning at all? For an internal platform you can say at most two versions kept, 6 months each, and offer nothing longer, which lowers cost and complexity. For an external API, without the option, enterprise customers won't come. It's a product decision, not a technical one; what engineering must do is make both paths safe. Monitor the ratio of followers to pinners, traffic share per version, the number of tenants still on old versions during deprecation countdowns, and complaint rate from followers after alias moves."
+  },
+  {
+   "tag": "痛点",
+   "q_zh": "面试官：「新版本 canary 全绿、全量了，两天后客户投诉某类请求的输出变短了、JSON 偶尔解析失败，但监控一直没报警。」你怎么接？",
+   "q_en": "Interviewer: \"A new version sailed through canary and went to 100 percent. Two days later customers complain that outputs got shorter and JSON sometimes fails to parse, but monitoring never alerted.\" How do you respond?",
+   "zh": "**原则**：面试官讲痛点，**先给判断顺序和方案，再反问**。\n\n**先判断「为什么监控一直没报」**（几分钟能查完）：\n1. **指标缺口**：我们 canary 判据里有没有**输出形态**的指标 —— JSON 合法率、输出长度分布、拒答率、`finish_reason=length` 比例？如果只看 5xx 和延迟，这类问题天然看不见，因为模型返回的是 200。这是最常见的原因。\n2. **样本覆盖**：出问题的是**哪类请求**？如果是长上下文、某个租户的特殊 prompt、某种工具调用，canary 的 1%–25% 流量里可能根本没有这类样本。总量够不等于每类都够。\n3. **阈值和窗口**：指标有没有变，只是变得不够大？JSON 失败率从 0.1% 涨到 0.8%，对「错误率翻倍」的检测够，但没人把它当成指标。\n4. **事后复现**：把客户的 prompt 在**新旧两个版本**上各跑几十次（固定采样参数），确认是模型行为变了，还是**聊天模板 / 系统 prompt / 采样参数 / 引擎版本**变了？同一份 lineage 和 release 记录能一眼看出这次发布同时改了什么。\n\n**再按成本从低到高给方案**\n- **止血（立刻）**：受影响的租户先**钉回旧版本**（几分钟）；如果影响面大，直接回滚。别等根因。\n- **补监控（几天）**：把输出形态加进 canary 判据：JSON 合法率、长度分布（和对照的 KS 检验或分位数偏移）、拒答率、截断率；在线 judge 抽样按租户 / 任务分桶。\n- **补回归集（几天）**：把这个客户的 prompt（脱敏后）和同类请求加进回归集，下次发布前就会拦住。\n- **补分层覆盖（中）**：canary 流量按租户 / 请求类型分层，保证每类至少有最少样本量；对低频但重要的类型，**用回归集直接重放**而不是等流量。\n- **较大**：把「发布单元」做实：模型版本、聊天模板、系统 prompt、采样参数一起版本化、一起发布 / 回滚，一次只改一个变量。\n\n**最后两个反问**\n「那次发布除了模型权重，同时还改了别的吗：系统 prompt、聊天模板、采样默认值、引擎版本？」\n「出问题的是集中在某几个租户 / 某类请求吗？我们的 canary 当时有没有覆盖到它？」",
+   "en": "The rule: give the diagnosis order and a plan first, then ask questions.\n\nFirst, why monitoring didn't alert. Metric gap: did our canary criteria include output-shape metrics, like JSON validity, output length distribution, refusal rate and the share of finish reason length? If we only watched 5xx and latency, this class of problem is invisible by construction, because the model returns 200; that's the most common cause. Sample coverage: which requests are affected? If it's long context, a specific tenant's unusual prompt or some kind of tool call, the 1 to 25 percent canary traffic may have had none of those; enough in total isn't enough per category. Thresholds and windows: did the metric move, just not enough? JSON failure going from 0.1 to 0.8 percent would be a clear doubling detectable, but nobody treated it as a metric. And reproduction: run the customer's prompt on both the old and new versions dozens of times with fixed sampling parameters to confirm whether model behavior changed or something else did, chat template, system prompt, sampling parameters or engine version; lineage and release records show what else changed in that release.\n\nFixes, cheapest first. Stop the bleeding now: pin affected tenants back to the old version, minutes; if the blast radius is large, roll back; don't wait for root cause. Add monitoring in days: output-shape metrics in canary criteria, JSON validity, length distribution against control via a KS test or quantile shifts, refusal and truncation rates, and online judge sampling bucketed by tenant and task. Add to the regression set in days: this customer's de-identified prompts and similar requests, so the next release is blocked before shipping. Medium: stratify canary traffic by tenant and request type so each category has a minimum sample, and for rare but important types replay from the regression set rather than waiting for traffic. Larger: make the release unit real, with model version, chat template, system prompt and sampling parameters versioned and released and rolled back together, changing one variable at a time.\n\nThen two questions back. Besides the weights, did that release change anything else, the system prompt, chat template, sampling defaults or engine version? And is the problem concentrated in some tenants or request types, and did our canary cover them?"
+  },
+  {
+   "tag": "多问合一",
+   "q_zh": "面试官一口气问：「140 GB 权重推到 200 台机器要多久、对象存储出口多少？canary 要看多久才能发现错误率翻倍？旧版本保温一天要花多少钱？」",
+   "q_en": "Interviewer, all at once: \"How long does pushing 140 GB to 200 nodes take and how much object-store egress, how long must a canary run to detect a doubled error rate, and what does keeping the old version warm for a day cost?\"",
+   "zh": "**先复述成编号，再逐条答**：\n「好，三个问题：一、140 GB 推到 200 台要多久、对象存储出口多少；二、canary 要看多久才能发现错误率翻倍；三、旧版本保温一天要花多少钱。我按顺序说。」\n\n**一、分发**（假设写出来）\n- 朴素做法：200 × 140 GB = **28 TB** 出口。对象存储持续 50 GB/s → 560 秒 ≈ 9 分钟；被限速到 10 GB/s → 47 分钟，还会挤占训练 I/O。\n- 区域缓存 + P2P：每个 AZ 拉一份，3 个 AZ → **420 GB**（少约 67 倍）。节点间单机有效 1–2 GB/s → 140 GB ÷ 1.5 GB/s ≈ 90 秒，流水线下整体约 **1–3 分钟**，几乎和节点数无关。\n- 再加限速（出口 ≤ 20 GB/s）和逐块 sha256 校验。\n\n**二、canary 时长**\n- 公式 n ≈ 16 × p̄(1−p̄) ÷ Δ²；旧 0.5%、要发现 1.0%：p̄ = 0.75%、Δ = 0.5% → n ≈ **4,800 个请求 / 组**。\n- 70B 峰值 100 req/s：canary 1% → 约 **80 分钟**；5% → 约 **16 分钟**；25% → 约 3 分钟。夜里流量是白天的 1/3–1/5，时间乘以 3–5。\n- 所以 1% 那一级只抓大问题，翻倍要到 5% 才可行；并且要覆盖一个高峰、各类请求。\n\n**三、保温成本**（每卡每小时 2.5 美元，假设）\n- 保留 25% 旧副本 = 16 张卡 × 24 小时 × 2.5 ≈ **960 美元 / 次发布**；全保留 = 32 张卡 ≈ **1,920 美元**。\n- 70B 每月 1 次 → 约 1.15 万美元 / 年（25% 档）。对比一次事故，通常值得；LoRA 回滚只是换 adapter，不需要保温。\n\n最后问一句：「三个问题里，你想让我展开哪一个？」",
+   "en": "Restate with numbers first: \"Three questions: how long to push 140 gigabytes to 200 nodes and how much object-store egress, how long a canary must run to detect a doubled error rate, and what keeping the old version warm for a day costs. I'll take them in order.\"\n\nOne, distribution, assumptions stated. Naively, 200 times 140 gigabytes is 28 terabytes of egress; at a sustained 50 gigabytes a second that's 560 seconds, about 9 minutes, and throttled to 10 it's 47 minutes while crowding out training I/O. With a regional cache plus peer-to-peer, each of 3 zones pulls once, 420 gigabytes, about 67 times less. Between nodes, an effective 1 to 2 gigabytes a second per node means 140 over 1.5, about 90 seconds, and pipelined the total is around 1 to 3 minutes, nearly independent of node count. Plus rate limiting at 20 gigabytes a second egress and per-chunk sha256 verification.\n\nTwo, canary duration. The rule of thumb is n of about 16 times p-bar times 1 minus p-bar over delta squared. With old 0.5 percent and wanting to see 1.0, p-bar is 0.75 percent and delta 0.5, so about 4,800 requests per group. At 100 requests a second on the 70B: a 1 percent canary takes about 80 minutes, 5 percent about 16, 25 percent about 3. At night traffic is a third to a fifth of daytime, so multiply by 3 to 5. So the 1 percent stage only catches big problems and catching a doubling needs 5 percent, covering a traffic peak and every request type.\n\nThree, warm-keeping cost at an assumed 2.5 dollars per GPU hour. Keeping 25 percent of old replicas is 16 GPUs times 24 hours times 2.5, about 960 dollars per release; keeping all is 32 GPUs, about 1,920. A monthly 70B release at the 25 percent tier is about 11.5 thousand dollars a year, usually worth it compared with one incident; LoRA rollback is just swapping adapters and needs no warm replicas. Then: \"Which of the three would you like me to go deeper on?\""
+  }
+ ],
+ "skeleton": "**一句话主线**：让每一次发布都[[可追溯]]、可分阶段、可[[秒级撤回]]。\n\n**需求**\n- 功能：注册[[不可变]]版本带 lineage、审批后才能发 / 权重分发 + shadow → canary → 全量 / 回滚、租户[[钉版本]]、旧版本下线\n- 非功能：140 GB 推 200 节点 < [[10 分钟]]、对象存储出口有上界；回滚 [[2 分钟]]；canary 最多 [[5%]] 用户；请求可追溯；弃用 ≥ [[90 天]]\n\n**实体**：ModelVersion · Lineage · [[Alias]] · Release · Rollout Stage · TenantPin\n\n**API**：POST versions 返回 digest 且[[幂等]]；alias 是[[唯一可变]]的；releases 返回 [[202]]；:rollback 是一等操作\n\n**HLD 三条**\n1. Registry + 元数据库 + 对象存储；digest = manifest 哈希；[[safetensors]] 不执行代码；LoRA 是基座的[[子版本]]；审批 = 评测门禁 + 扫描 + [[人工签字]]\n2. 发布控制器 + [[权重分发层]] + Router；shadow → canary 1% / 5% / 25% / 100%；按[[会话哈希]]切流量\n3. 线上指标 + judge 抽样 + [[回归集]]；租户钉版本；旧版本有[[弃用时间表]]\n\n**深挖六个**\n- 分发：200 × 140 GB = [[28 TB]] → 区域缓存 + [[P2P]] → 约 420 GB；先预拉后切换，[[按阶段]]预拉\n- 阶段：shadow 问「会不会[[崩]]」、canary 问「有没有[[坏]]」、A/B 问「更[[好]]吗」；n ≈ [[16 p(1−p)/Δ²]] ≈ 4,800；1% 约 [[80 分钟]]、5% 约 16 分钟\n- 回滚：硬指标自动、软指标[[暂停通知]]；对照要[[同时段]]；全量后[[保温]]；反问「shadow 真的需要吗」\n- LLM：回归不报错 → [[回归集]] + 线上 judge 抽样；[[聊天模板]]属于模型版本；一次只改[[一个变量]]\n- 多租户：钉版本的成本约 [[7.2 万美元]] / 月（假设）；下线靠通知 + 迁移工具 + 灰度关闭\n- 追溯：lineage [[自动采集]]；请求日志带 digest；别名变更[[审计]]\n\n**数字**：70B bf16 [[140 GB]]、FP8 [[70 GB]]；K8s 滚动默认 maxSurge / maxUnavailable [[25%]]；28 TB → 约 [[420 GB]]；canary 每组约 4,800 请求",
+ "numbers": [
+  {
+   "k": "70B 权重大小",
+   "v": "bf16 约 140 GB · FP8 约 70 GB",
+   "src": "参数量 × 每参数字节"
+  },
+  {
+   "k": "safetensors",
+   "v": "只存张量数据，加载时不会像 pickle 那样执行任意代码",
+   "src": "Hugging Face safetensors 文档"
+  },
+  {
+   "k": "K8s Deployment 滚动更新默认值",
+   "v": "maxSurge 25% · maxUnavailable 25%",
+   "src": "Kubernetes 官方文档"
+  },
+  {
+   "k": "两组比例比较的样本量经验公式",
+   "v": "每组 n ≈ 16 × p̄(1−p̄) ÷ Δ²（5% 显著性、80% 功效）",
+   "src": "Lehr's rule of thumb"
+  },
+  {
+   "k": "H100 显存",
+   "v": "80 GB HBM3（70B TP=4 的一个副本 = 4 张卡）",
+   "src": "NVIDIA 规格表"
+  },
+  {
+   "k": "镜像 / 大文件 P2P 分发系统",
+   "v": "Dragonfly（CNCF）、Kraken（Uber）",
+   "src": "项目官方文档"
+  },
+  {
+   "k": "本题估算：朴素分发出口",
+   "v": "200 × 140 GB = 28 TB",
+   "src": "假设 200 个节点各拉一份"
+  },
+  {
+   "k": "本题估算：分层分发出口",
+   "v": "3 个 AZ × 140 GB ≈ 420 GB（少约 67 倍）；耗时约 1–3 分钟",
+   "src": "假设单机有效 1–2 GB/s、种子拉取 10 GB/s"
+  },
+  {
+   "k": "本题估算：canary 样本量",
+   "v": "错误率 0.5% → 1.0%，每组约 4,800 个请求",
+   "src": "n ≈ 16 × 0.00744 ÷ 0.000025"
+  },
+  {
+   "k": "本题估算：canary 时长",
+   "v": "1% 约 80 分钟 · 5% 约 16 分钟 · 25% 约 3 分钟",
+   "src": "假设 70B 峰值 100 req/s"
+  },
+  {
+   "k": "本题估算：回滚速度",
+   "v": "旧副本在线：秒级；全量后重新拉起：3–5 分钟（NVMe 加载约 28 秒 + 引擎初始化）",
+   "src": "假设 NVMe 5 GB/s"
+  },
+  {
+   "k": "本题估算：保温成本",
+   "v": "25% 旧副本 16 张卡 × 24 h ≈ 960 美元 / 次；全保留约 1,920",
+   "src": "假设 2.5 美元 / 卡·小时"
+  },
+  {
+   "k": "本题估算：钉旧版本的成本",
+   "v": "5 个旧版本 × 8 张卡 = 40 张卡 ≈ 7.2 万美元 / 月",
+   "src": "假设每版本 2 副本、2.5 美元 / 卡·小时"
+  }
+ ],
+ "defs": [
+  {
+   "term": "Model registry",
+   "zh": "存放不可变模型版本及其 lineage、评测和审批记录的服务。",
+   "en": "A service holding immutable model versions with lineage, evals and approval records."
+  },
+  {
+   "term": "Digest",
+   "zh": "按内容算出的哈希，内容变一个字节它就变，用来标识不可变版本。",
+   "en": "A content-derived hash that changes if one byte changes, identifying an immutable version."
+  },
+  {
+   "term": "Alias",
+   "zh": "可移动的指针（如 prod），指向某个不可变版本；发布和回滚就是移动它。",
+   "en": "A movable pointer like prod to an immutable version; releasing and rolling back move it."
+  },
+  {
+   "term": "Lineage",
+   "zh": "一个模型版本从哪来：训练作业、数据快照、代码、超参、父版本、评测。",
+   "en": "Where a model version came from: training job, data snapshot, code, hyperparameters, parent and evals."
+  },
+  {
+   "term": "Shadow",
+   "zh": "把线上流量复制给新版本、响应丢弃，零用户影响地对比。",
+   "en": "Mirror live traffic to the new version and discard responses, comparing with zero user impact."
+  },
+  {
+   "term": "Canary",
+   "zh": "把一小部分真实流量交给新版本，和同时段旧版本比较指标。",
+   "en": "Send a small share of real traffic to the new version and compare metrics with the old one over the same window."
+  },
+  {
+   "term": "A/B experiment",
+   "zh": "随机分组用户，长期比较业务和质量指标，回答「更好吗」。",
+   "en": "Randomly split users and compare business and quality metrics over time to answer whether it's better."
+  },
+  {
+   "term": "Model pinning",
+   "zh": "租户把请求钉在某个具体版本上，不随别名移动。",
+   "en": "A tenant ties requests to a specific version that doesn't move with the alias."
+  },
+  {
+   "term": "Surge",
+   "zh": "发布期间临时多占的副本 / GPU，用来让新旧版本并存。",
+   "en": "Temporary extra replicas or GPUs during release so old and new versions coexist."
+  },
+  {
+   "term": "Warm-keeping",
+   "zh": "全量后继续保留旧版本副本一段时间，让回滚秒级完成。",
+   "en": "Keeping old-version replicas running for a while after full rollout so rollback is instant."
+  },
+  {
+   "term": "Regression set",
+   "zh": "从线上真实 prompt 脱敏沉淀的用例集，用来对比新旧模型的行为差异。",
+   "en": "A de-identified set of real production prompts used to compare behavior between model versions."
+  },
+  {
+   "term": "Chat template",
+   "zh": "把多轮对话拼成模型输入的格式，属于模型版本，用错会悄悄降低质量。",
+   "en": "The format that turns a conversation into model input; part of the model version, and wrong use silently degrades quality."
+  }
+ ],
+ "asks": [
+  {
+   "zh": "你们现在发布新模型时，canary 阶段看哪些指标？有没有输出格式、拒答率、长度这类不会报错的指标？",
+   "en": "When you release a new model today, what does the canary watch, and does it include non-erroring signals like output format, refusal rate and length?"
+  },
+  {
+   "zh": "现在有多少租户钉着旧版本，旧版本的 GPU 成本有人在看吗？弃用有没有明确的时间表？",
+   "en": "How many tenants pin old versions today, does anyone track the GPU cost of old versions, and is there a clear deprecation schedule?"
+  }
+ ]
+}

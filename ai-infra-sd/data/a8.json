@@ -1,0 +1,762 @@
+{
+ "id": "a8",
+ "track": "ai",
+ "title": "离线批量推理（十亿条回填）",
+ "subtitle": "worker 数 · OOM · 倾斜拖尾 · 幂等续跑",
+ "prompt_en": "A new embedding model ships. Re-embed one billion documents stored as Parquet in object storage, averaging 500 tokens each, and write the vectors into the vector store. The SLA is 48 hours.",
+ "prompt_zh": "新 embedding 模型上线，要给存在对象存储 Parquet 里的 10 亿条文档（平均 500 tokens）重算 embedding，并写进向量库，SLA 48 小时。",
+ "hook": "这题考的不是「会不会写个 Spark 作业」。\n面试官想看四件事（也是最容易当场卡住的四件事）：\n\n1. 你能把 worker / GPU 数算出来 —— 总 token 数 ÷ 单卡吞吐 ÷ 时间，每一步的假设都说得出，而不是「大概几十台」。\n2. 你知道批处理会死在哪 —— **OOM**（一条超长文档就能让整批爆）、**倾斜和拖尾**（90% 的任务 5 小时跑完，最后 10% 跑 10 小时，只剩一两个 worker 在跑）。\n3. 你把「重跑」当成常态设计 —— 文件怎么发现、每个分片记账、按文档 id upsert，挂了从断点续，重跑不重复。\n4. 你记得下游 —— 别把向量库打爆，别和在线推理抢 GPU。\n\n所以整场的主线是：**先把活切成大小均匀的小块，再让 GPU 一直有活干，每一块都能安全地重做。**",
+ "steps": [
+  {
+   "key": "req",
+   "zh": "开场先报路线：「我先对需求，再列实体和接口，画一下数据怎么流，然后按功能一条条搭高层设计，最后挑几个点深挖。」\n\n### 功能需求（top 3）\n\n1. 提交方给一个**输入快照**（Parquet 前缀）和一个模型版本，作业 48 小时内把**每一条文档**的新 embedding 算出来。\n2. 作业可以**暂停、取消、挂了续跑**；重跑**不产生重复**；进度和 ETA 随时可查；失败的文档有清单。\n3. 结果写进向量库的**新 index version**，校验通过后再切换，**不影响在线查询和在线推理**。\n\n**Out of scope**：模型怎么训练、选哪个模型、向量检索服务本身（a4）、在线 embedding 服务（a5）、增量文档的日常写入。\n\n### 非功能需求（量化）\n\n1. **截止时间**：48 小时内全部算完并装载进新 index；留出重跑和拖尾的缓冲，所以**计算窗口按 30 小时**设计。\n2. **稳定性**：单个任务 OOM 或节点挂了，只重做那一小块；单 unit 最终失败率 < 0.1%，失败的文档进清单，**不丢、不拖垮整个作业**。\n3. **均衡**：不能出现「最后 10% 的时间只有一两个 worker 在跑」；最后一个 unit 完成时间和中位数 unit 差不多。\n4. **正确性**：每条文档恰好一个新向量；重跑幂等；批处理算出的向量和在线服务算的一致（同一文本余弦相似度 ≥ 0.999，假设阈值）。\n5. **不打扰**：向量库写入不超过它的承受能力（a4 里稳态约 500 vec/s、突发 5,000 vec/s）；在线推理 p99 不受影响。\n\n**Out of scope**：跨 region、强一致读、实时增量。\n\n### 规模（先问，再报假设）\n\n- 10 亿条文档，平均 500 tokens，模型最长支持 8,192 tokens；长尾：约 1% 的文档超过 4,000 tokens。\n- 原始文本约 **2 TB**（假设 1 token ≈ 4 字节），Parquet 压缩后更小，约 1 TB。\n- 输出：768 维 fp16 向量，1,536 B/条，共约 **1.5 TB**。\n- 估算我先不做，到「要几张卡」「多大一个任务」「写向量库的速率」这三个决策点再算。",
+   "en": "I'll start with the route: requirements, entities, API, a quick data flow, then build the high-level design one functional requirement at a time, and finish with deep dives.\n\n**Functional.** One, the submitter gives an input snapshot, a Parquet prefix, and a model version, and within 48 hours every document gets a new embedding. Two, the job can be paused, cancelled and resumed after a crash; reruns produce no duplicates; progress and ETA are always visible; and failed documents are listed. Three, results go into a new index version in the vector store, and we cut over only after verification, without affecting online queries or online inference. Out of scope: training the model, choosing the model, the vector search service itself, the online embedding service, and routine incremental writes.\n\n**Non-functional.** Deadline: everything computed and loaded within 48 hours, with a buffer for reruns and the tail, so the compute window is designed as 30 hours. Stability: one task hitting OOM or a node dying redoes only that small piece; the final unit failure rate is under 0.1 percent, and failed documents go to a list instead of being lost or stalling the job. Balance: no situation where the last 10 percent of the time has only one or two workers running. Correctness: exactly one new vector per document, idempotent reruns, and batch vectors matching the online service, with cosine similarity of at least 0.999 on the same text as an assumed threshold. No disturbance: writes stay within what the vector store can take, and online inference p99 is unaffected.\n\n**Scale.** One billion documents, 500 tokens on average, a model that supports up to 8,192 tokens, with a long tail: about 1 percent of documents are over 4,000 tokens. Raw text is about 2 terabytes, assuming 1 token is about 4 bytes. Output is 768 dimensions in fp16, 1,536 bytes each, about 1.5 terabytes. I'll do the math at three points: how many GPUs, how big a task, and the write rate to the vector store."
+  },
+  {
+   "key": "ent",
+   "zh": "初版，只列名词，字段到 HLD 落库的时候再补：\n\n- **Job**：一次回填：输入快照、模型版本、输出位置、优先级、状态。\n- **Input Snapshot（清单）**：作业开始那一刻冻结的输入文件列表，每个文件带 etag / 大小 / 行组信息。输入**不随时间漂**。\n- **Work Unit（分片）**：调度和记账的最小单位 = 一组 Parquet row group，约 5,000 万 tokens。**所有「幂等、续跑、重试」都以它为单位。**\n- **Attempt / Lease**：某个 worker 对某个 unit 的一次尝试，带心跳和过期时间。\n- **Output Shard**：一个 unit 对应的输出 Parquet 文件，路径是确定的。\n- **Dead-letter Record**：重试多次仍失败的 unit 或文档，带错误原因。\n- **Model Version**：新模型的版本号，进输出路径和每条向量。\n\nWork Unit 是这题的核心名词：它的大小决定了倾斜、OOM、重跑成本和进度颗粒度，后面所有深挖都在回答「这一块多大才对」。",
+   "en": "Nouns only. Job is one backfill: input snapshot, model version, output location, priority and status. Input Snapshot is the list of input files frozen at the moment the job starts, with etag, size and row group info, so the input doesn't drift. Work Unit is the smallest unit of scheduling and bookkeeping, a group of Parquet row groups of about 50 million tokens, and everything about idempotency, resume and retry is per unit. Attempt or Lease is one worker's try at one unit, with a heartbeat and an expiry. Output Shard is the output Parquet file for a unit, at a deterministic path. Dead-letter Record is a unit or document that still fails after retries, with the error. And Model Version goes into the output path and into every vector. Work Unit is the key noun: its size determines skew, OOM, rerun cost and progress granularity, and every deep dive answers how big the right size is."
+  },
+  {
+   "key": "api",
+   "zh": "这是数据处理题，写 Input / Output，再加一个很薄的控制面：\n\n```\nInput  : {input_prefix: \"s3://corpus/docs/\", snapshot: auto, id_col: \"doc_id\", text_col: \"text\",\n          model_version: \"emb-v2\", max_length: 8192, truncate: \"chunk\" | \"cut\",\n          output_prefix: \"s3://emb/emb-v2/\", priority: \"low\", write_mode: \"stage\" | \"upsert\"}\nOutput : s3://emb/emb-v2/{unit_id}.parquet   (doc_id, model_version, embedding fp16[768],\n                                              content_hash, n_tokens, truncated)\n         + manifest.json + 失败文档清单\n\nPOST /v1/backfill-jobs            {Input...}                  -> 202 {job_id}\nGET  /v1/backfill-jobs/{id}       -> {state, units_done/total, tokens_done, tokens_per_s, eta, failed}\nPOST /v1/backfill-jobs/{id}:pause | :resume | :cancel\nGET  /v1/backfill-jobs/{id}/failures                          -> [{unit_id, doc_id?, error, attempts}]\n```\n\n几个要讲出来的点：\n\n- 提交是 **202**：长任务，轮询进度。作业身份从 token 取。\n- `snapshot` 在提交时**冻结输入清单**：作业期间新进来的文件不算（它们走日常增量写入）。\n- 输出路径里有 **model_version 和 unit_id**，是**确定的**：重跑同一个 unit 写同一个 key，天然幂等。\n- 每条向量带 **content_hash** 和 **model_version**：后续增量任务可以跳过没变的文档；向量库按版本拒绝混入。\n- `write_mode: stage` 表示先写 Parquet 再 bulk import，`upsert` 表示直接按 id 写向量库（深挖 5 讲为什么默认前者）。\n- `/failures` 是显式的：失败的文档有清单，不静默丢。",
+   "en": "This is a data-processing problem, so Input and Output, plus a thin control plane. Input: an input prefix with a snapshot, the id and text columns, the model version, max length, a truncation policy, an output prefix, a priority, and a write mode, stage or upsert. Output: one Parquet file per work unit at a deterministic path with doc id, model version, an fp16 embedding, content hash, token count and a truncated flag, plus a manifest and a failure list. The control plane: POST a job, get 202 and a job id; GET shows state, units done out of total, tokens per second, ETA and failure count; pause, resume and cancel; and a failures endpoint. Points to call out. Submission is 202 because it's long-running. The snapshot freezes the input list at submit time; files that arrive during the job aren't included, they go through the normal incremental path. The output path contains model version and unit id and is deterministic, so rerunning a unit writes the same key, which makes it idempotent by construction. Every vector carries a content hash and a model version, so a later incremental job can skip unchanged documents and the vector store can reject version mixing. Stage mode writes Parquet and then bulk imports; upsert writes straight into the store; I'll explain why stage is the default. And failures are explicit: failed documents are listed, never silently dropped."
+  },
+  {
+   "key": "flow",
+   "zh": "这题的数据流要画清楚，因为后面的每一个坑都在其中某一步：\n\n1. **规划**：冻结输入清单（列文件、读 Parquet footer 的 row group 大小），按**字节估 token 数**，切成约 5,000 万 tokens 的 work unit，写进**账本**（一万来行）。\n2. **领任务**：worker 从账本里**拉**一个 unit（带租约和心跳），不是被静态分配。\n3. **读 + 分词**（CPU 阶段）：流式读 row group，分词，按 token 长度排序，按 **token 预算**（不是条数）组成 batch。\n4. **前向**（GPU 阶段）：模型常驻在 GPU 上，一个 batch 一次前向，池化、归一化、转 fp16。\n5. **写**：把这个 unit 的结果写成一个 Parquet 到**确定的 key**，成功后在账本里标 done；失败的文档进死信。\n6. **装载 + 切换**：bulk loader 把输出导入向量库的新 index version；校验行数、抽样对比在线服务；通过后切 alias。",
+   "en": "The data flow matters because each pitfall lives in one of these steps. One, plan: freeze the input list by listing files and reading Parquet footers for row group sizes, estimate tokens from bytes, cut into work units of about 50 million tokens and write them into a ledger of around ten thousand rows. Two, claim: workers pull a unit from the ledger with a lease and heartbeat, instead of being statically assigned. Three, read and tokenize on the CPU stage: stream row groups, tokenize, sort by token length and form batches by a token budget, not by count. Four, forward on the GPU stage: the model stays resident, one forward pass per batch, then pooling, normalization and fp16. Five, write the unit's results as one Parquet file to a deterministic key, then mark it done in the ledger; failed documents go to a dead-letter list. Six, a bulk loader imports the output into a new index version in the vector store, we verify row counts and sample against the online service, and then flip the alias."
+  }
+ ],
+ "hld": [
+  {
+   "fr": "1) 提交输入快照 + 模型版本，48 小时内每条文档都算出新 embedding",
+   "zh": "先搭最少的组件让它能跑：\n\n提交方 → **Job 控制面** → **规划器** → **账本** ← **Worker**（CPU 阶段读 + 分词 → GPU 阶段前向）→ **输出 Parquet**。\n\n**账本里一个 unit 一行**：`job_id, unit_id, input_files + row_groups, est_tokens, state(pending/leased/done/failed), attempt, lease_owner, lease_expiry, output_uri, row_count, token_count, content_checksum`。\n\n### 先算账：要多少 GPU（这个估算会改设计）\n\n**每一步的假设都说出来**：\n1. **总 token 数** = 10^9 × 500 = **5 × 10^11**。\n2. **计算窗口**：SLA 48h，留 6h 缓冲给拖尾 / 重跑、12h 给装载校验 → 计算窗口 **30h = 108,000 s**。\n3. **需要的集群吞吐** = 5 × 10^11 ÷ 108,000 ≈ **4.6 × 10^6 tokens/s**。\n4. **单卡吞吐**（假设模型约 3.35 亿参数）：每 token 前向约 2 × 335M ≈ 6.7 × 10^8 FLOP；H100 的 BF16 稠密峰值约 989 TFLOPS；假设综合有效利用率 15%（扣掉 padding、attention、分词和 IO 等待）≈ 148 TFLOPS → **约 2 × 10^5 tokens/s/卡**。**这是假设，开跑前先拿一张卡压 10 分钟实测。**\n5. **GPU 数** = 4.6 × 10^6 ÷ 2 × 10^5 ≈ **23 张**。\n6. 留 15% 余量（失败重试、慢节点、倾斜残余）≈ 27，按整机取 **4 台 × 8 卡 = 32 张 H100**。\n7. 总量是 5 × 10^11 ÷ 2 × 10^5 ÷ 3,600 ≈ **694 GPU 小时**。32 张跑约 22 小时，窗口里还有富余。\n\n**CPU 也要算**：32 张卡一秒要消化 6.4 × 10^6 tokens，分词 + 解 Parquet 不能成为瓶颈。假设每个 CPU 核分词约 20 万 tokens/s（假设，需实测）→ 至少 32 核，实际每台 8 卡配 32–64 核，CPU 阶段和 GPU 阶段**流水线并行**，不是先读完再算。\n\n### 任务切多大：约 5,000 万 tokens ≈ 200 MB 文本\n\n- 10^9 × 500 ÷ 5 × 10^7 = **10,000 个 unit**。\n- 一个 unit 在一张卡上约 5 × 10^7 ÷ 2 × 10^5 = **250 秒**。\n- 小到：一个 unit 失败重做只损失 4 分钟；最后一个 unit 完成时间至多比平均晚 4 分钟（拖尾上限）；进度颗粒度 0.01%。\n- 大到：账本只有一万行，调度开销可忽略；每个 unit 输出约 150 MB 的 Parquet，不会产生海量小文件。\n\n怎么切（取舍卡）、用什么框架跑（取舍卡）是这一步的两个关键选择。",
+   "en": "Minimum set: submitter, a job control plane, a planner, a ledger, workers with a CPU stage for reading and tokenizing and a GPU stage for the forward pass, and output Parquet. The ledger has one row per unit: job, unit, input files and row groups, estimated tokens, state, attempt, lease owner and expiry, output URI, row count, token count and a content checksum.\n\nNow the GPU math, with every assumption stated, because it changes the design. Total tokens: 10 to the 9 times 500, 5 times 10 to the 11. Compute window: the SLA is 48 hours, minus 6 hours of buffer for the tail and reruns and 12 for loading and verification, so a 30 hour window, 108,000 seconds. Required cluster throughput: 5 times 10 to the 11 over 108,000 is about 4.6 million tokens a second. Per-GPU throughput, assuming a model of about 335 million parameters: roughly 2 times 335 million, 6.7 times 10 to the 8 flops per token; an H100 does about 989 teraflops dense BF16; assume 15 percent effective utilization after padding, attention, tokenization and IO waits, about 148 teraflops, so about 200 thousand tokens a second per GPU. That's an assumption, and before the run I'd measure one GPU for ten minutes. GPU count: 4.6 million over 200 thousand is about 23. Add 15 percent headroom for retries, slow nodes and leftover skew, about 27, and by whole machines that's 4 nodes of 8, 32 H100s. Total work is about 694 GPU-hours, so 32 GPUs finish in around 22 hours, with slack in the window.\n\nCPU matters too: 32 GPUs consume 6.4 million tokens a second, and tokenizing plus Parquet decoding must not be the bottleneck. Assuming one core tokenizes 200 thousand tokens a second, which I'd measure, we need at least 32 cores, in practice 32 to 64 per 8-GPU node, with the CPU and GPU stages pipelined, not read-everything-then-compute.\n\nTask size: about 50 million tokens, about 200 megabytes of text. That's 10,000 units, each about 250 seconds on one GPU. Small enough that a failed unit costs four minutes, the tail is at most about four minutes beyond average, and progress granularity is 0.01 percent. Big enough that the ledger has only ten thousand rows and each unit writes a roughly 150 megabyte Parquet file, not a flood of small files. How to cut and which framework to use are the two key choices here.",
+   "add": [
+    "owner",
+    "api",
+    "plan",
+    "src",
+    "ledger",
+    "cpu",
+    "gpu",
+    "out"
+   ],
+   "edges": [
+    "owner>api:提交",
+    "api>plan",
+    "plan>src:列文件 / 估大小",
+    "plan>ledger:写 work unit",
+    "ledger>cpu:领 unit",
+    "src>cpu:流式读",
+    "cpu>gpu:token 批",
+    "gpu>out:Parquet"
+   ],
+   "choices": [
+    "c_split",
+    "c_framework"
+   ]
+  },
+  {
+   "fr": "2) 作业可暂停 / 续跑，重跑不重复，进度和失败可查",
+   "zh": "**续跑和幂等不是后加的功能，是账本的设计目标。**\n\n加三样东西：\n- **GPU worker 往账本汇报**：领 unit 时拿租约，处理中定期心跳，写完 Parquet 后标 done。\n- **死信**：unit 重试超过 3 次仍失败 → 进 **dead-letter**，带错误原因，不再阻塞作业。\n- **监控 / ETA**：读账本，算进度和预计完成时间，对比 48h 截止。\n\n### 一个 unit 的生命周期（走一遍 trace）\n\n假设：worker W1 领了 unit 4711（约 5,000 万 tokens）。\n1. 账本里 4711：`pending → leased`，`lease_owner=W1`，`lease_expiry = 现在 + 5 分钟`，W1 每 30 秒心跳续租。\n2. W1 处理到一半，节点被抢占（spot 回收）→ 心跳停了。\n3. 5 分钟后租约过期，另一个 worker W2 领到 4711：`attempt=2`。**从头做这个 unit**，最多损失约 250 秒的 GPU 时间。\n4. W2 写 `s3://emb/emb-v2/4711.parquet`（**确定的 key**，一次 PUT 完成后对象才可见），然后账本 `leased → done`，记 `row_count`、`token_count`。\n5. 极端情况：W1 其实没死，只是网络分区，后来也写了 4711。两个 worker 写**同一个 key、同样内容**，后写覆盖先写，**结果一样**，所以无害。账本里用 `done` 的条件更新（只有 `state != done` 才能改）保证只记一次。\n\n**为什么这样就幂等**：幂等靠三件事 ——\n1. unit 的输入是**冻结快照里的确定范围**；\n2. 输出 key 是**确定的**（`model_version/unit_id`）；\n3. 下游按 **doc_id upsert / 按版本导入**，重复导入同一份数据结果不变。\n\n**文件发现**（取舍卡）：不是每次去 list 目录，而是在规划时**一次性冻结清单**；之后新文件走日常增量，不混进这个作业。\n\n**账本放哪**：一万来行，Postgres / DynamoDB 都行。领 unit 用 `SELECT ... FOR UPDATE SKIP LOCKED`（Postgres）或条件写，保证两个 worker 不会同时领到同一个。**框架（Ray / Spark）只负责单个任务失败重试，作业级的续跑要靠自己的账本** —— 驱动程序挂了，框架里的状态就没了。",
+   "en": "Resume and idempotency aren't features added later; they are the design goal of the ledger. Add three things. GPU workers report to the ledger: they take a lease when claiming a unit, heartbeat while working, and mark done after the Parquet is written. A dead-letter list: a unit that still fails after 3 attempts goes there with the error and stops blocking the job. And monitoring with ETA, reading the ledger to compute progress and the expected finish against the 48 hour deadline.\n\nA unit's lifecycle, as a trace. Worker W1 claims unit 4711, about 50 million tokens. The ledger moves it from pending to leased, owner W1, lease expiry now plus 5 minutes, and W1 heartbeats every 30 seconds. Halfway through, the node is preempted, say a spot reclaim, and heartbeats stop. After 5 minutes the lease expires and worker W2 claims 4711 as attempt 2. It redoes the unit from the start, at most about 250 seconds of GPU time lost. W2 writes the deterministic key for 4711, visible only after the single PUT completes, then the ledger moves leased to done with the row count and token count. Extreme case: W1 wasn't dead, just network-partitioned, and also writes 4711 later. Both write the same key with the same content, so the last write overwrites an identical object and it's harmless, and a conditional update on the ledger, only if state isn't done, makes sure we record completion once.\n\nWhy this is idempotent: the unit's input is a deterministic range in a frozen snapshot, the output key is deterministic, model version plus unit id, and downstream imports are upserts by document id or by version, so importing the same data twice changes nothing. For file discovery, we don't list directories repeatedly; we freeze the list once at planning, and new files go through the normal incremental path. The ledger is about ten thousand rows, so Postgres or DynamoDB; claiming uses SELECT FOR UPDATE SKIP LOCKED or a conditional write so two workers never get the same unit. And the framework, Ray or Spark, only retries individual tasks; job-level resume needs our own ledger, because if the driver dies, the framework's state is gone.",
+   "add": [
+    "dlq",
+    "mon"
+   ],
+   "edges": [
+    "gpu>ledger:完成 / 心跳",
+    "ledger>dlq:超 3 次",
+    "mon>ledger:进度 / ETA"
+   ],
+   "choices": [
+    "c_idem",
+    "c_discover"
+   ]
+  },
+  {
+   "fr": "3) 结果写进向量库的新 index version，校验后切换，不影响在线",
+   "zh": "加三样东西：**Bulk Loader**、**向量库**（a4 的那个）、**集群调度**。\n\n### 写向量库的速率账（会改设计）\n\n- 10 亿条 ÷ 30h（108,000 s）≈ **9,300 vec/s**，要持续 30 小时。\n- 对比 a4 里向量库的**日常写入**：平均 500 vec/s、突发 5,000 vec/s。回填比它的峰值还高近一倍，而且是持续的。\n- 如果走在线 upsert 路径：限速到 5,000 vec/s 就要 10^9 ÷ 5,000 = 2 × 10^5 s ≈ **55 小时 > 48h SLA**。路径本身就满足不了 SLA。\n\n**所以：GPU 输出先写 staging（对象存储里的 Parquet），再由 Bulk Loader 走向量库的批量导入 / 直接构建 segment 的路径。**\n- GPU 阶段和向量库之间有一层对象存储做缓冲：GPU 想多快多快，向量库想多快导入多快。\n- 导入的是**新 index version**（a4 的做法），不是往在线索引里一条条 upsert，所以不和在线查询抢 CPU、不触发海量 tombstone / 合并。\n- 导入失败可以重来：输入是确定的 Parquet 文件。\n\n**存储格式**（取舍卡）：每个 unit 一个 Parquet 文件，`model_version` 在路径里，fp16，带 `doc_id, content_hash, n_tokens, truncated`。1.5 TB，一万个 150 MB 的文件。\n\n**切换**：导入完成后做校验 ——\n1. 行数 = 输入快照的文档数 − 死信里的文档数；\n2. 随机抽 10 万条，用**在线 embedding 服务**重算，余弦相似度 ≥ 0.999（假设阈值）—— 批和在线的模型、分词、截断、归一化、精度必须一致；\n3. NaN / 全零向量比例、向量范数分布。\n通过后才在元数据库里切 alias（回滚就是切回去）。\n\n### 不打扰在线推理\n\n- **集群调度**（K8s）：回填 pod 用低优先级（PriorityClass）、可抢占；在线推理 fleet 夜里空出来的**整机**可以借给回填，白天要回来时抢占回填 pod，回填只损失当前 unit（≤ 250s）。\n- **不在同一张卡上混跑**：在线和批共用一张卡会互相拖 p99（取舍卡）。",
+   "en": "Add a bulk loader, the vector store from a4, and the cluster scheduler.\n\nThe write-rate math changes the design. One billion vectors over 30 hours is about 9,300 vectors a second, sustained for 30 hours. Compare the vector store's normal writes in the vector search problem: 500 a second on average and 5,000 in bursts. The backfill is nearly double its burst peak, and sustained. If we used the online upsert path rate-limited to 5,000 a second, that's 10 to the 9 over 5,000, 2 times 10 to the 5 seconds, about 55 hours, over the 48 hour SLA. The path itself can't meet the SLA.\n\nSo: GPU output is written to staging, Parquet in object storage, and a bulk loader uses the vector store's bulk import or builds segments directly. Object storage is a buffer between the GPU stage and the store: the GPUs go as fast as they can and the store imports as fast as it can. We import into a new index version, as in the vector search design, not upsert one by one into the live index, so it doesn't compete with online queries for CPU or create massive tombstones and merges. A failed import can be redone because the inputs are deterministic Parquet files.\n\nStorage format: one Parquet file per unit, model version in the path, fp16, with doc id, content hash, token count and a truncated flag. About 1.5 terabytes in ten thousand files of 150 megabytes.\n\nCutover: after import, verify. Row count equals the snapshot's document count minus dead-lettered documents. Sample 100 thousand documents, recompute them with the online embedding service, and require cosine similarity of at least 0.999, an assumed threshold, since model, tokenizer, truncation, normalization and precision must all match between batch and online. Check the NaN and all-zero rate and the norm distribution. Only then flip the alias in the metadata store, and rollback means flipping back.\n\nNot disturbing online inference: on the cluster scheduler, backfill pods use a low PriorityClass and are preemptible; whole machines idle in the online fleet at night can be lent to the backfill, and when online needs them back in the morning, the scheduler preempts backfill pods, losing at most the current unit, 250 seconds. And we never mix online and batch on one GPU, because they drag each other's p99.",
+   "add": [
+    "load",
+    "vdb",
+    "sch",
+    "online"
+   ],
+   "edges": [
+    "out>load:装载",
+    "load>vdb:bulk import",
+    "sch>gpu:低优先级",
+    "online>sch:让出整机"
+   ],
+   "choices": [
+    "c_sink",
+    "c_fmt"
+   ]
+  }
+ ],
+ "dives": [
+  {
+   "nfr": "截止时间（48h）",
+   "focus": [
+    "plan",
+    "gpu",
+    "sch"
+   ],
+   "q": "怎么保证 48 小时内一定跑完？进度落后了怎么办？这 10 亿条真的都要现在算吗？",
+   "zh": "**不是算一次 GPU 数就完了，要持续重估。**\n\n**开跑前**：\n1. 拿一张卡、一个典型 unit（真实数据）跑 10 分钟，量出**实测的 tokens/s/卡**，替换上面「2 × 10^5」的假设。差一倍，卡数就差一倍。\n2. 量 CPU 阶段（读 + 分词）能不能喂饱 GPU：GPU 利用率低而 CPU 满，说明瓶颈在 CPU，加核比加卡便宜。\n3. 用**真实的 token 长度分布**重算：有 1% 的文档超过 4,000 tokens，它们的 attention 开销不是线性的，实际平均每 token 成本比短文档高。\n\n**运行中的 ETA**：\n- 剩余 tokens ÷ 最近 30 分钟的实测吞吐 = 预计剩余时间。\n- 和「计算窗口还剩多少」比，落后超过 10% 就告警。\n- 不要拿「完成的 unit 数 ÷ 总数」当进度：unit 大小可能不均。用 **tokens_done ÷ tokens_total**。\n\n**落后了怎么办，按成本从低到高**：\n1. 看是不是拖尾 / 慢节点 / OOM 重试在吃吞吐（深挖 2、3），修这些不花钱。\n2. 加卡：拉更多整机（借在线 fleet 夜里的机器、spot / 抢占式实例）。因为 unit 是小块、worker 拉取式，**新 worker 加进来马上能用，不需要重新分区**。\n3. 降精度：权重和激活用 bf16 / fp16 已经是默认；再往下（FP8 / int8）要过质量检查。\n4. 缩范围：见下面的「反问」。\n\n**成本**：694 GPU 小时。用 spot / 抢占式实例通常便宜不少，而 unit ≤ 250 秒，被回收只损失一个 unit，**这个作业天然适合 spot**。\n\n**反过来问一句：这 10 亿条真的都要现在、同一时间算完吗？**\n- **去重**：先按 `content_hash` 去重，模板化 / 重复文本不少。假设能去掉 15%，就省 15% 的 GPU 小时（这是假设，要用快照实际统计）。\n- **按优先级排序**：账本里 unit 按租户 / 查询热度排序，热门租户的文档先算。a4 的切换是按租户分批的，这样**热租户可以更早切到新模型**，冷租户晚一点，不用等全部完成。\n- **懒迁移**？同一个索引里不能混新旧向量（不同空间），所以对一个 collection 不能「用到时才算」。但对**整租户**可以：冷租户可以推迟到下一个窗口。\n\n**怎么知道正常**：tokens/s（对比所需的 4.6 × 10^6）、GPU 利用率**曲线**（要在最后阶段也保持高位）、CPU 阶段队列深度、预计完成时间 vs 截止、重试率。",
+   "en": "Sizing the GPUs once isn't enough; we keep re-estimating. Before the run: take one GPU and one typical unit of real data and run for 10 minutes to measure real tokens per second per GPU, replacing the 200 thousand assumption; if it's off by 2 times, the GPU count is off by 2 times. Measure whether the CPU stage can feed the GPU: low GPU utilization with busy CPUs means the bottleneck is CPU, and adding cores is cheaper than adding GPUs. And recompute with the real length distribution: 1 percent of documents are over 4,000 tokens, attention cost isn't linear, so their cost per token is higher than short documents.\n\nDuring the run, ETA is remaining tokens over the measured throughput of the last 30 minutes, compared with the window left, and I alert if we're more than 10 percent behind. Don't use units done over total as progress, since unit sizes may differ; use tokens done over tokens total.\n\nIf we're behind, cheapest first. One, check whether tail, slow nodes or OOM retries are eating throughput; fixing those is free. Two, add GPUs: borrow whole machines from the online fleet at night, or use spot instances. Because units are small and workers pull, new workers are useful immediately with no repartitioning. Three, lower precision: bf16 or fp16 is already the default; going lower to FP8 or int8 needs a quality check. Four, shrink the scope, below.\n\nCost is about 694 GPU-hours. Spot instances are usually much cheaper, and since a unit is at most 250 seconds, a reclaim loses one unit, so this job is a natural fit for spot.\n\nThe senior question: do all one billion documents really need to be done now, at the same time? Dedupe by content hash first, since templated and repeated text is common; if that removes 15 percent, that's 15 percent of the GPU-hours, an assumption to check against real statistics. Order units by tenant priority and query traffic, and since the cutover in the vector search design is tenant by tenant, hot tenants can switch earlier without waiting for the whole job. Lazy migration can't work inside one collection, because old and new vectors can't share an index, but whole cold tenants can wait for a later window.\n\nTo monitor: tokens per second against the required 4.6 million, the GPU utilization curve, which should stay high even near the end, CPU stage queue depth, ETA against the deadline, and the retry rate.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_capacity",
+    "c_scope"
+   ]
+  },
+  {
+   "nfr": "稳定性（OOM 不拖垮作业）",
+   "focus": [
+    "cpu",
+    "gpu"
+   ],
+   "q": "一条超长文档就让整个 batch OOM，任务反复重试。OOM 怎么治？",
+   "zh": "**先分清是哪种 OOM**（三种，修法不同）：\n1. **GPU OOM**（CUDA out of memory）：显存不够。\n2. **主机内存 OOM**（容器被 OOMKilled）：CPU 内存不够，常见原因是把整个 Parquet 文件 / row group 读进内存，或者并发太多。\n3. **反复重试的 OOM**：同一个 unit 一直 OOM，因为输入里有一条 / 一批有问题的文档。\n\n### GPU OOM：为什么会发生\n\n假设：batch 按**条数**组，每批 32 条，模型 16 个 attention head，fp16，最长 8,192 tokens。\n- 如果这 32 条里混进一条 8,192 tokens 的，整个 batch 被 padding 成 32 × 8,192 = 26 万 tokens。\n- 朴素 attention 要物化 L × L 的分数矩阵：8,192² × 16 head × 32 batch × 2 B ≈ **69 GB（每一层的瞬时值）**，一张 80 GB 的卡直接爆。\n- 同样 32 条，每条 256 tokens：256² × 16 × 32 × 2 B ≈ 67 MB。差了 1,000 倍。\n**同样是 32 条，显存需求可以差三个数量级**，所以「按条数组 batch」本身就是 bug。\n\n### 怎么治（按这个顺序做）\n\n1. **batch 按 token 预算组，不按条数**：每个 batch 的 token 总数（含 padding）不超过预算（比如 6.4 万 tokens），长文档自然单独成小 batch。\n2. **先按长度排序再组 batch**：在一个 unit 的缓冲里，按 token 数排序，相近长度放一起。这同时**减少 padding 浪费**：假设随机 batch 里长度从 50 到 2,000，pad 到最长，利用率可能只有约 28%；排序后接近 95%（假设分布）。排序顺序不影响正确性，因为输出带 doc_id。\n3. **用省显存的 attention 实现**（FlashAttention 一类，显存随序列长度线性增长，不物化 L × L 矩阵）。\n4. **限制最大长度**：`max_length` 8,192，超长文档按策略处理：`truncate: cut`（截断，标记 `truncated=true`）或切块（chunk）分别 embed。**绝不悄悄截断**。\n5. **自适应重试**：捕获 OOM → 清缓存 → **把这个 batch 对半拆开重跑**；一条文档单独也 OOM → 进死信，记 doc_id，**不让一条坏文档拖死整个 unit**。\n6. **降并发**：一张卡一个进程一个模型副本，不要在同一张卡上起多个推理进程；批处理框架里 `num_gpus=1` 一个 actor。\n\n### 主机内存 OOM\n\n- 流式读：按 row group / `iter_batches` 一批批读，不是整文件读进内存。一个 row group 解压后 128 MB–1 GB，别让一个 worker 同时持有太多。\n- 限制 CPU 阶段到 GPU 阶段之间的**有界队列**（背压），队列满了 CPU 就停。\n- 读大文件的步骤要**高内存机型**，或者给每个 worker pod 设好 memory request / limit，让 K8s 按需调度。\n\n### 监控\nOOM 次数（按类型）、被拆分重跑的 batch 数、进死信的文档数、各 worker 的显存峰值（max_memory_allocated）和主机内存峰值。**显存峰值接近上限的 worker 要提前告警。**\n\n**对比**：A：按条数组 batch，偶尔 OOM，重试同一个 batch 再 OOM；B：token 预算 + 长度排序 + 拆分重试，OOM 变成一个可恢复、可统计的事件。",
+   "en": "First separate the kinds of OOM. GPU out of memory is not enough VRAM. Host memory OOM is a container getting OOMKilled, often because we read a whole Parquet file or row group into memory or run too much concurrency. And repeated-retry OOM is the same unit failing again and again because of a bad document or batch in it.\n\nWhy GPU OOM happens. Suppose batches are formed by count, 32 per batch, with 16 attention heads, fp16, and a max length of 8,192. If one 8,192-token document lands in the batch, the whole batch is padded to 32 times 8,192, 262 thousand tokens. Naive attention materializes an L by L score matrix: 8,192 squared times 16 heads times 32 batch times 2 bytes is about 69 gigabytes per layer at its peak, which kills an 80 gigabyte GPU. The same 32 documents at 256 tokens each need about 67 megabytes, a thousand times less. Same count, three orders of magnitude different memory, so batching by count is itself the bug.\n\nThe fix, in order. One, form batches by token budget, not count: the total tokens including padding stays under a budget like 64 thousand, so long documents naturally form small batches. Two, sort by length before batching, within a unit's buffer: it also cuts padding waste; for example with lengths from 50 to 2,000 in a random batch padded to the longest, utilization might be about 28 percent, versus near 95 percent after sorting, as an assumed distribution; ordering doesn't affect correctness because outputs carry the doc id. Three, use a memory-efficient attention implementation like FlashAttention, whose memory grows linearly with length. Four, cap the maximum length at 8,192 and handle longer documents by policy: truncate and flag, or chunk and embed separately; never silently truncate. Five, adaptive retry: catch the OOM, clear the cache, split the batch in half and rerun; if a single document still fails, send it to the dead-letter list with its id so one bad document can't kill the unit. Six, lower concurrency: one process and one model copy per GPU, num gpus equals 1 per actor.\n\nFor host memory: read in a streaming way by row group or iter batches rather than whole files; a decompressed row group is 128 megabytes to 1 gigabyte, so don't let a worker hold too many; put a bounded queue between the CPU and GPU stages as backpressure; and use high-memory node types or proper memory requests and limits for the read-heavy step.\n\nMonitor OOM counts by type, split-and-rerun counts, dead-lettered documents, and peak GPU and host memory per worker, alerting when peaks approach the limit. The contrast: batching by count, then OOM, then retrying the same batch and OOMing again; versus token budget, length sorting and split-retry, where OOM becomes a recoverable, countable event.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_oom"
+   ]
+  },
+  {
+   "nfr": "均衡（无拖尾）",
+   "focus": [
+    "plan",
+    "ledger",
+    "gpu"
+   ],
+   "q": "90% 的任务 5 小时跑完，最后 10% 跑了 10 小时，只剩一两个 worker 在跑。怎么办？",
+   "zh": "**这就是拖尾（straggler / long tail）。先诊断，再治。**\n\n### 先判断是哪一种（看每个任务的「输入 token 数」和「耗时」）\n\n1. **数据倾斜**：慢的任务**输入就特别大**（耗时 ∝ token 数）。比如一个文件来自「长合同」源，平均 3,000 tokens/条，是平均值的 6 倍。\n2. **慢节点**：慢的任务输入大小正常，但耗时 / token 比别人高几倍。原因：GPU 降频、坏卡、读对象存储慢、邻居抢资源。\n3. **重试风暴**：慢的任务 attempt 数很高，一直在 OOM / 失败重试。\n4. **超长文档**：unit 里有一批 8k tokens 的文档，attention 成本 ∝ L²，比同样 token 数的短文档慢。\n\n### 为什么会拖尾：一个具体的 trace\n\n假设：1,000 个输入文件、静态分配给 32 个 worker，每个文件平均 5 亿 tokens ≈ 42 分钟。\n其中一个文件来自长文档源，3 × 10^9 tokens ≈ **4.2 小时**。\n它被排在队尾，第 28 小时才开始，第 32 小时才结束。其它 31 个 worker 在第 30 小时就空了，**最后 4 小时整个集群只有 1 张卡在工作，利用率 3%**。\n计算窗口 30 小时，硬生生变成 32 小时。再坏一点，就超过 SLA。\n\n### 怎么治（按成本从低到高）\n\n1. **切小：按 token 估算切 5,000 万 tokens 的 unit**，不按文件、不按行数。一万个 unit，最大的也只有 250 秒。拖尾的上限就是**一个 unit 的时间**。\n   - 怎么在不全量分词的情况下估 token？用 Parquet footer 里每个 row group 的字节数（`total_byte_size`）÷ 约 4 字节 / token（假设，可抽样校准）。估不准也没关系，下面几条兜底。\n2. **拉取式调度（动态）**：worker 空了就从账本拉下一个 unit，而不是静态分配。快的 worker 自然多做，慢的少做 —— 这就是 work stealing 的效果。\n3. **最长的先做（LPT 调度）**：账本里 unit 按估计 token 数**降序**排，大的先发，小的留到最后填缝。这样最后剩下的都是小块。\n4. **推测执行（speculative execution）**：最后 5% 的 unit，如果某个跑得比同类中位数慢 3 倍，就在另一个空闲 GPU 上再起一份，**谁先完成用谁**，另一份取消。MapReduce 论文里的 backup tasks 就是这个，Spark 也有 `spark.speculation`。前提是**输出幂等**（确定的 key，我们已经保证了）。\n5. **超长文档单独处理**：把 token 数超过阈值（比如 4,000）的文档分流到一个**专用队列**，小 batch、可能高显存的卡，不和普通文档混在同一个 unit 里拖慢它。\n6. **把慢节点踢出去**：每个 worker 报「tokens/s」，持续低于集群中位数 50% 的，驱逐并换节点。\n\n### 已经拖尾了怎么救火（作业在跑）\n- 把剩下那几个大 unit **按 row group 重新切开**，作为新 unit 入队，让空闲 GPU 一起做；原来那个标 `superseded`。（因为账本里 unit 是「输入范围 + 状态」，可以重切。）\n- 或者直接对那几个 unit 开推测执行。\n\n### 监控\n- **unit 耗时 / 估计 token 数** 的分布：p99 / 中位数 比值，超过 3 倍告警。\n- **GPU 利用率随时间的曲线**：最后 20% 的时间里利用率不应该掉到 50% 以下。\n- 剩余 unit 里最大的一个还要多久。\n\n**对比**：A：静态分配 + 大文件当任务，最后一个大任务决定总时间；B：小 unit + 拉取 + 最长先做 + 推测执行，**总时间 ≈ 总工作量 ÷ GPU 数 + 一个小 unit**。",
+   "en": "This is the straggler or long tail. Diagnose first, then fix.\n\nWhich kind is it? Look at each task's input tokens and duration. Data skew: the slow tasks have huge inputs, with duration proportional to tokens, like a file from a long-contract source averaging 3,000 tokens per document, 6 times the norm. A slow node: normal input size but several times the time per token, from GPU throttling, a bad card, slow object storage reads or noisy neighbors. A retry storm: high attempt counts, looping on OOM or failures. Or very long documents: attention cost grows with L squared, so a unit full of 8k documents is slower than the same token count of short ones.\n\nA concrete trace of why the tail forms. Suppose 1,000 input files are statically assigned to 32 workers, each file averaging 500 million tokens, about 42 minutes. One file is from the long-document source with 3 times 10 to the 9 tokens, about 4.2 hours. It's at the back of the queue, starts at hour 28 and ends at hour 32. The other 31 workers are idle by hour 30, so for the last 4 hours the cluster has one GPU working, 3 percent utilization. A 30 hour window becomes 32, and slightly worse breaks the SLA.\n\nFixes, cheapest first. One, cut small: units of 50 million estimated tokens, not by file or by row count. Ten thousand units, the biggest 250 seconds, so the tail is bounded by one unit. To estimate tokens without tokenizing everything, use the Parquet footer's row group byte sizes divided by about 4 bytes per token, an assumption I'd calibrate by sampling; estimation errors are covered by the next steps. Two, pull-based scheduling: an idle worker pulls the next unit, so fast workers do more and slow ones less, which is the effect of work stealing. Three, largest first, the classic LPT scheduling: sort units by estimated tokens descending, so big ones start early and small ones fill the gaps at the end. Four, speculative execution: for the last 5 percent of units, if one runs 3 times slower than the median of its kind, start a second copy on an idle GPU, take whichever finishes first and cancel the other. That's the backup tasks idea from the MapReduce paper, and Spark has spark speculation. It requires idempotent output, which we have. Five, handle very long documents separately: route documents over, say, 4,000 tokens to a dedicated queue with small batches and bigger-memory cards so they don't slow normal units. Six, evict slow nodes: each worker reports tokens per second, and ones persistently under 50 percent of the cluster median are replaced.\n\nIf the tail has already formed while running: re-split the remaining big units by row group into new units, enqueue them so idle GPUs help, and mark the old one superseded, which is possible because a ledger unit is just an input range plus state. Or turn on speculation for just those units.\n\nMonitor the distribution of unit duration over estimated tokens, alerting when p99 over median exceeds 3 times; the GPU utilization curve over time, which shouldn't drop under 50 percent in the last 20 percent of the window; and how long the largest remaining unit still needs. The contrast: static assignment with big files as tasks, where the last big task decides total time, versus small units, pulling, largest first and speculation, where total time is about total work over GPU count plus one small unit.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_tail"
+   ]
+  },
+  {
+   "nfr": "正确性（幂等、不丢不重）",
+   "focus": [
+    "out",
+    "ledger",
+    "load"
+   ],
+   "q": "怎么证明 10 亿条每条恰好一个新向量，而且和在线服务算的一致？",
+   "zh": "**三层校验，从便宜到贵**，每一层挡一类错误。\n\n### 第一层：账本对账（便宜，每个 unit 都做）\n- 每个 unit 写完后记 `row_count` 和 `token_count`，并和**输入侧**对比：输入 row group 的行数之和 = 输出 Parquet 的行数 + 该 unit 死信里的文档数。\n- 全作业完成时：所有 unit 的 `row_count` 之和 + 死信文档数 = 快照里文档总数。**不等就不许切换。**\n- 输出里 `doc_id` 去重后数量 = 行数（没有重复）。\n\n### 第二层：向量健康检查（便宜，全量）\n- NaN / Inf、全零向量的比例（应为 0）。\n- 向量范数分布（归一化后应接近 1）；分布突然偏离说明某个 worker 的模型没加载对或精度错了。\n- `truncated=true` 的比例，对比预期（约 1% 的长文档）。\n\n### 第三层：和在线服务对比（贵一点，抽样）\n**为什么必须做**：批处理和在线服务是两套代码路径 —— 这就是 a5 里的 train/serve skew。可能不一致的地方：\n1. 分词器版本 / 特殊 token 处理不同；\n2. 截断策略不同（批里 cut，在线 chunk）；\n3. 归一化（L2）有没有做；\n4. 精度：批里 bf16，在线 fp32；\n5. 池化方式（mean vs CLS）。\n**做法**：随机抽 10 万条文档，用在线 embedding 服务（同一模型版本）重新算，对每条算余弦相似度。\n- 要求：中位数 ≥ 0.9999，最差分位（p0.1）≥ 0.999（假设阈值）；不同精度会带来小的差异，要看分布，不只看均值。\n- 同时用抽样检索评测：在一批带标注的查询上，新索引的 recall / nDCG 是否达到预期（这评的是**模型**，不是批处理管道）。\n\n### 幂等怎么保证「恰好一个」\n- 每个 unit 一个确定的输出 key，重跑覆盖同一个对象；\n- 向量库导入按 `doc_id` upsert + `model_version` 隔离；\n- 账本的 `done` 状态条件更新，不会被两个 worker 重复推进。\n- 和「exactly-once」的关系：我们不追求处理一次，而是**允许处理多次、结果只算一次**（at-least-once + 幂等）。\n\n### 切换和回滚\n校验全过才切 alias；旧 index version 保留一段时间；切错了立刻切回。\n\n### 监控\n每个 unit 的对账结果、向量健康指标、抽样余弦分布、死信数量与原因分类。",
+   "en": "Three layers of checks, cheapest first, each catching a different class of error.\n\nLayer one, ledger reconciliation, cheap, for every unit. After writing, record row count and token count and compare with the input side: the sum of input row group rows equals the output Parquet rows plus that unit's dead-lettered documents. At the end of the job, the sum of unit row counts plus dead-lettered documents must equal the snapshot's document total, and if not, no cutover. And the number of distinct doc ids in the output equals the row count, so there are no duplicates.\n\nLayer two, vector health, cheap, on everything. The share of NaN, Inf or all-zero vectors should be zero. The norm distribution should be near 1 after normalization; a sudden shift means some worker loaded the model wrong or used the wrong precision. And the truncated share against expectation, about 1 percent for long documents.\n\nLayer three, comparison with the online service, costlier, sampled. Why it's necessary: batch and online are two code paths, which is the train and serve skew problem from the feature store design. Possible differences: tokenizer version or special-token handling, truncation policy, batch cutting versus online chunking, whether L2 normalization was applied, precision, bf16 in batch versus fp32 online, and pooling, mean versus CLS. The method: sample 100 thousand documents, recompute with the online embedding service on the same model version, and compute cosine similarity per document. Require a median of at least 0.9999 and the worst tail, p0.1, at least 0.999, as assumed thresholds; different precisions give small differences, so look at the distribution, not just the mean. Also run a retrieval evaluation on labeled queries to check recall or nDCG of the new index, which tests the model, not the pipeline.\n\nHow idempotency gives exactly one: each unit has a deterministic output key, so reruns overwrite the same object; vector store import is an upsert by doc id isolated by model version; and the ledger's done transition is conditional so two workers can't advance it twice. On exactly-once: we don't aim to process once, we allow multiple processing and count the result once, at-least-once plus idempotency. Cutover only after all checks pass, the old index version is kept for a while, and a mistake is rolled back by flipping the alias. Monitor per-unit reconciliation results, vector health, the sampled cosine distribution, and dead-letter counts by cause.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_verify"
+   ]
+  },
+  {
+   "nfr": "不打扰（向量库、在线推理）",
+   "focus": [
+    "load",
+    "vdb",
+    "sch",
+    "online"
+   ],
+   "q": "怎么保证回填不把向量库打爆，也不拖慢在线推理？",
+   "zh": "## 一、写下游的背压\n\n**问题**：GPU 一旦跑起来，每秒能产出 9,000+ 向量。向量库的稳态写入能力只有几百到几千。不控制的话：\n- 向量库写入队列爆、延迟飙、在线查询跟着变慢（合并 / 构建抢 CPU 和 IO）；\n- 或者 worker 的输出缓冲在内存里越堆越多，自己 OOM。\n\n**三层控制**：\n1. **解耦**：GPU 输出先写对象存储（staging），不直接写向量库。对象存储吞吐很高，几乎不会成为瓶颈。这一步就把「GPU 速度」和「向量库速度」拆开了。\n2. **有界队列（背压）**：worker 内部 CPU 阶段 → GPU 阶段 → 写阶段之间都是**有界队列**。写阶段慢，队列满，GPU 阶段停；GPU 阶段慢，CPU 阶段停。内存不会无限涨。Ray Data 这类流式引擎内建这种资源背压。\n3. **装载速率自适应**：Bulk Loader 导入向量库时按**下游的实际反馈**调速 —— 观察向量库的写入延迟、合并队列、查询 p99。AIMD：一切正常就每分钟加一点并发，一旦延迟越线就砍半。固定的 token bucket 限速也行，但它对不上下游当前的真实容量。\n\n**更根本的**：走批量导入 / 直接构建 segment（a4 的 Builder 路径），**不走在线的 upsert**。这样根本不产生和在线查询抢的 tombstone、可变段、合并。\n\n## 二、和在线推理抢不抢 GPU\n\n**默认不共享一张卡。** 为什么：同一张 GPU 上两个进程靠时间片轮转或并发 kernel，批处理的大 batch 会拉长在线请求的 kernel 排队时间，在线 p99 直接变差。MIG（A100 / H100 支持）可以做硬件隔离的切分，但切出来的小实例算力小，对大批量吞吐不划算。\n\n**做法：借整机，不混卡。**\n- 回填跑在**独立的节点池**（可以是 spot / 抢占式），低优先级（K8s PriorityClass）。\n- 在线 fleet 夜里低谷的**整台机器**可以被调度器借给回填。早上流量回升，调度器**抢占**回填的 pod，机器还给在线。\n- 回填因为 unit ≤ 250 秒、幂等，被抢占只损失当前 unit，被抢占不是故障，是**正常情况**。\n- 在线服务有自己的最小副本数和扩容信号（a1 的做法），回填永远不能让在线副本数低于这个下限。\n\n**反过来问一句：为什么不干脆给回填买一批专用卡？** 如果回填是一次性的（换模型一年一两次），专用卡大部分时间闲置；借低谷 + spot 更划算。但如果回填很频繁（每周重算），专用池的利用率就上来了，值得固定下来。\n\n**监控**：向量库的写入延迟 / 合并队列 / 查询 p99（回填期间不应变差）；在线推理的 TTFT / p99（借机前后对比）；被抢占的 pod 数和损失的 GPU 时间。",
+   "en": "Part one, backpressure on the downstream. The problem: once GPUs run, they produce 9,000-plus vectors a second, while the vector store's steady write capacity is a few hundred to a few thousand. Without control the store's write queue blows up, latency spikes and online queries slow down from competing merges and builds, or workers buffer more and more output in memory and OOM themselves.\n\nThree layers of control. One, decouple: GPU output goes to object storage staging, not directly to the store. Object storage has huge throughput and almost never the bottleneck, so this separates GPU speed from vector store speed. Two, bounded queues: between the CPU stage, the GPU stage and the write stage inside a worker, the queues are bounded, so if writing is slow the queue fills and the GPU stage pauses, and if the GPU is slow the CPU stage pauses; memory can't grow without limit. Streaming engines like Ray Data have this resource backpressure built in. Three, adaptive load rate: the bulk loader adjusts to real downstream feedback, the store's write latency, merge queue and query p99, with AIMD, adding concurrency gradually when things are healthy and halving it when latency crosses a line. A fixed token bucket also works, but it doesn't track the store's real current capacity. More fundamentally, use bulk import or direct segment building, the builder path in the vector search design, not the online upsert, so we create no tombstones, mutable segments or merges competing with online queries.\n\nPart two, GPU contention with online inference. My default is never to share one GPU. Two processes on one GPU time-slice or run kernels concurrently, and the batch job's big batches lengthen the online request's kernel queueing, so online p99 degrades. MIG on A100 or H100 gives hardware-isolated slices, but small slices don't pay off for big-batch throughput.\n\nWhat I do instead is borrow whole machines, not mix cards. The backfill runs on its own node pool, possibly spot, with a low PriorityClass. Whole idle machines from the online fleet's night valley can be lent to the backfill by the scheduler, and when morning traffic returns, the scheduler preempts backfill pods and returns the machines. Since units are at most 250 seconds and idempotent, preemption loses only the current unit, and it's normal, not a failure. Online keeps its own minimum replicas and scaling signals, and the backfill can never push online below that floor.\n\nThe senior question: why not buy dedicated GPUs for the backfill? If it's a one-off, a model change once or twice a year, dedicated cards sit idle most of the time, so borrowing valleys plus spot is cheaper. If backfills are frequent, say weekly recomputes, a dedicated pool's utilization is high and worth fixing. To monitor: vector store write latency, merge queue and query p99, which shouldn't worsen during the backfill; online TTFT and p99 before and after borrowing; and preempted pods and lost GPU time.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_backpressure",
+    "c_gpu_share"
+   ]
+  }
+ ],
+ "final": {
+  "zh": "**终版**：提交方 → Job 控制面 → 规划器（冻结输入快照，按字节估 token，切成约 5,000 万 tokens 的 unit 写进账本）→ GPU worker 拉取 unit（租约 + 心跳）：CPU 阶段流式读 + 分词 + 按长度排序 + 按 token 预算组 batch，GPU 阶段前向 → 每个 unit 一个确定 key 的 Parquet 写到 staging → 账本标 done（失败进死信）→ Bulk Loader 导入向量库新 index version → 行数对账 + 抽样对比在线服务 → 切 alias。\n调度：最长的先发、小 unit、拉取、推测执行；集群：低优先级、借整机、可抢占；监控：tokens/s、ETA、unit 耗时分布、OOM、背压。",
+  "en": "Final design: the submitter goes through the job control plane to the planner, which freezes the input snapshot, estimates tokens from bytes and cuts units of about 50 million tokens into the ledger. GPU workers pull units with a lease and heartbeat: the CPU stage streams, tokenizes, sorts by length and forms batches by token budget, the GPU stage does the forward pass, and each unit writes one Parquet file at a deterministic key to staging, then the ledger marks done, with failures going to dead-letter. A bulk loader imports into a new index version in the vector store, we reconcile row counts and sample against the online service, and flip the alias. Scheduling is small units, pulled, largest first, with speculation; the cluster is low priority, borrows whole machines and is preemptible; and monitoring covers tokens per second, ETA, unit duration distribution, OOM and backpressure.",
+  "levels": [
+   {
+    "lvl": "Mid",
+    "t": "能把六步走完；知道要按 token 切、要并行、要用 Parquet；能说出 OOM 是 batch 太大、拖尾是任务不均；知道写向量库要限速、重跑要 upsert。"
+   },
+   {
+    "lvl": "Senior",
+    "t": "把 GPU 数一步步算出来（5 × 10^11 ÷ 窗口 ÷ 单卡吞吐，每步写假设）；OOM 讲到按 token 预算 + 长度排序 + 拆分重试；拖尾讲到小 unit + 拉取 + 最长先做 + 推测执行；文件发现冻结快照、账本 + 租约 + 确定 key 的幂等续跑；bulk import 而不是在线 upsert。"
+   },
+   {
+    "lvl": "Staff",
+    "t": "用速率账推翻「走在线 upsert」（55 小时 > 48h）；估 token 用 Parquet footer 不全量分词；批和在线一致性对账（余弦 ≥ 0.999）；对「全量现在算」「借 GPU 还是买 GPU」反问；按租户优先级排序让切换分批。"
+   }
+  ]
+ },
+ "choices": {
+  "c_split": {
+   "q": "10 亿条文档，任务怎么切？",
+   "bad": {
+    "t": "一个输入文件一个任务（静态分配）",
+    "why": "文件大小差几十倍：一个来自长文档源的文件有 3 × 10^9 tokens，单卡要 4.2 小时；排在队尾，整个集群最后只剩一张卡在跑，拖尾。"
+   },
+   "good": {
+    "t": "按文档条数均分（比如每 10 万条一个任务）",
+    "why": "条数均匀了，但 token 数不均：1% 的长文档（> 4,000 tokens）集中的任务比别人慢几倍，倾斜只是换了个形式。"
+   },
+   "great": {
+    "t": "按 token 估算切成约 5,000 万 tokens 的小 unit，账本记录，拉取式领任务",
+    "why": "token 数用 Parquet footer 的字节数 ÷ 约 4 估；一万个 unit，每个约 250 秒；失败只重做 4 分钟；最大拖尾 ≈ 一个 unit。"
+   },
+   "pick": "调度单位的大小是整个设计的旋钮：它同时决定倾斜、重跑成本、进度颗粒度和账本大小。"
+  },
+  "c_framework": {
+   "q": "用什么来执行这个批量推理？",
+   "bad": {
+    "t": "调用在线 embedding 服务逐条 / 小批量请求",
+    "why": "在线服务设计的是 200 req/s；回填需要约 9,300 docs/s，要么抢光在线 GPU，要么跑几个月；而且每条一次网络往返。"
+   },
+   "good": {
+    "t": "Spark 作业（mapInPartitions / pandas UDF，GPU 调度）",
+    "why": "成熟、生态好，ETL 部分很强。但分区通常静态分配，倾斜明显；每个 task 要加载模型；CPU 读 / 分词和 GPU 前向在同一个 task 里串行，GPU 经常等 CPU。"
+   },
+   "great": {
+    "t": "流水线式引擎（Ray Data 的 actor 池 + 流式执行，或 Beam RunInference on Dataflow）+ 自己的账本",
+    "why": "模型常驻 GPU actor；CPU 阶段和 GPU 阶段并行，有界队列背压；worker 拉取式。作业级续跑靠自己的账本，框架只管单个任务重试。"
+   },
+   "pick": "GPU 要被持续喂饱，选的是 pipeline，不是 MapReduce。"
+  },
+  "c_idem": {
+   "q": "作业挂了怎么续跑，重跑怎么不重复？",
+   "bad": {
+    "t": "从头再跑，输出直接追加",
+    "why": "10 亿条重算 700 GPU 小时；追加写会产生重复向量；失败一次全部白做。"
+   },
+   "good": {
+    "t": "记录跑完的文件，重跑跳过",
+    "why": "有断点了，但文件级太粗：大文件跑了 3 小时挂了要全重做；写到一半的输出文件不知道算不算完成。"
+   },
+   "great": {
+    "t": "以 unit 为单位的账本 + 租约 / 心跳 + 确定的输出 key + 下游按 doc_id upsert",
+    "why": "unit 约 250 秒，被抢占 / 节点挂只损失它；租约过期自动回收；同一个 unit 重复写同一个 key、内容相同，无害；done 状态条件更新；at-least-once + 幂等。"
+   },
+   "pick": "不追求处理恰好一次，而是允许处理多次、结果只算一次。"
+  },
+  "c_discover": {
+   "q": "输入文件怎么发现？新文件怎么办？",
+   "bad": {
+    "t": "每次 worker 启动时 list 目录，谁看到什么就处理什么",
+    "why": "list 结果随时间变；有的 worker 看到了新文件有的没看到；没法对账「总共该处理多少」。S3 ListObjectsV2 一次最多 1,000 个 key，目录大了也慢。"
+   },
+   "good": {
+    "t": "作业开始时 list 一次，冻结成清单",
+    "why": "输入确定了，可以对账。但对象存储 list 对海量小文件很慢；文件内容被覆盖了不知道。"
+   },
+   "great": {
+    "t": "用表格式快照（Iceberg / Delta）或 S3 Inventory 拿清单，记录 etag + 大小 + row group；新文件走日常增量（事件通知）",
+    "why": "清单里每个文件带 etag，能发现内容变化；作业期间新到的文件由事件通知触发增量写入，不混进这个作业；账本里 unit 指向清单里的确定范围。"
+   },
+   "pick": "一次回填要处理的输入必须是一个固定的集合，否则「做完了」没有意义。"
+  },
+  "c_sink": {
+   "q": "结果怎么写进向量库？",
+   "bad": {
+    "t": "每算出一条就 upsert 一条（走在线写入路径）",
+    "why": "9,300 vec/s 打到稳态 500 vec/s 的向量库：打爆；且产生大量可变段 / tombstone / 合并，在线查询变慢。"
+   },
+   "good": {
+    "t": "限速 upsert（token bucket 限到 5,000 vec/s）",
+    "why": "不会打爆了。但 10^9 ÷ 5,000 ≈ 55 小时 > 48h SLA；GPU 因为被写入限速而闲着。"
+   },
+   "great": {
+    "t": "先写 staging Parquet，再 bulk import / 直接构建 segment 到新 index version",
+    "why": "GPU 和向量库解耦；导入的是新版本，不碰在线索引；导入失败可重来；速率由装载器按下游反馈自适应。"
+   },
+   "pick": "写入速率超过下游日常能力的，要换一条路，不是把原来那条路限速。"
+  },
+  "c_fmt": {
+   "q": "输出用什么格式存？",
+   "bad": {
+    "t": "每条文档一个对象（JSON 或 .npy）",
+    "why": "10 亿个小对象：list 慢、请求成本高、元数据爆炸；导入时也要逐个读。"
+   },
+   "good": {
+    "t": "所有结果写成一个（或几个）巨大的 Parquet",
+    "why": "文件数少，但没法并行写、没法局部重做；写到一半失败全部白费。"
+   },
+   "great": {
+    "t": "每个 unit 一个 Parquet（约 150 MB），路径含 model_version，fp16，带 doc_id / content_hash / n_tokens / truncated",
+    "why": "列式，导入时可只读需要的列；一万个文件大小适中；确定的路径使重跑幂等；content_hash 让后续增量任务跳过没变的文档。"
+   },
+   "pick": "输出的分片边界应该和调度的边界一致，这样重做和校验都以同一个单位进行。"
+  },
+  "c_capacity": {
+   "q": "要多少张 GPU？",
+   "bad": {
+    "t": "凭感觉「大概 50 台」",
+    "why": "没有假设就没有依据：被追问单卡吞吐、窗口多长、为什么是这个数，答不出来；多了浪费、少了超 SLA。"
+   },
+   "good": {
+    "t": "总 token ÷ 单卡吞吐 ÷ 时间，一次算出",
+    "why": "5 × 10^11 ÷ 2 × 10^5 ÷ 108,000 ≈ 23 张。逻辑对，但单卡吞吐是纸面假设，没有余量，也不会随运行修正。"
+   },
+   "great": {
+    "t": "按公式算 + 开跑前实测单卡吞吐 + 留 15% 余量按整机取 + 运行中持续重估 ETA",
+    "why": "实测替换假设；4 台 × 8 = 32 张；ETA = 剩余 tokens ÷ 近 30 分钟吞吐，落后 10% 告警；worker 拉取式，随时加机器随时可用。"
+   },
+   "pick": "容量是假设 + 实测 + 持续修正，不是一次性的数。"
+  },
+  "c_scope": {
+   "q": "10 亿条是不是都要现在算？",
+   "bad": {
+    "t": "全部一视同仁，按文件顺序跑",
+    "why": "重复文本重复算；冷数据和热数据同时算，热租户要等全部算完才能切。"
+   },
+   "good": {
+    "t": "按 content_hash 去重后再算",
+    "why": "假设去掉 15%，省 15% 的 GPU 小时。但仍然是一刀切，要等全部完成才能切换。"
+   },
+   "great": {
+    "t": "去重 + 账本 unit 按租户 / 热度排序 + 按租户分批切换，冷租户可推迟",
+    "why": "热租户的文档先算完先切；冷租户放到下一个窗口；同一个 collection 内不能混新旧向量，所以分批的单位是租户。"
+   },
+   "pick": "先问「谁等着用」，再决定算多快、算多少。"
+  },
+  "c_oom": {
+   "q": "batch 怎么组，才不 OOM？",
+   "bad": {
+    "t": "按条数组 batch（每批 32 条），遇到 OOM 就重试",
+    "why": "混进一条 8,192 tokens 的，注意力矩阵约 69 GB，一张 80 GB 的卡直接爆；重试同一个 batch 还是爆，作业卡死。"
+   },
+   "good": {
+    "t": "所有文本截断到较短的固定长度（如 512），batch 固定",
+    "why": "不会 OOM，实现最简单。但长文档的信息被丢掉，召回会变差，而且是悄悄的；短文本被 padding 到 512，算力浪费。"
+   },
+   "great": {
+    "t": "按 token 预算组 batch + 先按长度排序 + 省显存 attention + 明确的截断 / 切块策略 + OOM 时拆半重试 + 单条失败进死信",
+    "why": "同样 32 条显存可以差 1,000 倍，所以预算以 token 为单位；排序把 padding 利用率从约 28% 提到约 95%（假设分布）；一条坏文档不会拖死整个 unit。"
+   },
+   "pick": "OOM 不是要杜绝的意外，而是要设计成可恢复、可统计的事件。"
+  },
+  "c_tail": {
+   "q": "最后 10% 的任务特别慢，只剩一两个 worker，怎么办？",
+   "bad": {
+    "t": "等它跑完，或者发现慢了再手动加机器",
+    "why": "加机器没用：那几个大任务已经在跑，新机器领不到活；整个集群最后几小时利用率只有个位数。"
+   },
+   "good": {
+    "t": "推测执行：慢任务在另一个节点再起一份",
+    "why": "能救慢节点导致的拖尾。但救不了数据倾斜：同样大的任务再起一份也一样慢，只是白烧 GPU。"
+   },
+   "great": {
+    "t": "先诊断倾斜 / 慢节点 / 重试 / 超长文档，再组合：小 unit + 拉取式 + 最长先做 + 推测执行 + 超长文档单独队列 + 重切大 unit",
+    "why": "拖尾上限降到一个 unit（约 4 分钟）；LPT 让最后剩的都是小块；推测执行只对慢节点；超长文档不和普通文档混；监控耗时 / 估计 token 的 p99 比值。"
+   },
+   "pick": "先诊断拖尾是哪一种，再选对策：推测执行治慢节点，切小治倾斜。"
+  },
+  "c_verify": {
+   "q": "怎么确认 10 亿条结果是对的？",
+   "bad": {
+    "t": "看作业成功退出就算完成",
+    "why": "成功退出不代表每条都写了、没重复、模型加载对。静默错误（全零向量、截断、版本错）要到检索质量变差才被发现。"
+   },
+   "good": {
+    "t": "只对行数：输出条数 = 输入条数",
+    "why": "能抓丢失和重复。但抓不到向量本身错了：精度、分词、归一化、池化与在线不一致。"
+   },
+   "great": {
+    "t": "三层：行数 / 去重对账 + 向量健康（NaN / 范数 / 截断率）+ 抽样与在线服务算余弦（≥ 0.999，假设）+ 检索评测，通过才切 alias",
+    "why": "批和在线是两套代码路径，就是 a5 里的 skew；抽 10 万条重算对比；旧版本保留，错了切回去。"
+   },
+   "pick": "校验要覆盖「条数对」和「值对」两件事。"
+  },
+  "c_backpressure": {
+   "q": "GPU 产出的速度远超向量库的承受能力，怎么办？",
+   "bad": {
+    "t": "不管，GPU 全速写向量库",
+    "why": "9,300 vec/s 打到稳态 500 vec/s 的库：写入队列爆、查询变慢；或者 worker 内存里积压输出自己 OOM。"
+   },
+   "good": {
+    "t": "固定限速（token bucket）",
+    "why": "不会打爆。但固定速率对不上下游当前的真实容量：设低了浪费，设高了在下游合并忙的时候仍会打爆。"
+   },
+   "great": {
+    "t": "对象存储 staging 解耦 + 各阶段有界队列背压 + 装载器 AIMD 按下游延迟自适应 + 走批量导入",
+    "why": "GPU 速度和向量库速度拆开；队列满了上游自动停，内存不涨；下游 p99 越线就砍半、正常就缓慢加速。"
+   },
+   "pick": "背压要靠下游的真实信号，不是上游的猜测。"
+  },
+  "c_gpu_share": {
+   "q": "回填和在线推理怎么共用 GPU？",
+   "bad": {
+    "t": "和在线推理跑在同一张卡上（多进程）",
+    "why": "批处理的大 batch 拉长在线请求的 kernel 排队，在线 p99 变差；显存也互相挤。"
+   },
+   "good": {
+    "t": "给回填买一批专用 GPU",
+    "why": "隔离最干净。但一年回填一两次，专用卡大部分时间闲着，成本高。"
+   },
+   "great": {
+    "t": "独立节点池 + 低优先级 + 借在线 fleet 夜里空闲的整台机器 + 抢占时只损失当前 unit",
+    "why": "不混卡；PriorityClass 让在线优先；unit ≤ 250 秒且幂等，抢占是正常事件；在线保有最小副本数的下限。频繁回填时再改成固定专用池。"
+   },
+   "pick": "借整机，不混卡；批处理的任务粒度小到被抢占不心疼。"
+  }
+ },
+ "diagram": {
+  "w": 1040,
+  "h": 620,
+  "nodes": [
+   {
+    "id": "owner",
+    "label": "提交方",
+    "sub": "ML 平台 / 工程师",
+    "x": 80,
+    "y": 340,
+    "kind": "actor",
+    "info": "提交回填作业：输入前缀、模型版本、输出位置、优先级。可以暂停 / 取消 / 查看进度和失败清单。"
+   },
+   {
+    "id": "api",
+    "label": "Job 控制面",
+    "sub": "提交 · 暂停 · 进度",
+    "x": 280,
+    "y": 340,
+    "kind": "svc",
+    "info": "无状态。202 + job_id；pause / resume / cancel；读账本回答进度和 ETA；失败清单接口。身份从 token 取。"
+   },
+   {
+    "id": "plan",
+    "label": "规划器",
+    "sub": "冻结快照 · 切 unit",
+    "x": 490,
+    "y": 340,
+    "kind": "svc",
+    "info": "冻结输入清单（etag / 大小 / row group）；用 Parquet footer 的字节数 ÷ 约 4 估 token；切成约 5,000 万 tokens 的 unit，按租户优先级和估计大小降序写进账本。"
+   },
+   {
+    "id": "src",
+    "label": "源 Parquet",
+    "sub": "对象存储",
+    "x": 490,
+    "y": 200,
+    "kind": "db",
+    "info": "10 亿条文档，约 2 TB 原始文本（压缩后约 1 TB）。只读。字段: doc_id, text, tenant, ..."
+   },
+   {
+    "id": "ledger",
+    "label": "账本",
+    "sub": "Postgres · 一万行",
+    "x": 730,
+    "y": 340,
+    "kind": "db",
+    "info": "一个 unit 一行\n字段: job_id, unit_id, input_files + row_groups, est_tokens, state(pending/leased/done/failed), attempt, lease_owner, lease_expiry, output_uri, row_count, token_count, checksum\n领任务用 SKIP LOCKED / 条件写；done 只能推进一次。"
+   },
+   {
+    "id": "cpu",
+    "label": "读 + 分词",
+    "sub": "CPU 阶段",
+    "x": 730,
+    "y": 200,
+    "kind": "svc",
+    "info": "流式读 row group（不整文件进内存）；分词；在 unit 缓冲里按 token 数排序；按 token 预算（如 6.4 万）组 batch；放入有界队列。每台 8 卡配 32–64 核。"
+   },
+   {
+    "id": "gpu",
+    "label": "GPU Worker",
+    "sub": "常驻模型 · 前向",
+    "x": 960,
+    "y": 200,
+    "kind": "gpu",
+    "info": "核心执行节点。32 张 H100（4 台 × 8，假设单卡约 2 × 10^5 tokens/s）。模型常驻显存，一个 batch 一次前向，池化 + L2 归一化 + fp16。OOM 时拆半重试，单条失败进死信；向账本心跳 / 汇报。"
+   },
+   {
+    "id": "out",
+    "label": "输出 Parquet",
+    "sub": "staging · 对象存储",
+    "x": 960,
+    "y": 340,
+    "kind": "db",
+    "info": "每个 unit 一个文件，路径 model_version/unit_id.parquet（确定的 key，一次 PUT）\n字段: doc_id, model_version, embedding(fp16[768]), content_hash, n_tokens, truncated\n共约 1.5 TB、一万个约 150 MB 的文件。"
+   },
+   {
+    "id": "dlq",
+    "label": "死信",
+    "sub": "失败 unit / 文档",
+    "x": 490,
+    "y": 500,
+    "kind": "queue",
+    "info": "重试超过 3 次仍失败的 unit 或文档，带 doc_id、unit_id、错误原因和尝试次数。不阻塞作业；作业结束时给出清单，行数对账要把它算进去。"
+   },
+   {
+    "id": "mon",
+    "label": "监控 / ETA",
+    "sub": "tokens/s · 拖尾",
+    "x": 280,
+    "y": 500,
+    "kind": "svc",
+    "info": "读账本：tokens_done / tokens_total、近 30 分钟吞吐、ETA vs 截止、unit 耗时 / 估计 token 的 p99 比值、GPU 利用率曲线、OOM 和重试数、死信数。落后 10% 告警。"
+   },
+   {
+    "id": "load",
+    "label": "Bulk Loader",
+    "sub": "装载 · 校验",
+    "x": 960,
+    "y": 500,
+    "kind": "svc",
+    "info": "把 staging 的 Parquet 导入向量库新 index version（批量导入 / 直接构建 segment）；按下游写入延迟和合并队列 AIMD 调速；做行数对账、向量健康检查、抽样与在线服务算余弦。"
+   },
+   {
+    "id": "vdb",
+    "label": "向量库",
+    "sub": "新 index version",
+    "x": 730,
+    "y": 500,
+    "kind": "db",
+    "info": "a4 的向量检索服务。回填写入新 collection version，校验通过后切 alias；旧版本保留一段时间用于回滚。"
+   },
+   {
+    "id": "sch",
+    "label": "集群调度",
+    "sub": "K8s · 优先级",
+    "x": 960,
+    "y": 60,
+    "kind": "svc",
+    "info": "回填 pod 用低优先级、可抢占；借在线 fleet 夜里空闲的整台机器；早上流量回升时抢占回填 pod 把机器还回去；在线保有最小副本数下限。"
+   },
+   {
+    "id": "online",
+    "label": "在线推理",
+    "sub": "embedding / LLM 服务",
+    "x": 730,
+    "y": 60,
+    "kind": "svc",
+    "info": "在线 fleet，有自己的扩缩和 SLO。回填永远不能让它低于最小副本数；不和回填共用一张卡。"
+   }
+  ]
+ },
+ "followups": [
+  {
+   "tag": "痛点",
+   "q_zh": "面试官：「我们上次回填，90% 的任务 5 小时就跑完了，最后 10% 又跑了 10 个小时，只剩一两个 worker 在跑。」你怎么接？",
+   "q_en": "Interviewer: \"Last time we ran a backfill, 90 percent of the tasks finished in 5 hours, and the last 10 percent took another 10 hours, with only one or two workers still running.\" How do you respond?",
+   "zh": "**原则（我 Apple 那场的教训）**：面试官讲痛点的时候，**先给判断顺序和方案，再反问**。不要先说「我没遇到过」或者把话题转走。\n\n**先给判断顺序**（30 秒说完）：这是拖尾（straggler），先分清四种成因，看每个慢任务的「输入 token 数」和「耗时」：\n1. **数据倾斜**：慢任务输入特别大，耗时 ∝ token 数。最常见。\n2. **慢节点**：输入正常，但耗时 / token 比别人高几倍（GPU 降频、坏卡、读对象存储慢）。\n3. **重试风暴**：attempt 数很高，一直 OOM 重试。\n4. **超长文档**：unit 里有一批 8k tokens 的文档，attention 成本 ∝ L²。\n\n**然后给方案，按成本从低到高**：\n- **立刻（作业在跑）**：把剩下的几个大任务按 row group 重新切成小块重新入队，让空闲 GPU 一起做；对其中疑似慢节点的开推测执行（谁先完成用谁，输出幂等）。\n- **当天**：改切分 —— 按 token 估算切成约 5,000 万 tokens 的小 unit（一万个，每个约 4 分钟），worker 拉取式领任务，**最长的先发**。拖尾上限就变成一个 unit 的时间。\n- **本周**：超长文档分流到专用队列；监控每个 unit 的「耗时 / 估计 token」p99 与中位数之比，超过 3 倍告警；盯 GPU 利用率随时间的曲线，最后 20% 的时间不能掉到 50% 以下。\n- **长期**：慢节点自动驱逐（持续低于集群中位数 50% 的 tokens/s）。\n\n**为什么「加机器」没用**：那几个大任务已经在跑了，新机器领不到活。要先把任务切小才能让新机器有活干。\n\n**最后两个反问**：\n「最后跑得慢的那几个任务，输入大小跟中位数差多少？是大几十倍还是差不多？」（这一问就能区分倾斜和慢节点）\n「你们现在是静态把分区分给 worker，还是 worker 空了自己去拉下一个任务？」",
+   "en": "The rule I learned the hard way: when the interviewer describes a pain point, give the order of checks and a plan first, then ask questions. Don't say I haven't seen it, and don't change the subject.\n\nFirst the order of checks, in 30 seconds. This is a straggler tail. I separate four causes by looking at each slow task's input tokens and duration. Data skew: the slow tasks have huge inputs and duration proportional to tokens; the most common. A slow node: normal input but several times the time per token, from GPU throttling, a bad card or slow storage reads. A retry storm: high attempt counts, looping on OOM. Or very long documents: a unit full of 8k-token documents, where attention cost grows with L squared.\n\nThen fixes, cheapest first. Immediately, while the job runs: re-split the remaining big tasks by row group into small units and enqueue them so idle GPUs help, and turn on speculative execution for suspected slow nodes, taking whichever copy finishes first, safe because output is idempotent. The same day: change the split to units of about 50 million estimated tokens, ten thousand of them at around four minutes each, with workers pulling the next unit and the largest first, so the tail is bounded by one unit. This week: route very long documents to a dedicated queue; alert on the ratio of per-unit duration over estimated tokens, p99 versus median, above 3 times; and watch the GPU utilization curve, which shouldn't fall below 50 percent in the last 20 percent of the window. Longer term: automatically evict slow nodes that stay under 50 percent of the cluster median in tokens per second.\n\nWhy adding machines doesn't help: those big tasks are already running, and new machines can't claim work until the tasks are cut smaller.\n\nTwo questions back. How different is the input size of the slow tasks from the median, tens of times bigger or about the same? That one question separates skew from slow nodes. And do you assign partitions to workers statically, or do idle workers pull the next task themselves?"
+  },
+  {
+   "tag": "多问合一",
+   "q_zh": "面试官一口气问：「你需要多少张 GPU？一个任务 OOM 了怎么办？重跑怎么保证不重复写？」",
+   "q_en": "Interviewer, all at once: \"How many GPUs do you need, what do you do when a task hits OOM, and how do you guarantee reruns don't write duplicates?\"",
+   "zh": "**原则**：多问合一，**先复述成编号，再逐条答**。我 Apple 那场 backfill 题就是只答了一半。\n\n「好，三个问题：一是要多少张 GPU，二是 OOM 怎么办，三是重跑怎么不重复。我按顺序说。」\n\n**一、多少张 GPU**（每一步假设都说出来）\n- 总 token = 10^9 × 500 = **5 × 10^11**。\n- 窗口：48h 留缓冲，计算窗口 30h = 108,000 s → 需要吞吐 ≈ **4.6 × 10^6 tokens/s**。\n- 单卡：模型约 3.35 亿参数 → 每 token 约 6.7 × 10^8 FLOP；H100 BF16 稠密约 989 TFLOPS，有效利用率假设 15% ≈ 148 TFLOPS → 约 **2 × 10^5 tokens/s**（开跑前实测）。\n- 4.6 × 10^6 ÷ 2 × 10^5 ≈ **23 张**；留 15% 余量，按整机 **4 台 × 8 = 32 张**；总量约 **694 GPU 小时**。\n\n**二、OOM**\n- 根因：batch 按**条数**组，一条 8k tokens 的文档让注意力矩阵约 69 GB。\n- 解法：按 **token 预算**组 batch；先按长度排序；省显存的 attention；明确的截断 / 切块；OOM 时**拆半重试**；单条失败进**死信**，不拖死整个 unit。\n- 主机内存：流式读 row group + 有界队列 + 高内存机型。\n\n**三、重跑不重复**\n- unit 是冻结快照里的**确定范围**；输出 key 是**确定的**（model_version / unit_id）；\n- 账本记租约和 done，done 条件更新只推进一次；\n- 向量库导入按 doc_id upsert / 按版本隔离。\n- 允许处理多次，结果只算一次。\n\n最后问：「这三个里，你最想让我展开哪一个？」",
+   "en": "Restate first: \"Three questions: how many GPUs, what happens on OOM, and how reruns avoid duplicates. I'll take them in order.\"\n\nGPUs, with each assumption stated. Total tokens are 10 to the 9 times 500, 5 times 10 to the 11. Of the 48 hours I keep a buffer, so the compute window is 30 hours, 108,000 seconds, which needs about 4.6 million tokens a second. Per GPU: a model of about 335 million parameters is about 6.7 times 10 to the 8 flops per token; an H100 does about 989 teraflops dense BF16, and with an assumed 15 percent effective utilization, about 148 teraflops, so about 200 thousand tokens a second, which I'd measure before the run. 4.6 million over 200 thousand is about 23 GPUs; add 15 percent headroom and round to whole machines, 4 nodes of 8, 32 GPUs, with a total of about 694 GPU-hours.\n\nOOM: the root cause is batching by count: one 8k-token document makes the attention matrix about 69 gigabytes. The fix: form batches by token budget; sort by length first; use a memory-efficient attention; an explicit truncate or chunk policy; on OOM split the batch in half and retry; a single failing document goes to dead-letter so it can't kill the whole unit. For host memory: stream row groups, bounded queues and high-memory node types.\n\nReruns without duplicates: a unit is a deterministic range of the frozen snapshot; the output key is deterministic, model version plus unit id; the ledger records the lease and done, with a conditional update so done advances once; and the vector store import is an upsert by doc id, isolated by version. We allow processing several times and count the result once.\n\nThen: \"Which of the three would you like me to go deeper on?\""
+  },
+  {
+   "tag": "设计",
+   "q_zh": "文件发现和 manifest 怎么设计？对象存储的事件通知什么时候用？",
+   "q_en": "How do you design file discovery and the manifest, and when would you use object storage event notifications?",
+   "zh": "**先说一个回填作业需要什么**：「这次要处理的输入是一个**固定的集合**」。否则你没法回答「做完了吗」「漏了没有」。\n\n**做法：规划阶段冻结清单（manifest）**\n1. **拿清单**：\n   - 小规模（几万个文件）：直接 list 前缀。S3 的 ListObjectsV2 一次最多返回 1,000 个 key，要分页，几万个文件几十次调用，没问题。\n   - 海量对象（上亿）：list 太慢太贵。用 **S3 Inventory**（定期生成的对象清单报告）或者**表格式**（Iceberg / Delta）的元数据快照，直接拿清单，不用逐个 list。\n2. **记录每个文件的身份**：路径 + **etag** + 大小 + 修改时间 + Parquet 的 row group 信息（读 footer 得到每个 row group 的行数和字节数）。\n3. 清单写进账本的同时就切成 unit。一个 unit 指向**清单里的确定范围**（文件 + row group 列表）。\n4. 作业期间，源文件**不应被改写**；如果某个文件的 etag 在处理时和清单不一致，说明被改了，这个 unit 标 `stale` 进入报告，不悄悄处理新内容。\n\n**新来的文件怎么办**：\n- 不混进这个作业。作业结束后，**用清单对比当前状态**，找出作业期间新增 / 变化的文件，走增量。\n- 日常的增量走**事件通知**：S3 Event Notifications 把对象创建事件发到 SQS / SNS / EventBridge，由增量 worker 消费。事件是 at-least-once、可能乱序、偶尔丢，所以**事件只当触发信号，最终要靠定期对账（对比清单）兜底**。\n\n**什么时候用事件通知 vs 清单**：\n- 一次性大回填：**清单**，因为需要一个确定的、可对账的集合。\n- 持续的小增量：**事件通知** + 定期对账。\n- 两者同时存在时：回填用清单，事件通知期间产生的增量**按 `doc_id + content_hash` 去重**，并且新模型版本的增量要**同时写新旧两个 index**（a4 的双写），避免切换时缺最近的数据。\n\n**反问一句：** 你们的源 Parquet 是只追加的，还是会被覆盖 / 重写（比如定期 compaction）？如果会被重写，etag 会变，清单就要和表格式的 snapshot id 绑定。",
+   "en": "First, what a backfill job needs: the input to process must be a fixed set. Otherwise you can't answer whether we're done or whether we missed anything.\n\nSo we freeze a manifest at planning. Getting the list: at small scale, tens of thousands of files, just list the prefix; S3 ListObjectsV2 returns at most 1,000 keys per call and paginates, so tens of calls, fine. At huge scale, hundreds of millions of objects, listing is slow and costly, so use S3 Inventory, the periodic object listing report, or a table format like Iceberg or Delta whose metadata snapshot gives the file list directly. Record each file's identity: path, etag, size, modified time and the Parquet row group information from the footer, rows and bytes per row group. Write the manifest and cut the units at the same time; each unit points to a deterministic range in the manifest, files plus row groups. During the job, source files shouldn't be rewritten; if a file's etag at processing time differs from the manifest, it was modified, so that unit is flagged stale in the report instead of quietly processing new content.\n\nNew files: they don't mix into this job. After it finishes, compare the manifest against the current state to find files added or changed during the job, and process them incrementally. Routine increments use event notifications: S3 Event Notifications send object-created events to SQS, SNS or EventBridge for an incremental worker. Events are at-least-once, may be out of order and occasionally lost, so events are only a trigger, and periodic reconciliation against a listing is the backstop.\n\nWhen to use which: a one-time large backfill uses a manifest, because we need a fixed, reconcilable set; continuous small increments use event notifications plus periodic reconciliation. When both coexist, the backfill uses the manifest, increments produced meanwhile are deduplicated by doc id and content hash, and increments for the new model version are written to both old and new indexes, the dual write from the vector search design, so the cutover isn't missing the latest data.\n\nA question back: are your source Parquet files append-only, or overwritten and rewritten, for example by periodic compaction? If they're rewritten, etags change, and the manifest has to be tied to the table format's snapshot id."
+  },
+  {
+   "tag": "设计",
+   "q_zh": "断点续跑和幂等怎么设计？worker 挂了、网络分区、推测执行产生了重复写，怎么保证结果对？",
+   "q_en": "How do you design resume and idempotency? What if a worker dies, the network partitions, or speculative execution writes twice?",
+   "zh": "**核心思想：把「重做」当成常态，让重做无害。**\n\n**三个要素**：\n1. **确定的输入**：unit 指向冻结快照里的确定范围。同一个 unit 无论谁来做，输入相同。\n2. **确定的输出**：输出 key = `model_version/unit_id.parquet`。同一个 unit 无论做几次，写的是**同一个对象**。\n3. **账本里的状态机**：`pending → leased → done`，加上 `failed` 和 `dead`。\n\n**租约（lease）怎么防「谁都不做」和「两个人同时做」**：\n- 领 unit：`UPDATE ... SET state='leased', owner=W, expiry=now()+5min WHERE state='pending' OR (state='leased' AND expiry < now())`，在 Postgres 里配合 `FOR UPDATE SKIP LOCKED`，同一时刻只有一个 worker 拿到。\n- worker 每 30 秒心跳续租。节点挂了，心跳停，租约过期，别人就能接手。\n- 租约时长取心跳间隔的好几倍（比如心跳 30 秒、租约 5 分钟），既不会因为一次心跳抖动就误判，也不会让死掉的 worker 占着 unit 太久。\n\n**几种异常的 trace**：\n- **worker 被抢占 / 挂了**：租约 5 分钟后过期，另一个 worker 领走，从头做，损失 ≤ 250 秒。\n- **网络分区**（worker 其实活着）：它仍在做 unit 4711，租约已被 W2 接手。两个都会写 `4711.parquet`，内容相同（同样输入、同样模型；GPU 浮点有极小差异也无所谓，下游按版本导入、余弦几乎相同）。后写的覆盖先写的，对象 PUT 是原子的，读者要么看到旧的完整对象，要么新的。账本的 `done` 更新带条件 `WHERE state != 'done'`，只记一次。\n- **推测执行**：同上，是被设计出来的重复，所以输出幂等是前提。\n- **写 Parquet 写到一半挂了**：对象存储的 PUT（或 multipart 完成）之前，这个 key 不可见 —— 没有半成品文件，读者看不到。（S3 现在是强一致的，写后即读。）账本里没有 done，就会被重做。\n- **账本挂了**：账本是单点，要用托管 Postgres / DynamoDB 多 AZ；账本数据很小，每个 unit 的完成状态也可以从 staging 里的输出文件反推（扫描已存在的输出 key + 它里面的 row_count），作为灾后重建。\n\n**为什么框架的重试不够**：Ray / Spark 能重试**失败的单个任务**，但**驱动程序挂了**、集群整体重启、你想暂停三天再继续，框架里的状态就没了。账本在框架之外，作业才真正可续。\n\n**和 exactly-once 的区别**：我们做的是 at-least-once 的处理 + 幂等的结果，不追求「处理恰好一次」（分布式里很贵，而且这里没必要）。\n\n**监控**：重试次数分布、租约过期次数（反映节点稳定性）、重复写同一个 key 的次数、`done` 条件更新失败的次数、死信。\n\n**反问一句：** 你们的下游（向量库）导入是不是按主键幂等的？如果不是，我们就要在装载这一层加一层去重。",
+   "en": "The core idea: treat redoing as the normal case, and make it harmless.\n\nThree ingredients. Deterministic input: a unit points to a deterministic range in the frozen snapshot, so whoever does it sees the same input. Deterministic output: the key is model version plus unit id, so doing a unit several times writes the same object. And a state machine in the ledger: pending, leased, done, plus failed and dead.\n\nHow leases prevent nobody doing it and two people doing it at once. To claim: update the row to leased with the owner and an expiry of now plus 5 minutes, where it's pending or its lease has expired, combined with SKIP LOCKED in Postgres, so exactly one worker gets it at a time. The worker heartbeats every 30 seconds to extend. If the node dies, the heartbeat stops, the lease expires, and someone else takes over. The lease expiry should be several heartbeat intervals long.\n\nTraces of the abnormal cases. A worker is preempted or dies: the lease expires after 5 minutes, another worker takes it and starts over, losing at most 250 seconds. A network partition, where the worker is alive: it keeps working on unit 4711 while W2 has taken the lease. Both write the same key with the same content; tiny floating point differences on GPUs don't matter, since downstream imports by version and the cosine is practically identical. The later write overwrites the earlier one, an object PUT is atomic so a reader sees either the old complete object or the new one, and the ledger's done update has a condition, where state isn't done, so completion is recorded once. Speculative execution: the same, a designed duplicate, which is why idempotent output is a prerequisite. A crash while writing Parquet: the key isn't visible until the PUT or multipart completion, so there's no half-written file; S3 is strongly consistent now, read after write. With no done in the ledger, the unit gets redone. If the ledger itself fails: it's a single point, so use a managed multi-AZ Postgres or DynamoDB; the data is small, and as a disaster recovery path, completion can be reconstructed by scanning existing output keys and their row counts in staging.\n\nWhy framework retries aren't enough: Ray and Spark retry individual failed tasks, but if the driver dies, the cluster restarts, or you want to pause for three days, the framework's state is gone. A ledger outside the framework makes the job truly resumable. And the difference from exactly-once: we do at-least-once processing with idempotent results, not exactly-once processing, which is expensive in distributed systems and unnecessary here. To monitor: retry count distribution, lease expiries, which reflect node stability, duplicate writes of the same key, failed conditional done updates, and dead-letters. And a question back: is your downstream import idempotent by primary key? If not, we need a dedup layer at loading."
+  },
+  {
+   "tag": "取舍",
+   "q_zh": "Spark、Ray Data、Beam / Dataflow 怎么选？哪个更适合这个批量推理？",
+   "q_en": "Spark, Ray Data, Beam on Dataflow: how do you choose for this batch inference job?",
+   "zh": "**先说我的判断标准**：这个作业的瓶颈是**让 GPU 一直有活干**。所以我看四件事：模型怎么常驻、CPU / GPU 阶段能不能流水线、有没有背压、拖尾怎么处理。\n\n**Spark**\n- 优点：最成熟的批 ETL，读 Parquet、分区、shuffle 都强；你的团队多半已经有；GPU 感知调度（Spark 3 起支持资源调度，每个 task 可以申请 GPU）。\n- 做批推理的写法：`mapInPartitions` / pandas UDF，在其中加载模型。\n- 缺点：分区通常是**静态**划分，倾斜明显；每个 task 加载一次模型，task 多了加载开销大（可以用每个 executor 缓存模型缓解）；读 / 分词和 GPU 前向在同一个 task 里**串行**，GPU 经常等 CPU，除非你自己搞流水线。\n- 适合：已经在 Spark 上、规模不大、对 GPU 利用率没那么苛刻。\n\n**Ray Data**\n- 优点：为 ML 批推理设计 —— `map_batches` 配 **actor 池**（模型常驻在 GPU actor 里）；**流式执行**，CPU 阶段（读、分词）和 GPU 阶段并行，**内建背压**；资源按阶段声明（CPU 阶段要 CPU，GPU 阶段要 `num_gpus=1`）；按数据大小动态拆 block。\n- 缺点：生态不如 Spark 成熟；作业级的续跑要自己做（所以我加了账本）；大规模时要自己关注集群稳定性。\n- 适合：GPU 密集的批推理，**我的默认选择**。\n\n**Beam + Dataflow**\n- 优点：Beam 的 `RunInference` 变换对模型推理有现成支持；Dataflow 托管、自动扩缩，有**动态工作再平衡**（dynamic work rebalancing）—— 这直接对着拖尾问题；支持 GPU。\n- 缺点：绑定云厂商（Dataflow）；GPU 机型和调度的灵活度不如自己的 K8s；调试没那么直观。\n- 适合：已经在 GCP、想要托管。\n\n**自己用 K8s Job / Argo + 账本**：最灵活，你完全控制切分、租约和重试；缺点是要自己写 worker 和 pipeline。其实我在设计里已经**自己做了账本和拉取式调度**，框架只负责一个 worker 里的流水线。\n\n**我的选择和理由**：Ray Data（或同类）做 worker 内的流水线 + 自己的账本做作业级调度和续跑。**框架的选择不是关键，关键是：切小、拉取式、幂等、token 预算。** 面试时别陷入「哪个框架最好」的争论，说清楚我要的四个能力，再对应到框架。\n\n**反问一句：** 你们团队现在 GPU 批处理跑在哪个平台上？切换成本比框架本身的优劣更重要。",
+   "en": "My criterion first: the bottleneck of this job is keeping the GPUs busy. So I look at four things: how the model stays resident, whether the CPU and GPU stages can be pipelined, whether there's backpressure, and how the tail is handled.\n\nSpark. Pros: the most mature batch ETL, strong at reading Parquet, partitioning and shuffles; your team probably has it; GPU-aware scheduling since Spark 3, where tasks can request GPUs. For batch inference you write mapInPartitions or a pandas UDF and load the model inside. Cons: partitions are usually statically assigned, so skew shows; each task loads the model, which costs when there are many tasks, mitigated by caching per executor; and reading and tokenizing run serially with the GPU forward pass inside one task, so the GPU often waits on the CPU unless you build your own pipeline. Fits when you're already on Spark, the scale is moderate and GPU utilization isn't critical.\n\nRay Data. Pros: designed for ML batch inference, map batches with an actor pool where the model stays resident in GPU actors; streaming execution with the CPU stage and GPU stage running in parallel and built-in backpressure; resources declared per stage, CPUs for reading and one GPU for the model stage; and dynamic block splitting by data size. Cons: a less mature ecosystem than Spark; job-level resume you build yourself, which is why I add a ledger; and at large scale you watch cluster stability. It's my default for GPU-heavy batch inference.\n\nBeam on Dataflow. Pros: Beam's RunInference transform has ready support for model inference; Dataflow is managed with autoscaling and dynamic work rebalancing, which targets the tail problem directly, and supports GPUs. Cons: tied to a cloud vendor; less flexibility in GPU types and scheduling than your own Kubernetes; debugging is less direct. It fits if you're already on GCP and want managed.\n\nOr Kubernetes Jobs or Argo plus a ledger: most flexible, you fully control splitting, leases and retries, but you write the worker and pipeline. In my design I already built the ledger and pull-based scheduling myself, and the framework only handles the pipeline inside one worker.\n\nMy choice: Ray Data or similar for the pipeline within a worker, and my own ledger for job-level scheduling and resume. The framework isn't the key; the key is small units, pulling, idempotency and token budgets. In an interview I'd avoid arguing which framework is best, state the four capabilities I need and map them to the options. A question back: where does your team run GPU batch processing today? Switching cost matters more than the frameworks' relative merits."
+  },
+  {
+   "tag": "设计",
+   "q_zh": "输入输出的存储格式怎么选？Parquet 按什么分区？row group 多大？小文件怎么办？",
+   "q_en": "How do you choose storage formats for input and output? How to partition Parquet, what row group size, and what about small files?",
+   "zh": "**为什么 Parquet**：列式存储。回填这个作业只需要 `doc_id` 和 `text` 两列，源表可能有几十列（标题、作者、时间、标签……）。列式让你**只读用到的两列**，行式（JSON / CSV）必须读整行。同一列类型相同，压缩率高；每个 row group 带 min / max 统计，能做谓词下推。\n\n**输入侧怎么读**：\n- **row group 是读取和切分的最小单位**。一个 row group 解压后通常 128 MB 到 1 GB（取决于写入时的设置）。\n- 规划器读每个文件的 **footer**（只读文件尾部元数据，不读数据），得到每个 row group 的行数和字节数，用来估 token（字节 ÷ 约 4）和切 unit。**不用把 2 TB 读一遍来规划。**\n- 一个 unit = 若干个 row group（约 200 MB 文本）。如果单个 row group 太大（比如 2 GB），它自己就是一个 unit，这时要考虑切得更细，或者在 worker 里用 `iter_batches` 流式读，**不整个解压进内存**。\n- 如果输入文件里 row group 特别小（几千行），元数据开销大；要先做一次输入侧的 compaction。\n\n**输入分区**（如果有机会改的话）：按租户 / 来源分区有利于**按租户优先级**排序 unit；按日期分区没有用，回填不按时间选数据。\n\n**输出侧**：\n- **每个 unit 一个 Parquet 文件**（约 10 万条 × 1.5 KB ≈ 150 MB）。大小适中，既不是 10 亿个小文件，也不是一个巨大文件。\n- 路径：`model_version/unit_id.parquet`，**确定的**，幂等。\n- 列：`doc_id`（主键）、`model_version`、`embedding`（fp16，768 维，存成定长数组或二进制）、`content_hash`、`n_tokens`、`truncated`。**fp16 比 fp32 省一半**：1.5 TB 对 3 TB；检索精度几乎无损（a4 里还会量化到 int8）。\n- 压缩：向量是浮点，压缩率有限（常常只能压一点点），所以输出 Parquet 用 zstd / snappy 低成本压缩即可，不值得为压缩率花 CPU。\n\n**小文件问题**：输出一万个 150 MB 的文件是 OK 的。**如果把 unit 切得太小**（比如每 unit 10 MB），输出就是几十万个小文件，导入时打开文件的开销会超过读数据。所以 unit 大小要同时服务「调度」和「输出文件大小」，这是 5,000 万 tokens 的另一个理由。\n\n**对比**：A：每条文档一个对象 / JSON 行，10 亿个小对象，list 和请求成本爆；B：列式 + 一个 unit 一个文件 + 确定路径，对象数一万。\n\n**反问一句：** 你们的源表是 Parquet 原生的，还是 Iceberg / Delta 之类的表格式？后者能直接给快照和文件清单。",
+   "en": "Why Parquet: it's columnar. This job needs only two columns, doc id and text, while the source table may have dozens, title, author, time, tags. Columnar lets us read only the two we need; row formats like JSON or CSV read whole rows. Same-typed columns compress well, and each row group has min and max statistics enabling predicate pushdown.\n\nReading the input. A row group is the smallest unit of reading and splitting, usually 128 megabytes to 1 gigabyte decompressed depending on the writer's settings. The planner reads each file's footer, just the metadata at the end of the file, not the data, to get rows and bytes per row group, used to estimate tokens, bytes over about 4, and to cut units. We never read the 2 terabytes just to plan. A unit is a few row groups, about 200 megabytes of text. If a single row group is huge, say 2 gigabytes, it's a unit by itself, and then we cut finer or stream it in the worker with iter batches instead of decompressing it all into memory. If input row groups are tiny, thousands of rows, metadata overhead is large and we compact the input first. If we could choose input partitioning: by tenant or source helps order units by tenant priority; date partitioning doesn't help, since a backfill doesn't select by time.\n\nOutput: one Parquet file per unit, about 100 thousand documents times 1.5 kilobytes, roughly 150 megabytes: not a billion small files and not one giant file. The path is model version slash unit id, deterministic, so it's idempotent. Columns: doc id as key, model version, the embedding in fp16 with 768 dimensions as a fixed-size list or binary, content hash, token count and a truncated flag. fp16 halves the size, 1.5 terabytes versus 3, with almost no loss in retrieval accuracy; the vector store will quantize further anyway. Compression: floats compress poorly, so light zstd or snappy is enough, not worth CPU for ratio.\n\nSmall files: ten thousand files of 150 megabytes is fine. If we cut units too small, say 10 megabytes each, we'd get hundreds of thousands of small files, and opening files would cost more than reading them during import. So unit size serves both scheduling and output file size, another reason for 50 million tokens. The contrast: one object or JSON line per document means a billion small objects and explosive listing and request costs; columnar, one file per unit and deterministic paths means ten thousand objects. A question back: is your source native Parquet, or a table format like Iceberg or Delta? The latter gives snapshots and file lists directly."
+  },
+  {
+   "tag": "取舍",
+   "q_zh": "写向量库时怎么做背压？为什么不直接 upsert，bulk import 又有什么坑？",
+   "q_en": "How do you apply backpressure when writing to the vector store, why not just upsert, and what are the pitfalls of bulk import?",
+   "zh": "**先算为什么不能直接 upsert**：\n- 回填吞吐：10^9 ÷ 108,000 s ≈ **9,300 vec/s**，持续 30 小时。\n- a4 的向量库：稳态约 500 vec/s、突发 5,000 vec/s。\n- 就算限速到 5,000 vec/s，也要 10^9 ÷ 5,000 = 2 × 10^5 s ≈ **55 小时 > 48h SLA**。\n- 而且每条 upsert 都进可变段、触发封段和合并，写放大约 4，在线查询的 CPU 和 IO 被抢。\n- **结论**：不是限速不限速的问题，是这条路径的容量根本不够。\n\n**Bulk import 怎么做**：\n1. GPU 输出写到 staging（对象存储 Parquet）。\n2. Bulk Loader 读 staging，按向量库的分片规则（a4 里是 tenant → shard 或 id 哈希）重新分桶，直接构建不可变 segment（或调用引擎的批量导入接口），上传到对象存储，登记进元数据库。\n3. 全部装载完 + 校验通过后，切 alias 让新 index version 生效。\n4. 整个过程中，在线索引一直在服务，**没有被动过**。\n\n**背压（三层）**：\n- **worker 内部**：CPU 阶段 → GPU 阶段 → 写阶段之间都是**有界队列**。下游慢，上游阻塞，内存不涨。\n- **作业层**：对象存储吞吐很高，staging 几乎不是瓶颈；但要限制「已写出但未装载」的数据量（比如不超过 2 TB），不然装载落后太多，staging 堆积、对象存储成本涨，作业整体要等装载。装载落后超过阈值，GPU 暂停领新 unit。\n- **装载层**：Bulk Loader 按向量库的反馈 AIMD 调速 —— 观察导入延迟、构建队列、查询 p99；一切正常就缓慢加并发，越线就砍半。\n\n**Bulk import 的坑**：\n1. **构建吞吐**：10 亿条 HNSW 构建要很多 CPU 小时（a4 的 Builder）。装载吞吐可能比 GPU 慢，所以 **12 小时的装载 + 校验窗口**要预留，也要对 Builder 的算力做规划。\n2. **版本隔离**：新 index version 的数据不能和旧版本混；导入前先创建好新 version，导入失败要整体可丢弃重来。\n3. **去重 / 覆盖**：同一个 `doc_id` 如果在输出里出现两次（重复写、推测执行），导入要按 doc_id 去重（取任意一份，内容相同）。\n4. **作业期间的增量**：这期间旧版本在继续接新写入，新文档要**双写**到新版本（a4 的做法），否则新版本缺最近的数据。\n5. **校验在装载后**：行数对账、抽样余弦、检索评测，通过才切。\n\n**对比**：A：upsert + 限速，路径容量不够，55 小时；B：staging + bulk import + 自适应装载，GPU 速度和向量库速度解耦，切换前对在线零影响。",
+   "en": "First, why not just upsert. The backfill throughput is 10 to the 9 over 108,000 seconds, about 9,300 vectors a second, for 30 hours. The vector store from the search design handles about 500 a second steady and 5,000 in bursts. Even rate limited to 5,000, that's 10 to the 9 over 5,000, 2 times 10 to the 5 seconds, about 55 hours, over the 48 hour SLA. And every upsert goes into the mutable segment and triggers sealing and merging with about 4 times write amplification, stealing CPU and IO from online queries. So it isn't a question of rate limiting or not; that path simply lacks the capacity.\n\nHow bulk import works. GPU output goes to staging, Parquet in object storage. The bulk loader reads staging, re-buckets by the store's sharding rule, tenant to shard or id hash in the search design, builds immutable segments directly or calls the engine's bulk import interface, uploads them to object storage and registers them in the metadata store. After everything is loaded and verified, we flip the alias to make the new index version live. Throughout, the online index keeps serving, untouched.\n\nBackpressure in three layers. Inside a worker: bounded queues between the CPU stage, GPU stage and write stage, so a slow downstream blocks upstream and memory doesn't grow. At the job level: object storage has high throughput so staging is rarely the bottleneck, but we cap the amount written but not yet loaded, say 2 terabytes, otherwise loading falls far behind, staging piles up, storage cost grows and the whole job waits for loading; if loading lags beyond the threshold, GPUs pause claiming new units. At the loader: it adapts with AIMD to the store's feedback, import latency, build queue and query p99, slowly adding concurrency when healthy and halving when a line is crossed.\n\nPitfalls of bulk import. One, build throughput: building HNSW for a billion vectors takes many CPU-hours on the builders, and loading may be slower than the GPUs, so reserve the 12 hour load and verification window and plan builder capacity. Two, version isolation: the new version's data must not mix with the old, and a failed import must be discardable as a whole. Three, dedup: if a doc id appears twice in the output, from duplicate writes or speculation, the import dedups by doc id, taking any copy since they're identical. Four, increments during the job: the old version keeps taking new writes, so new documents must be dual-written to the new version, otherwise it misses the latest data. Five, verification after loading: row count reconciliation, a sampled cosine against online, and retrieval evaluation, and only then cut over.\n\nThe contrast: upsert plus rate limiting, where the path's capacity is insufficient and takes 55 hours, versus staging plus bulk import plus adaptive loading, which decouples GPU speed from vector store speed and has zero online impact before the cutover."
+  },
+  {
+   "tag": "运维",
+   "q_zh": "和在线推理共用 GPU 的话，怎么做到「低优先级填谷」又不影响在线？抢占发生时回填怎么办？",
+   "q_en": "If you share GPUs with online inference, how do you fill the valleys at low priority without hurting online, and what does the backfill do when preempted?",
+   "zh": "**先说为什么不能同一张卡混跑**：\n- 一张 GPU 上多个进程，要么时间片轮转，要么并发 kernel，都会互相影响。\n- 批处理为了吞吐用大 batch（6.4 万 tokens），一个 kernel 跑得久；在线请求的 kernel 要排在后面，**在线 p99 被拉长**。\n- 显存也要共享：在线副本的 KV cache / 模型权重要留足；批处理多占一点，在线就 OOM。\n- MIG（A100 / H100 支持）可以做硬件隔离的切分，但切出来的小实例算力小，对大批量吞吐不划算，也要重新配置分区，不灵活。\n\n**做法：借整机，不混卡**\n\n1. **独立节点池 + 低优先级**：回填 pod 用低 PriorityClass，在独立的节点池里跑；可用 spot / 抢占式实例以降成本。\n2. **夜里借在线的整机**：在线 fleet 夜里流量降到白天的 1/3 到 1/5，空出一部分**整台机器**；调度器把这些机器借给回填（给节点打标签 / 污点，回填 pod 容忍）。\n3. **白天还回去**：流量回升，在线的扩容信号（pending tokens / KV 占用，a1 的做法）触发，调度器**抢占**回填 pod，机器还给在线。\n4. **在线有下限**：无论回填多想要，在线的最小副本数不动；回填只能用「超过下限的富余」。\n\n**被抢占时回填怎么办**：\n- 被抢占 = pod 收到 SIGTERM，有一个宽限期（比如 30 秒）。\n- worker 收到信号：**停止领新 unit**，当前 unit 如果在宽限期内能完成就完成，不能就放弃。\n- 放弃的 unit：租约很快过期，被别的 worker 重新领走，**损失 ≤ 250 秒 GPU 时间**。\n- 这是为什么 unit 要小、要幂等：抢占对回填是**常规事件**，不是故障。\n- 回填的 worker 要**优雅退出**，别留下半个输出文件（对象 PUT 是原子的，所以不会留半成品）。\n\n**算一下借来的算力够不够**：需要约 694 GPU 小时。假设在线 fleet 有 16 台 × 8 卡 = 128 张，夜里有 50% 空闲 = 64 张，每晚约 8 小时 → 每晚 512 GPU 小时。两个晚上约 1,000 GPU 小时，**够**（假设）。但 SLA 是 48 小时，夜间窗口是断续的，所以**只靠借是不稳的**，要有一小批专用 / spot 机器兜底。\n\n**监控**：被抢占次数和损失的 GPU 时间；在线 TTFT / p99 在借机和还机前后的对比；借来的机器数量随时间的曲线；回填 ETA 和夜间窗口的对应关系。\n\n**反问一句：** 你们的在线流量夜里能降到多少？如果夜里只降 20%，借不到多少，就要专用池。",
+   "en": "Why not mix on one card. Multiple processes on one GPU either time-slice or run kernels concurrently, and they affect each other. A batch job uses big batches for throughput, 64 thousand tokens, so a kernel runs long, and online request kernels queue behind it, lengthening online p99. GPU memory is shared too: the online replica's weights and KV cache need room, and if the batch takes more, online hits OOM. MIG on A100 or H100 gives hardware-isolated slices, but small slices have little compute and don't pay off for big-batch throughput, and repartitioning isn't flexible.\n\nWhat I do: borrow whole machines, don't mix cards. A separate node pool with low priority: backfill pods use a low PriorityClass, possibly on spot instances for cost. At night, borrow whole online machines: the online fleet drops to a third or a fifth of daytime traffic, freeing whole machines, which the scheduler lends to the backfill using node labels or taints the backfill pods tolerate. In the morning, give them back: when traffic rises, the online scaling signals, pending tokens and KV usage from the inference service design, fire and the scheduler preempts backfill pods, returning the machines. Online has a floor: whatever the backfill wants, online's minimum replicas don't move, and the backfill uses only the surplus above that.\n\nWhen preempted: the pod gets SIGTERM and a grace period, say 30 seconds. The worker stops claiming new units, finishes the current one if it can within the grace period and abandons it otherwise. An abandoned unit's lease expires quickly and another worker claims it, losing at most 250 seconds of GPU time. That's why units are small and idempotent: preemption is a routine event for the backfill, not a failure. The worker exits gracefully, and since an object PUT is atomic there are no half-written files.\n\nIs borrowed capacity enough? We need about 694 GPU-hours. Suppose the online fleet is 16 nodes of 8, 128 GPUs, with 50 percent idle at night, 64 GPUs, for about 8 hours a night, 512 GPU-hours a night. Two nights give about 1,000 GPU-hours, enough, as an assumption. But the SLA is 48 hours and the night windows are intermittent, so relying only on borrowing is unstable, and a small dedicated or spot pool should be the backstop.\n\nTo monitor: preemption counts and lost GPU time; online TTFT and p99 before and after borrowing and returning; the number of borrowed machines over time; and how backfill ETA lines up with night windows. A question back: how low does your online traffic go at night? If it drops only 20 percent, there's little to borrow and you need a dedicated pool."
+  },
+  {
+   "tag": "运维",
+   "q_zh": "线上跑着跑着有 worker 被 OOMKilled 或者报 CUDA out of memory，你怎么查？",
+   "q_en": "In production some workers get OOMKilled or raise CUDA out of memory. How do you investigate?",
+   "zh": "**第一步：先分清是哪一种 OOM**，因为三种的证据和修法都不同。\n\n1. **容器被 OOMKilled**（K8s 里 pod 的 `lastState.terminated.reason = OOMKilled`，退出码 137）：这是**主机内存**超了容器的 limit。\n   - 看：worker 的内存曲线是不是在读一个大 row group 的时候陡升；有没有同时持有多个 unit 的数据；CPU 阶段到 GPU 阶段之间的队列有没有界。\n   - 修：`iter_batches` 流式读；给队列设上界；降低单个 worker 的并发；或者给这类 pod 更大的 memory limit / 高内存机型。\n2. **CUDA out of memory**（Python 异常，进程还活着，能捕获）：这是**显存**不够。\n   - 看：出错那个 batch 的 token 总数（含 padding）和最大长度；日志里记 `torch.cuda.max_memory_allocated()` 的峰值；是不是总在长文档出现的时候。\n   - 修：token 预算调小；先排序；省显存的 attention；拆半重试。\n3. **同一个 unit 反复 OOM**：账本里 `attempt` 一直涨。\n   - 看：这个 unit 里有没有超长文档、异常行（比如一条 500 MB 的文本）；用同一份输入在本地复现。\n   - 修：定位到 doc_id，进死信，不让它阻塞；上游数据清洗。\n\n**第二步：用账本和指标找规律，不要逐个 pod 看**\n- OOM 是**均匀发生**还是集中在某类 unit（某个来源、某个租户）？集中 → 数据问题；均匀 → 参数问题。\n- OOM 的 batch 的 token 数分布：是不是都接近预算上限？\n- 同一个 worker 反复 OOM 还是不同 worker？同一个 → 这台机器有问题（显存被别的进程占了、显存碎片）。\n\n**第三步：让 OOM 变成可恢复的事件**（比事后排查更重要）\n- 捕获 CUDA OOM → 清缓存 → batch 拆半重跑 → 单条还不行就进死信，记 doc_id 和长度。\n- 记 OOM 计数、拆分次数、死信数，作为指标；**OOM 率超过 0.1% 的 unit 比例**告警。\n- 峰值显存接近上限（比如 > 90%）的 worker 预警，在真正爆之前调参数。\n\n**30 秒版**：先看是主机 OOM 还是显存 OOM；显存 OOM 看 batch 的 token 数和最大长度，修成 token 预算 + 排序 + 拆半重试；主机 OOM 看有没有整文件读入和队列无界；反复 OOM 的 unit 定位到文档进死信。\n\n**对比**：A：每次 OOM 加内存重来，下次换个文档又爆；B：把 OOM 当成会发生的事，有预算、有拆分、有死信、有指标。",
+   "en": "Step one: separate which OOM it is, because the evidence and the fixes differ. First, a container OOMKilled: in Kubernetes the pod's last state shows reason OOMKilled, exit code 137. That's host memory exceeding the container limit. Look at the worker's memory curve: does it spike when reading a big row group, does it hold several units' data at once, is the queue between the CPU and GPU stages bounded? Fix with iter batches streaming, a bounded queue, lower concurrency per worker, or a bigger memory limit or high-memory node type for that kind of pod. Second, CUDA out of memory: a Python exception, the process is alive and can catch it. That's GPU memory. Look at the token total including padding and the maximum length of the failing batch, log the peak from max memory allocated, and check whether it always happens with long documents. Fix with a smaller token budget, sorting first, memory-efficient attention and split-in-half retry. Third, the same unit OOMs repeatedly: the attempt count in the ledger keeps rising. Look for very long documents or abnormal rows, like a single 500 megabyte text, and reproduce locally with the same input. Fix by finding the doc id, sending it to dead-letter, and cleaning upstream.\n\nStep two: use the ledger and metrics to find patterns rather than looking pod by pod. Is OOM uniform or concentrated in certain kinds of units, a source or a tenant? Concentrated means a data problem, uniform means a parameter problem. What's the token distribution of OOM batches, all near the budget limit? And is it the same worker repeatedly or different ones? The same worker means that machine has a problem, like memory held by another process or fragmentation.\n\nStep three, and more important than after-the-fact debugging: make OOM a recoverable event. Catch CUDA OOM, clear the cache, split the batch in half and rerun, and if a single document still fails, send it to dead-letter with its id and length. Track OOM count, split count and dead-letter count as metrics, and alert when the share of units with an OOM rate over 0.1 percent grows. Warn on workers whose peak GPU memory exceeds, say, 90 percent, so we tune before it breaks.\n\nThe 30-second version: first check host OOM versus GPU OOM; for GPU OOM look at the batch's tokens and max length and fix with a token budget, sorting and split-retry; for host OOM check for whole-file reads and unbounded queues; and locate repeatedly failing units down to the document and dead-letter it. The contrast: adding memory and rerunning each time, then the next document blows up again, versus treating OOM as something that will happen, with a budget, splitting, dead-letter and metrics."
+  },
+  {
+   "tag": "原理",
+   "q_zh": "worker 数 / GPU 数怎么算？30 秒版：每一步的假设是什么，单卡吞吐从哪来，什么时候会算错？",
+   "q_en": "How do you compute the number of workers or GPUs? Give the 30-second version: what's assumed at each step, where does per-GPU throughput come from, and when does the estimate go wrong?",
+   "zh": "**30 秒版（背下来）**：「总 token 数 ÷ 单卡吞吐 ÷ 时间窗口，再留余量。」\n\n**逐步，每一步写出假设**：\n1. **总 token** = 文档数 × 平均长度 = 10^9 × 500 = **5 × 10^11**。（平均长度是假设，要从快照里抽样统计；注意长尾，平均数会掩盖超长文档的 attention 开销。）\n2. **窗口**：SLA 48h − 缓冲（拖尾 / 重跑 6h）− 装载校验（12h）= **30h = 108,000 s**。\n3. **集群吞吐** = 5 × 10^11 ÷ 108,000 ≈ **4.6 × 10^6 tokens/s**。\n4. **单卡吞吐**（这是最不确定的一步）：\n   - 估算：模型参数 P = 3.35 亿，每 token 前向约 2P ≈ 6.7 × 10^8 FLOP；H100 BF16 稠密峰值约 989 TFLOPS；有效利用率假设 15%（padding、attention、分词、IO 等待都吃掉了）→ 148 TFLOPS ÷ 6.7 × 10^8 ≈ **2.2 × 10^5 tokens/s**，取 2 × 10^5。\n   - **实测**：拿一张卡 + 真实数据跑 10 分钟，量 tokens/s。公式只用来量级判断，真正的数靠实测。\n5. **卡数** = 4.6 × 10^6 ÷ 2 × 10^5 ≈ **23**。\n6. **余量 15%**（失败重试、慢节点、倾斜残余）→ 约 27，按整机 **4 台 × 8 = 32**。\n7. 总 GPU 小时 = 5 × 10^11 ÷ 2 × 10^5 ÷ 3,600 ≈ **694**，用来算成本和能不能靠借机器完成。\n\n**「worker 数」和「GPU 数」的区别**：一个 worker = 一个 GPU actor（一张卡一个进程），所以 worker 数 = GPU 数 = 32。CPU 阶段的并行度另算：32 张卡每秒消化 6.4 × 10^6 tokens，分词假设每核 20 万 tokens/s → 至少 32 核，实际每台配 32–64 核。\n\n**什么时候会算错**：\n- **单卡吞吐估高了**：忽略 padding 浪费（随机 batch 可能只有 28% 的有效 token）、attention 的 L² 开销（长文档）、数据加载等待。修正：排序减少 padding，测真实分布。\n- **平均长度估错**：抽样偏了；或者没算上被切块（chunk）后增加的 token。\n- **CPU 成了瓶颈**：GPU 利用率低、CPU 满，加卡没用，要加核。\n- **忽略了拖尾**：理论上 30 小时，实际 36 小时。所以窗口里留了缓冲。\n- **忽略了下游**：向量库装载才是瓶颈。\n\n**反问一句：** 你们的模型多大、最长支持多长？这两个数决定了单卡吞吐和 OOM 风险，我想先确认它们再把卡数定下来。",
+   "en": "The 30-second version to memorize: total tokens over per-GPU throughput over the time window, plus headroom.\n\nStep by step, each with its assumption. One, total tokens: documents times average length, 10 to the 9 times 500, 5 times 10 to the 11. Average length is an assumption to sample from the snapshot, and note the long tail, since an average hides the attention cost of very long documents. Two, the window: 48 hours minus a 6 hour buffer for tail and reruns minus 12 hours for loading and verification, 30 hours, 108,000 seconds. Three, cluster throughput: 5 times 10 to the 11 over 108,000, about 4.6 million tokens a second. Four, per-GPU throughput, the least certain step. Estimate: parameters P of 335 million, so about 2P, 6.7 times 10 to the 8 flops per token; an H100 does about 989 teraflops dense BF16; assume 15 percent effective utilization, because padding, attention, tokenization and IO waits eat the rest, so 148 teraflops over 6.7 times 10 to the 8 is about 2.2 times 10 to the 5 tokens a second, and I take 200 thousand. Then measure: one GPU with real data for ten minutes. The formula gives the order of magnitude and the real number comes from measurement. Five, GPU count: 4.6 million over 200 thousand, about 23. Six, 15 percent headroom for retries, slow nodes and leftover skew, about 27, rounded to whole machines, 4 nodes of 8, 32. Seven, total GPU-hours: 5 times 10 to the 11 over 200 thousand over 3,600, about 694, used for cost and for whether borrowed capacity is enough.\n\nWorkers versus GPUs: one worker is one GPU actor, one process per card, so workers equal GPUs, 32. CPU stage parallelism is separate: 32 GPUs consume 6.4 million tokens a second, and with an assumed 200 thousand tokens a second per core for tokenization, that's at least 32 cores, in practice 32 to 64 per node.\n\nWhen does the estimate go wrong? If per-GPU throughput is too high: ignoring padding waste, where a random batch might have only 28 percent useful tokens, the L squared attention cost on long documents, and data loading waits. Fix by sorting to reduce padding and measuring the real distribution. If average length is wrong: a biased sample, or forgetting the extra tokens added by chunking. If the CPU is the bottleneck: low GPU utilization with busy CPUs, where adding GPUs does nothing and we need cores. If we ignore the tail: 30 hours in theory becomes 36 in practice, which is why the window includes a buffer. Or if we ignore the downstream: vector store loading can be the real bottleneck. A question back: how big is your model and what's its max length? Those two numbers drive per-GPU throughput and OOM risk, and I'd like to confirm them before fixing the GPU count."
+  }
+ ],
+ "skeleton": "**一句话主线**：先把活切成大小均匀的[[小块]]，再让 GPU 一直有活干，每一块都能安全地[[重做]]。\n\n**需求**\n- 功能：冻结的[[输入快照]] + 模型版本，48h 内每条都算出新 embedding / 暂停、取消、[[续跑]]，重跑不重复 / 写进新 [[index version]]，校验后切换\n- 非功能：计算窗口 [[30h]] / 单 unit 失败不拖垮作业 / 无[[拖尾]] / 批和在线余弦 ≥ 0.999 / 不打爆向量库、不抢在线 GPU\n\n**实体**：Job · Input Snapshot · [[Work Unit]]（约 5,000 万 tokens）· Attempt / Lease · Output Shard · Dead-letter · Model Version\n\n**API**：作业 [[202]] + 轮询；输出路径 [[model_version/unit_id]]（确定的 key）；失败有[[清单]]\n\n**HLD 三条**\n1. 规划器切 unit 写[[账本]]；worker [[拉取]]；CPU 阶段读 + 分词 → GPU 阶段前向 → 输出 Parquet；算账：5 × 10^11 ÷ 4.6 × 10^6 ÷ 2 × 10^5 ≈ [[23]] 张 → [[32]] 张，约 [[694]] GPU 小时\n2. 租约 + [[心跳]]；确定 key；done [[条件更新]]；超 3 次进[[死信]]；输入[[冻结清单]]而不是反复 list\n3. 写向量库：9,300 vec/s，upsert 限速要 [[55]] 小时 → 走 [[staging + bulk import]]；借在线[[整机]]，低优先级\n\n**深挖五个**\n- 截止：实测单卡 → 持续重估 [[ETA]]；去重 + 按租户[[优先级]]分批切\n- OOM：按 [[token 预算]]组 batch，不按条数；注意力矩阵约 [[69 GB]]；先[[排序]]；拆半重试\n- 拖尾：先诊断倾斜 / 慢节点；小 unit + 拉取 + [[最长先做]] + [[推测执行]]\n- 正确性：行数对账 + 向量健康 + 抽样与在线算[[余弦]]；at-least-once + [[幂等]]\n- 不打扰：有界队列[[背压]] + AIMD；不混卡，[[借整机]]，抢占只损失 ≤ [[250 秒]]\n\n**数字**：10 亿 × 500 = [[5 × 10^11]] tokens；unit [[5,000 万]] tokens ≈ 200 MB ≈ [[250 s]]；共 一万个 unit；输出 fp16 [[1.5 TB]]",
+ "numbers": [
+  {
+   "k": "本题总 token 数",
+   "v": "10^9 × 500 = 5 × 10^11",
+   "src": "假设：10 亿条，平均 500 tokens"
+  },
+  {
+   "k": "本题计算窗口",
+   "v": "30 小时 = 108,000 s",
+   "src": "假设：48h SLA − 6h 缓冲 − 12h 装载校验"
+  },
+  {
+   "k": "本题集群所需吞吐",
+   "v": "5 × 10^11 ÷ 108,000 ≈ 4.6 × 10^6 tokens/s",
+   "src": "纯算术"
+  },
+  {
+   "k": "H100 BF16 稠密算力",
+   "v": "约 989 TFLOPS",
+   "src": "NVIDIA H100 规格表（SXM）"
+  },
+  {
+   "k": "单卡 embedding 吞吐（假设）",
+   "v": "约 2 × 10^5 tokens/s",
+   "src": "假设：3.35 亿参数，每 token 约 2P FLOP，有效利用率 15%；开跑前实测"
+  },
+  {
+   "k": "本题 GPU 数",
+   "v": "约 23 张，留 15% 余量，按整机取 32 张（4 台 × 8）",
+   "src": "假设；约 694 GPU 小时"
+  },
+  {
+   "k": "work unit 大小",
+   "v": "约 5,000 万 tokens ≈ 200 MB 文本 ≈ 250 s/卡；共约 1 万个",
+   "src": "假设：1 token ≈ 4 字节"
+  },
+  {
+   "k": "输出体积",
+   "v": "768 维 fp16 = 1,536 B/条；10 亿条约 1.5 TB（fp32 为 3 TB）",
+   "src": "768 × 2 B"
+  },
+  {
+   "k": "需要的向量库写入速率",
+   "v": "10^9 ÷ 108,000 ≈ 9,300 vec/s；限速 5,000 vec/s 要约 55 小时",
+   "src": "纯算术；对比 a4 假设的日常写入约 500/s"
+  },
+  {
+   "k": "朴素 attention 的显存",
+   "v": "batch 32 × 长度 8,192 × 16 head × fp16 ≈ 69 GB（单层瞬时）",
+   "src": "8,192² × 16 × 32 × 2 B；head 数为假设"
+  },
+  {
+   "k": "padding 浪费",
+   "v": "长度差 40 倍的随机 batch 有效利用率约 28%；排序后约 95%",
+   "src": "假设的长度分布，用来说明为什么要排序"
+  },
+  {
+   "k": "S3 ListObjectsV2",
+   "v": "一次最多返回 1,000 个 key",
+   "src": "AWS S3 官方文档"
+  },
+  {
+   "k": "拖尾上限",
+   "v": "最大 unit 约 250 s ≈ 4 分钟",
+   "src": "unit 大小 ÷ 单卡吞吐"
+  },
+  {
+   "k": "MapReduce backup tasks",
+   "v": "对最后阶段慢的任务启动备份执行，先完成者胜出",
+   "src": "Dean & Ghemawat, MapReduce, OSDI 2004"
+  }
+ ],
+ "defs": [
+  {
+   "term": "Work unit",
+   "zh": "调度和记账的最小单位，一组 Parquet row group，约 5,000 万 tokens；幂等、续跑、重试都以它为单位。",
+   "en": "The smallest unit of scheduling and bookkeeping, a group of Parquet row groups of about 50 million tokens; idempotency, resume and retry all work per unit."
+  },
+  {
+   "term": "Straggler",
+   "zh": "拖尾任务：因为数据倾斜或慢节点，比别的任务慢很多、拖住整个作业完成时间。",
+   "en": "A task much slower than its peers because of skew or a slow node, holding back the whole job's completion."
+  },
+  {
+   "term": "Data skew",
+   "zh": "数据分布不均，导致一部分任务的工作量远大于其它。",
+   "en": "Uneven data distribution that makes some tasks do far more work than others."
+  },
+  {
+   "term": "Speculative execution",
+   "zh": "对慢任务在另一个节点再起一份，谁先完成用谁，要求输出幂等。",
+   "en": "Run a second copy of a slow task elsewhere and take whichever finishes first; requires idempotent output."
+  },
+  {
+   "term": "Work stealing / 拉取式调度",
+   "zh": "worker 空了自己去拿下一个任务，快的多做慢的少做。",
+   "en": "Idle workers pull the next task themselves, so fast workers do more and slow ones less."
+  },
+  {
+   "term": "Token budget batching",
+   "zh": "按 batch 内的 token 总数（含 padding）而不是条数组 batch，防 OOM。",
+   "en": "Forming batches by total tokens including padding rather than item count, to avoid OOM."
+  },
+  {
+   "term": "Lease / 租约",
+   "zh": "worker 领任务时拿到的有时限的所有权，靠心跳续期，挂了就过期被别人接手。",
+   "en": "Time-limited ownership of a task, renewed by heartbeat and reclaimable by others after expiry."
+  },
+  {
+   "term": "Idempotent write",
+   "zh": "同一个输入重复执行多次，结果和只执行一次相同。",
+   "en": "Executing the same input several times gives the same result as executing it once."
+  },
+  {
+   "term": "Backpressure",
+   "zh": "下游慢时让上游自动变慢 / 停下，防止缓冲无限增长。",
+   "en": "When downstream is slow, upstream slows or pauses automatically so buffers don't grow without bound."
+  },
+  {
+   "term": "Dead-letter",
+   "zh": "重试多次仍失败的任务或记录的隔离区，带错误原因，不阻塞主流程。",
+   "en": "A quarantine for tasks or records that still fail after retries, with the error, without blocking the main flow."
+  },
+  {
+   "term": "Row group",
+   "zh": "Parquet 里的一段行，是读取和谓词下推的最小单位，带每列的 min / max 统计。",
+   "en": "A block of rows in Parquet, the smallest unit of reading and predicate pushdown, with per-column min and max statistics."
+  },
+  {
+   "term": "Manifest",
+   "zh": "作业开始时冻结的输入文件清单，每个文件带 etag、大小和 row group 信息。",
+   "en": "The input file list frozen at job start, with etag, size and row group info per file."
+  }
+ ],
+ "asks": [
+  {
+   "zh": "你们之前的回填，最慢的那几个任务，输入大小跟中位数差多少？当时是怎么定位到是倾斜还是慢节点的？",
+   "en": "In your earlier backfills, how different was the input size of the slowest tasks from the median, and how did you tell skew from a slow node?"
+  },
+  {
+   "zh": "回填和在线推理现在是共用 GPU 池，还是各自独立？抢占和还机器是怎么做的？",
+   "en": "Do backfill and online inference share a GPU pool today or run separately, and how do preemption and returning machines work?"
+  }
+ ]
+}

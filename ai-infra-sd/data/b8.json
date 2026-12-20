@@ -1,0 +1,784 @@
+{
+ "id": "b8",
+ "track": "agent",
+ "title": "Prompt / Agent 配置版本管理",
+ "subtitle": "不可变版本 · 环境指针 · 回归门禁 · A/B 分流",
+ "prompt_en": "Design a system for managing the configuration of a hundred agents in one company. Each agent is a prompt template, a model, a tool list and parameters. Product managers should be able to edit prompts, and every change must roll out safely and be testable with A/B experiments.",
+ "prompt_zh": "一个公司里上百个 agent，每个由 prompt 模板 + 模型 + 工具列表 + 参数组成。产品经理也要能改 prompt。设计一套系统，让改动能安全上线、能回滚、能做 A/B 实验。",
+ "hook": "这题考的不是「把 prompt 存进数据库」。\n面试官想看三件事：\n\n1. 你把 prompt 当成**会上线的代码**对待 —— 不可变版本、评审、门禁、灰度、回滚；PM 用 UI 改也不能绕过这些。\n2. 你知道 agent 配置的特殊风险 —— prompt、模型版本、工具 schema 互相耦合，改一个会让另一个失效；效果是概率性的，「看起来没问题」不是证据。\n3. 你知道这个系统**数据量很小、风险很大** —— 难点不是扩展性，是正确性：回滚快不快、配置服务挂了 agent 还能不能跑、A/B 分流稳不稳、秘密有没有漏进配置。\n\n所以整场的主线是：**版本不可变，指针可移动，上线要过门，出事能一步回去。**",
+ "steps": [
+  {
+   "key": "req",
+   "zh": "开场先报路线：「我先对需求，再列实体和接口，画一下一次配置变更怎么走到线上，然后按功能一条条搭高层设计，最后挑几个点深挖。」\n\n### 功能需求（top 3）\n\n1. 工程师和 PM 都能创建、修改 agent 配置（prompt 模板、模型、工具列表、参数）。每次修改产生一个**不可变版本**，可以对比 diff。\n2. 每个环境（dev / staging / prod）指向某个版本；发布和回滚就是改指针。运行中的 agent 拿到的是它所在环境的配置。\n3. 新版本可以按流量比例做 A/B 实验，看指标，决定全量还是放弃。\n\n**Out of scope**：agent 本身的运行时和工具实现、评测平台本身（见 b7，这里只当作一个被调用的服务）、训练和微调、prompt 的自动优化。\n\n### 非功能需求（量化）\n\n1. **运行时读取**：配置读取对请求路径增加 < 1ms（p99，命中本地缓存）；配置服务挂了，agent 照常用最后一个已知好版本，**不能因为配置服务故障让业务中断**。\n2. **传播与回滚**：改了指针后 p99 < 60 秒所有实例生效；回滚一步完成，< 1 分钟。\n3. **安全上线**：任何改动（包括 PM 在 UI 里的）上线前必须过回归评测；prod 必须灰度（5% → 25% → 100%），指标恶化自动停；配置要经校验：步数上限、工具超时和重试预算、单任务 token 上限必须在允许范围内（防死循环和烧钱）。\n4. **可审计**：谁、什么时候、改了什么、为什么，100% 可追溯；每一条 trace 都带当时用的精确版本号。\n5. **实验正确**：同一用户在一个实验里永远落在同一组；多个实验互不污染；样本量不够不下结论。agent 效果是概率性的，所以「正确」指的是统计上可信，不是单次看起来好。\n6. **秘密**：配置里 0 个凭证、API key。\n\n**Out of scope**：跨 region 强一致（最终一致、几十秒的差异可接受）；配置的实时协同编辑。\n\n### 规模（先问，再报假设）\n\n- 100 个 agent，平均每个每周 5 个新版本 → 约 500 个版本 / 周。一个版本的配置包 5–30 KB（主要是 prompt）。\n- 运行时：约 2,000 个 agent 实例，峰值合计 5,000 请求 / 秒。\n- 估算先不做，到「配置服务扛多大」和「样本量」这两个决策点再算。结论先告诉面试官：**数据量很小，这题的难点不在扩展性。**",
+   "en": "I'll start with the route: requirements, core entities, the API, a quick walk of how one change reaches production, then build the high-level design one functional requirement at a time, and finish with deep dives.\n\n**Functional.** One, engineers and product managers can create and modify agent configurations: prompt template, model, tool list and parameters. Every change produces an immutable version that can be diffed. Two, each environment, dev, staging and prod, points at a version, and releasing or rolling back is just moving a pointer. A running agent gets the configuration of its environment. Three, a new version can be A/B tested on a share of traffic, with metrics, and then rolled out fully or dropped. Out of scope: the agent runtime and tool implementations, the evaluation platform itself, which is a separate design and here only a service we call, training, and automatic prompt optimization.\n\n**Non-functional.** Runtime reads add under 1 millisecond at p99 on a local cache hit, and if the config service is down agents keep running on the last known good version, so a config outage never takes the business down. Propagation and rollback: after a pointer change all instances pick it up within 60 seconds at p99, and rollback is one step under a minute. Safe rollout: every change, including a PM's edit in the UI, must pass regression evals before release, prod rolls out gradually, 5, 25, then 100 percent, and stops automatically if metrics degrade, and configs are validated so step limits, tool timeouts and retry budgets, and per-task token caps must be within allowed ranges, which prevents loops and runaway cost. Auditability: who changed what, when and why is fully traceable, and every trace carries the exact version used. Experiment correctness: the same user always lands in the same arm, experiments don't contaminate each other, and we don't conclude without enough samples. Agent quality is probabilistic, so correct here means statistically credible, not looks good once. Secrets: zero credentials or API keys in configs.\n\n**Scale.** I'll assume 100 agents, five new versions per agent per week, so about 500 versions a week, each 5 to 30 kilobytes, mostly prompt. At runtime about 2,000 agent instances and 5,000 requests a second at peak. I'll do the math at the decision points, but I'll say up front: the data is tiny, and the difficulty is not scale."
+  },
+  {
+   "key": "ent",
+   "zh": "初版，只列名词，字段到 HLD 落库的时候再补：\n\n- **Agent**：一个有名字、有 owner 的逻辑单元（比如「退款助手」）。\n- **Config Version**：一个**不可变**的配置包 = prompt 模板 + 模型 + 工具列表（带工具 schema 版本）+ 参数 + 评测引用。内容一变就是新版本。\n- **Environment Pointer**：`(agent, 环境) → 版本`。可移动，带灰度比例。\n- **Experiment**：一次 A/B：几个 arm，每个 arm 一个版本、一个流量比例，在某个互斥层里。\n- **Gate Result**：这个版本跑回归评测的结果，和谁比的基线。\n- **Audit Event**：一次变更记录：谁、何时、从什么到什么、原因、评审人。\n- **Secret Ref**：对密钥库里某个秘密的引用，只有名字，没有值。\n\n**Config Version 和 Environment Pointer 的分离是这题的核心。** 版本不可变，指针可变 —— 前者让回滚可靠，后者让发布廉价。",
+   "en": "Nouns only. Agent is a named logical unit with an owner, like a refund assistant. Config Version is an immutable bundle: prompt template, model, tool list with tool schema versions, parameters, and a reference to evals. Any content change is a new version. Environment Pointer maps an agent and environment to a version, movable, with a rollout percentage. Experiment is an A/B: a few arms, each with a version and a traffic share, inside a mutually exclusive layer. Gate Result is the outcome of the regression eval for a version and what baseline it was compared with. Audit Event records a change: who, when, from what to what, why, and the reviewer. And Secret Ref is a reference to a secret in the vault, a name with no value. The split between Config Version and Environment Pointer is the heart of this problem: immutable versions make rollback reliable, and movable pointers make release cheap."
+  },
+  {
+   "key": "api",
+   "zh": "```\n# 版本（不可变）\nPOST /v1/agents/{id}/versions        {prompt_template, model, tools:[{name, schema_version}], params, message}\n                                     -> 201 {version_id: \"sha256:ab12…\", status: \"validated\"}\nGET  /v1/agents/{id}/versions/{vid}\nGET  /v1/agents/{id}/diff?from=&to=  -> {prompt_diff, model, tools, params}\n\n# 环境指针（可变）\nPUT  /v1/agents/{id}/environments/prod   {version_id, rollout_percent}   -> 202 {release_id}   （要过门禁和评审）\nGET  /v1/agents/{id}/environments/prod/history\n\n# 运行时（SDK 用）\nGET  /v1/agents/{id}/resolve?env=prod     If-None-Match: <etag>  -> 200 {version_id, config, etag} | 304\nGET  /v1/watch?agents=a,b,c               -> SSE: data: {agent, env, version_id}   （变更通知）\n\n# 实验\nPOST /v1/experiments                 {agent, layer, arms:[{version_id, weight}], primary_metric, min_sample}\nGET  /v1/experiments/{id}            -> {status, per_arm_metrics, srm_check}\n\nGET  /v1/audit?agent=&actor=&from=&to=\n```\n\n几个要讲出来的点：\n\n- **version_id 是内容哈希**：同样的内容永远是同一个 id，没有人能偷偷改一个已发布的版本。\n- **改指针是 202**：背后有门禁、评审、灰度，是个异步流程。\n- 运行时用 **ETag / 304**：SDK 每次只问「有变化吗」，没变化回 304，几乎零成本。\n- **SSE 只是通知**（「agent X 的 prod 变了」），SDK 收到后再 `resolve` 拉真正的配置；断线也没关系，还有定时轮询兜底。\n- 实验按 **layer** 创建，互斥层的意义在深挖里讲。",
+   "en": "Versions are immutable: creating one returns a content hash as its id, and there are endpoints to fetch a version and to diff two. Environment pointers are mutable: a PUT to prod returns 202 because behind it are the gate, review and gradual rollout, and there is a history endpoint. At runtime the SDK calls resolve with an ETag, getting a full config or a 304, and a watch stream sends change notifications. Experiments are created with a layer, arms with weights and a primary metric. And there's an audit query. A few points. The version id is a content hash, so identical content always has the same id and nobody can quietly edit a released version. Moving a pointer is asynchronous. The runtime uses ETag so a poll with no change returns 304 at nearly zero cost. The stream is only a notification, and the SDK then fetches the real config, and if it drops, periodic polling is the fallback. And experiments carry a layer, which I'll explain in a deep dive."
+  },
+  {
+   "key": "flow",
+   "zh": "一次配置变更从编辑到线上，要走这几步，后面所有取舍都挂在这上面：\n\n1. **编辑**：工程师改 Git 里的文件，或者 PM 在 UI 里改。两条路进同一个入口。\n2. **校验**：JSON schema、必填字段、秘密扫描（不允许出现 key 的样子）、参数范围（步数上限、超时、重试、token 上限）、工具 schema 版本是否存在。不通过当场拒绝。\n3. **生成不可变版本**：对规范化后的内容算哈希，写进版本库；写审计事件。\n4. **门禁**：触发回归评测，和 prod 当前版本比；过了才允许有人批准发布。\n5. **移动指针**：先 staging，再 prod 灰度（5% → 25% → 100%），每一档看指标；配置服务推送变更通知。\n6. **运行时**：SDK 拉新配置放进本地缓存；每个请求按用户哈希决定走哪个版本 / 实验 arm；trace 里带 `version_id` 和 `arm`，指标按它聚合，决定继续还是回滚。",
+   "en": "One change from edit to production. Someone edits, either an engineer in Git or a PM in the UI, and both paths enter the same door. Validation checks the JSON schema, required fields, a secret scan so nothing looks like a key, parameter ranges such as step limit, timeouts, retries and token cap, and that referenced tool schema versions exist, rejecting on the spot. Then we create an immutable version: hash the normalized content, write it to the version store, and record an audit event. The gate triggers regression evals against the current prod version, and only after it passes can someone approve a release. Then move the pointer, staging first, then prod gradually, 5, 25, 100 percent, checking metrics at each step, while the config service pushes a change notification. At runtime the SDK fetches the new config into a local cache, each request picks a version or experiment arm by user hash, and the trace records version id and arm, so metrics aggregate by them and decide whether to continue or roll back."
+  }
+ ],
+ "hld": [
+  {
+   "fr": "1) 工程师和 PM 都能创建、修改配置，每次修改产生不可变版本",
+   "zh": "先搭最少的组件：\n\n**编辑入口有两个**：**Git 仓库**（配置即代码，工程师用 PR）和 **PM 编辑 UI**。两者都经 **校验器** 进入 **配置服务**，配置服务把规范化后的内容写进 **版本库**（Postgres），并写 **审计日志**。\n\n**版本库里一个版本的字段**：`agent_id`、`version_id`（对规范化内容算的 sha256）、`prompt_template`、`model`（具体到带日期的 snapshot，不用 `latest`）、`tools`（名字 + schema 版本）、`params`（temperature、max_steps、tool_timeout_ms、tool_retries、max_tokens_per_task）、`parent_version_id`、`author`、`message`、`source`（git / ui）、`created_at`。\n\n**为什么 version_id 用内容哈希**\n假设：两个人同时把 prompt 改成同样的文字。哈希一样 → 同一个版本，去重；\n假设：有人想「悄悄修一个错别字」改已发布的版本 → 哈希会变 → 只能是新版本，旧的不动。\n这就是「不可变」的实现：**没有 UPDATE 语句，只有 INSERT。**\n\n**PM 改的和工程师改的怎么共存**（见取舍卡）\n我的答案：**两个入口，一个版本库，一套规则**。\n- UI 保存 = 创建一个新版本（带作者、备注），可以 diff；\n- Git 里的改动通过 CI 同步成版本（`source=git`，带 commit sha）；\n- 两边都走同一个校验器和同一个门禁，**PM 没有绕过评审的后门**；\n- UI 改动可以选择「导出成 PR」落回 Git，避免 Git 和 UI 两份真相漂移。\n\n**什么算一个版本**（见取舍卡）：不是只有 prompt。prompt + 模型 + 工具 schema 版本 + 参数是**一个整体**，一起版本化，否则「prompt 是 v12 但模型换了」这种组合没人能复现。",
+   "en": "Minimum setup. There are two edit entrances, a Git repo for configuration as code, where engineers use pull requests, and a PM editing UI. Both pass through a validator into the config service, which writes the normalized content to a version store in Postgres and writes an audit log.\n\nFields of a version: agent id, version id, which is the sha256 of the normalized content, prompt template, model pinned to a dated snapshot, never latest, tools as name plus schema version, params such as temperature, max steps, tool timeout, tool retries and max tokens per task, parent version id, author, message, source, git or UI, and created at.\n\nWhy a content hash? If two people change the prompt to the same text, the hash is identical, so it's the same version and deduplicated. If someone wants to quietly fix a typo in a released version, the hash changes, so it can only be a new version and the old one is untouched. That's how immutability is implemented: there is no UPDATE, only INSERT.\n\nHow do PM edits and engineer edits coexist? Two entrances, one version store, one set of rules. A UI save creates a new version with author and note, diffable. Git changes sync through CI as versions with source git and the commit sha. Both pass the same validator and the same gate, so there's no backdoor around review for PMs. And a UI change can export as a pull request, so Git and the UI don't drift into two sources of truth.\n\nWhat counts as a version? Not just the prompt. Prompt, model, tool schema versions and parameters are one bundle versioned together, otherwise a combination like prompt v12 with a swapped model can't be reproduced.",
+   "add": [
+    "ed",
+    "git",
+    "val",
+    "cfg",
+    "vs",
+    "aud"
+   ],
+   "edges": [
+    "ed>val:UI 保存",
+    "git>val:CI 同步",
+    "val>cfg:通过",
+    "cfg>vs:写新版本",
+    "cfg>aud:审计事件"
+   ],
+   "choices": [
+    "c_ui",
+    "c_bundle"
+   ]
+  },
+  {
+   "fr": "2) 环境指向某个版本，发布和回滚就是改指针；运行时拿到对应配置",
+   "zh": "加三样东西：**环境指针表**、**推送通道**、**Agent 运行时（带 SDK）**。\n\n**环境指针**（Postgres 里一张很小的表）：`(agent_id, env) → version_id, rollout_percent, previous_version_id, updated_by, updated_at`。\n- 发布 = 把 prod 指针改成新版本，`previous_version_id` 记下旧的；\n- **回滚 = 把指针改回 `previous_version_id`**。因为旧版本不可变、一直在库里，回滚不需要「重新构建」，也没有「回滚版本和当时不一样」这种事。\n- 回滚只改一行，所以它快、可靠、容易自动化。\n\n**运行时怎么拿配置**（见取舍卡）：SDK 启动时拉一次，放进**进程内存**；之后：\n- 每个请求从内存里读，**不碰网络**，这就是 < 1ms；\n- 配置服务有变化时推一条**轻量通知**（agent + env + 新 version_id），SDK 收到后按 ETag 拉新内容；\n- 同时**每 30 秒定时轮询**兜底（通知可能丢）；\n- 启动时拉不到怎么办、服务挂了怎么办，放到深挖 1。\n\n算一笔账：2,000 个实例，每 30 秒轮询一次 = 约 67 次 / 秒的条件请求（大部分 304）；一次变更通知 = 2,000 条消息。**这个量一台小机器就够**，所以配置服务本身不是性能问题。\n\n**每个请求一个固定的版本**：一个请求（一个 agent 任务）开始时就确定用哪个版本，整个任务里不变，哪怕中途指针变了。否则一个多步任务前半段用 v12 的 prompt、后半段用 v13 的工具列表，会出现谁也复现不了的怪行为。",
+   "en": "Add three things: an environment pointer table, a push channel, and the agent runtime with an SDK.\n\nThe pointer is a tiny table: agent and environment mapping to version id, rollout percent, previous version id, updated by and updated at. Releasing moves the prod pointer to the new version and records the old one as previous. Rolling back moves the pointer back to the previous version. Since old versions are immutable and still in the store, rollback needs no rebuild, and there's no case where the rolled-back version differs from what it was. Rollback changes one row, so it's fast, reliable and easy to automate.\n\nHow the runtime gets config. The SDK fetches once at startup and keeps it in process memory. Each request reads from memory with no network, which is the under 1 millisecond. When something changes, the config service pushes a lightweight notification, agent, environment and new version id, and the SDK fetches the new content using the ETag. It also polls every 30 seconds as a fallback, since notifications can be lost. What happens if startup can't fetch, or the service is down, is in a deep dive.\n\nThe math: 2,000 instances polling every 30 seconds is about 67 conditional requests a second, mostly 304s, and one change notification is 2,000 messages. A small machine handles that, so the config service itself isn't a performance problem.\n\nOne more rule: a task is pinned to one version at its start, and it stays on it even if the pointer moves midway. Otherwise a multi-step task could use the v12 prompt for the first half and the v13 tool list for the second, producing behavior nobody can reproduce.",
+   "add": [
+    "ptr",
+    "push",
+    "sdk"
+   ],
+   "edges": [
+    "cfg>ptr:移动指针",
+    "ptr>push:变更事件",
+    "push>sdk:通知 + 拉取"
+   ],
+   "choices": [
+    "c_pointer",
+    "c_fetch"
+   ]
+  },
+  {
+   "fr": "3) 新版本按流量比例做 A/B，看指标，决定全量或放弃",
+   "zh": "加两样：**实验服务**和**指标分析**。\n\n**分流**\n假设：新 prompt 想先给 10% 用户试。\n- **按用户哈希分桶**：`bucket = hash(user_id + experiment_salt) mod 10000`，0–999 进新版本，其余走旧版本。同一个用户、同一个实验，每次算出来都是同一个桶，**不用存状态**，各个实例独立算也一致。\n- 为什么不「每个请求随机」：同一个用户一会儿 A 一会儿 B，对话体验乱，而且指标没法按用户汇总。\n- 为什么加 `experiment_salt`：不同实验用不同的盐，否则「所有实验的前 10% 都是同一批人」，实验之间互相污染。\n\n**分流的计算放在 SDK 里**：实验定义（arms、权重、salt）作为配置的一部分被推到 SDK，请求时本地算桶，**没有额外网络调用**。\n\n**记录**：每条 trace 带 `agent`、`version_id`、`experiment_id`、`arm`。指标从 trace 里聚合（质量打分、点踩率、成本、延迟、步数），按 arm 对比。\n\n**指标分析服务**读取这些数据，每个实验给出：每个 arm 的样本量、主指标的均值和置信区间、**护栏指标**（成本、延迟、错误率不能变差）、以及一个**样本比例检查**（SRM：实际分到各 arm 的人数和设定比例有没有显著偏差，偏了说明分流或日志有 bug，结果作废）。\n\n**什么时候能下结论**（深挖 5）：agent 的效果指标噪声大，样本量要事先算好，不能看到「新版本领先」就停。",
+   "en": "Add two things: an experiment service and metric analysis.\n\nAssignment. Say a new prompt goes to 10 percent of users first. Bucket by user hash: bucket equals hash of user id plus the experiment salt, modulo 10,000, with buckets 0 to 999 going to the new version and the rest to the old. The same user in the same experiment always computes the same bucket, so there's no state to store, and every instance computes it independently and consistently. Why not random per request? A user would flip between A and B mid-conversation, which hurts the experience, and metrics can't be aggregated by user. Why the salt? Different experiments use different salts, otherwise the first 10 percent in every experiment is the same group of people and experiments contaminate each other.\n\nAssignment is computed in the SDK: the experiment definition, arms, weights and salt, is pushed as part of the config, and each request computes the bucket locally with no extra network call.\n\nRecording: every trace carries agent, version id, experiment id and arm. Metrics aggregate from traces: quality score, thumbs-down rate, cost, latency, step count, compared per arm.\n\nThe analysis service gives each experiment the sample size per arm, the primary metric's mean and confidence interval, guardrail metrics, since cost, latency and error rate must not get worse, and a sample ratio check: whether the actual split between arms deviates significantly from the configured ratio, which indicates a bug in assignment or logging and invalidates the result. When we can conclude is in a deep dive: agent quality metrics are noisy, so sample size is computed in advance, and we don't stop the moment the new version looks ahead.",
+   "add": [
+    "exp",
+    "mx"
+   ],
+   "edges": [
+    "cfg>exp:实验定义",
+    "exp>sdk:arms+盐",
+    "sdk>mx:trace",
+    "mx>exp:结果与护栏"
+   ],
+   "choices": [
+    "c_bucket"
+   ]
+  }
+ ],
+ "dives": [
+  {
+   "nfr": "运行时读取与可用性",
+   "focus": [
+    "sdk",
+    "cfg",
+    "ptr"
+   ],
+   "q": "配置服务挂了、或者新实例启动时拉不到配置，agent 怎么办？",
+   "zh": "**原则：配置服务是控制面，不能是数据面的单点。** agent 处理请求时不依赖它在线。\n\n**分情况**\n1. **运行中的实例，服务挂了**：SDK 内存里有当前配置，继续用。轮询失败只记日志和指标，**不影响请求**。这是最常见的情况，也是缓存的意义。\n2. **新实例启动，服务挂了**：内存是空的，怎么办？\n   - **本地快照**：SDK 每次成功拉到配置，写一份到本地磁盘（`/var/cache/agent-config/<agent>.json`，带 version_id 和校验和）。启动时先读它。\n   - **镜像烘焙**：CI 构建 agent 镜像时，把当时 prod 的配置也打进镜像里一份「出厂默认」。快照也没有的话（全新节点）用它。\n   - 兜底顺序：配置服务 → 本地快照 → 镜像里的默认。\n3. **服务活着，但返回了坏配置**（校验漏了的）：SDK 收到新配置后先做**本地自检**（schema 能解析、必填字段在、模型名在允许列表、工具都能加载）。自检失败 → **拒绝切换，继续用旧的**，并上报。这就是「最后一个已知好版本」：不是最新的，是**最近一个真的用起来没出过问题的**。\n\n**为什么「最后已知好」要自己记，而不是总取指针指向的**\n假设：10:00 发布了 v13，自检过了但运行时有 bug，10:05 指标告警 → 自动回滚指针到 v12。SDK 此时如果配置服务刚好又抖了，它手里是 v13，没法拿到 v12。解决：SDK 保留**最近 2–3 个已验证过的版本**在内存和快照里，收到「回滚」通知可以直接切，不需要联网。\n\n**一致性取舍**：不同实例在 30–60 秒内可能用不同版本（有的已经是 v13，有的还是 v12）。我们**接受最终一致**：因为版本不可变、每个任务固定一个版本，所以混合状态只是「有些任务用 v12，有些用 v13」，每个任务自己是一致的。**不需要强一致**，省掉分布式协调。\n\n**反过来问一句：真的需要推送吗？**\n目标是 60 秒内生效。每 10 秒一次 ETag 条件轮询：2,000 实例 = 200 次 / 秒，几乎全是 304，一台小机器能扛。那推送是多余的吗？\n- 只轮询：简单、没有长连接要管，**够用**。\n- 推送的价值：紧急回滚想要 5 秒而不是 10 秒；轮询间隔可以放长（60 秒），省请求。\n- 我的选择：**以轮询为底线（它一定工作），推送只是加速**。推送挂了系统退化成「慢一点」，不是「不工作」。\n\n**监控（怎么知道它正常、慢在哪）**\n- 每个实例当前生效的 `version_id` 上报成一个指标：看板上能看「prod 指针是 v13，但还有 3% 实例在 v12」，以及这个比例多快收敛；\n- 传播延迟：指针变更时间 → 99% 实例生效的时间，p99 < 60 秒；\n- 配置拉取失败率、本地自检失败次数、「用快照启动」的次数（涨了说明配置服务不可用）；\n- 告警：某个实例落后指针超过 5 分钟。",
+   "en": "The principle: the config service is the control plane and must not be a single point of failure for the data plane. Agents handling requests don't depend on it being up.\n\nBy case. A running instance when the service dies keeps using the config in memory, and failed polls only log and emit metrics without affecting requests. A new instance starting while the service is down has empty memory, so there are two fallbacks: a local snapshot, where each successful fetch is written to local disk with the version id and a checksum and read at startup, and baked defaults, where CI puts a copy of the then-current prod config into the image, for a brand-new node with no snapshot. The order is config service, then local snapshot, then image default. And when the service is alive but returns a bad config that validation missed, the SDK self-checks before switching: schema parses, required fields exist, the model is on the allow list, tools load. If the check fails it refuses to switch, keeps the old one, and reports. That's the last known good version: not the newest, but the most recent that has actually run without problems.\n\nWhy does the SDK keep its own last known good rather than always fetching what the pointer says? Say at 10:00 v13 is released, passes self-check but has a runtime bug, and at 10:05 metrics alert and the pointer auto-rolls back to v12. If the config service happens to blip at that moment, the SDK holds v13 and can't fetch v12. So the SDK keeps the last two or three verified versions in memory and in the snapshot, and on a rollback notice it switches directly, with no network.\n\nOn consistency: for 30 to 60 seconds instances may be on different versions. We accept eventual consistency, because versions are immutable and each task is pinned to one version, so the mixed state just means some tasks use v12 and some v13, each task internally consistent. We don't need strong consistency, which saves distributed coordination.\n\nNow the senior question: do we really need push? The target is 60 seconds. Conditional polling every 10 seconds from 2,000 instances is 200 requests a second, almost all 304s, which a small machine handles. So push is optional. Polling only is simple, with no long connections to manage, and it's enough. Push gets an urgent rollback in 5 seconds instead of 10 and lets us lengthen the poll interval to 60 seconds to save requests. My choice: polling is the floor because it always works, and push is just acceleration. If push fails, the system degrades to slower, not broken.\n\nMonitoring: each instance reports its active version id as a metric, so the dashboard shows the prod pointer is v13 but 3 percent of instances are still on v12 and how fast that converges. Propagation delay from pointer change to 99 percent of instances is p99 under 60 seconds. Track fetch failure rate, local self-check failures, and the count of startups from snapshot, where a rise means the config service is unavailable. Alert when any instance lags the pointer by over 5 minutes.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_lkg"
+   ]
+  },
+  {
+   "nfr": "传播与回滚",
+   "focus": [
+    "ptr",
+    "push",
+    "mx"
+   ],
+   "q": "怎么保证一次坏改动影响面可控，并且能快速回滚？",
+   "zh": "**一个具体事故**\n假设：PM 周五下午把客服 agent 的 prompt 里「请简洁回答」改成「请详细回答」。门禁里的回归集没怪，发布到 100%。周末每个回答变长 3 倍，token 成本翻倍，点踩率慢慢涨。\n\n**灰度发布（canary）**\n- prod 指针带 `rollout_percent`：5% → 25% → 100%，每档停留至少 N 分钟并且**样本量够**（太少没意义）。\n- 灰度比例同样按**用户哈希**算，保证同一个用户在整个灰度期间稳定看到同一个版本。\n- 每一档自动对比**灰度组 vs 基线组**（同一时间、同一类流量，所以是对照实验）：\n  - 质量指标：judge 通过率、点踩率（见 b7）；\n  - **护栏指标**：每任务 token / 成本、延迟 p95、错误率、平均步数、撞步数上限的比例；\n- 任何一个**护栏指标显著恶化 → 自动停止推进并回滚指针**，通知 owner。上面事故里的「token 成本翻倍」在 5% 阶段就会被护栏拦下。\n\n**回滚**\n- 回滚 = 指针改回 `previous_version_id`。一行写入 + 通知，目标 < 1 分钟。\n- 为什么能这么快：旧版本不可变、一直在库里、SDK 本地也缓存了最近几个版本。\n- **回滚不走门禁**：门禁是为了往前走，往回走必须是最快的路径。但回滚也要写审计事件。\n- 保留每个环境的指针历史（`history`），不仅是 `previous`：连续两次坏发布，要能回到「最后一个标记为好的版本」，所以版本上有 `known_good` 标记：它在 prod 全量并稳定 24 小时后自动打上。\n\n**自动回滚要小心**\n- 自动回滚本身可能误触发（指标噪声）。所以规则要有**最小样本量和持续时间**，用统计判断而不是单点阈值；并且只做「回到上一个 known_good」这一种动作，不做别的。\n- 有**冷却**：回滚后一段时间不自动再发布，避免来回抖。\n\n**监控**：灰度各档的对比指标、回滚触发次数和原因、发布到 100% 的平均耗时、**「发布后 24 小时内被回滚的比例」**（衡量门禁和灰度的质量：太高说明门禁没拦住，太低可能是灰度太保守）。\n\n**转人工**：指标介于「没事」和「恶化」之间（置信区间跨 0）时，不自动决定，通知 owner 和评审人看具体 trace 样本再定。",
+   "en": "A concrete incident. On Friday afternoon a PM changes a support agent's prompt from \"answer concisely\" to \"answer in detail\". The regression set shows nothing odd, and it's released to 100 percent. Over the weekend every answer is three times longer, token cost doubles, and the thumbs-down rate creeps up.\n\nCanary rollout. The prod pointer has a rollout percent: 5, 25, then 100, each step staying at least N minutes and until the sample size is sufficient, since too few samples mean nothing. The percentage is also by user hash, so a user sees one version throughout the canary. At each step we automatically compare the canary group with the baseline group, same time and same traffic type, so it's a controlled comparison: quality metrics, judge pass rate and thumbs-down rate, plus guardrail metrics: tokens and cost per task, p95 latency, error rate, average steps, and the share hitting the step limit. If any guardrail significantly worsens, we stop advancing and roll the pointer back automatically and notify the owner. In the incident above, the token cost doubling is caught by the guardrail at the 5 percent step.\n\nRollback means moving the pointer back to the previous version: one write plus a notification, target under a minute. It's fast because old versions are immutable, always in the store, and the SDK caches the last few. Rollback skips the gate, since the gate is for going forward and going back must be the fastest path, but it still writes an audit event. We keep pointer history, not just the previous one: after two bad releases in a row we need to get to the last version marked good, so versions have a known-good flag, set automatically after 24 hours at full prod and stable.\n\nAutomatic rollback needs care. It can false-trigger on metric noise, so rules need a minimum sample size and duration, use statistics rather than a single threshold, and only perform one action, return to the last known good. There's also a cooldown so we don't flap.\n\nMonitoring: canary comparisons per step, rollback triggers and reasons, average time to 100 percent, and the share of releases rolled back within 24 hours, which measures the quality of the gate and canary: too high means the gate isn't catching problems, too low may mean the canary is too conservative. And when a metric is between fine and degraded, with the confidence interval straddling zero, we don't decide automatically: we notify the owner and reviewer to look at concrete trace samples.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_rollout"
+   ]
+  },
+  {
+   "nfr": "安全上线（门禁与校验）",
+   "focus": [
+    "cfg",
+    "gate",
+    "ev"
+   ],
+   "q": "PM 改了一句 prompt，怎么在上线前知道它没弄坏别的？门禁放哪些检查？",
+   "zh": "加两个节点：**回归门禁**（调度和判定）和**评测平台**（实际跑，见 b7）。\n\n**门禁分两层：便宜的先挡，贵的后跑**\n\n**第一层：静态校验（毫秒级，保存时就跑）**\n- JSON schema：字段齐全、类型对。\n- **秘密扫描**：配置里出现 API key / token 的格式 → 拒绝（深挖 6）。\n- **参数范围**：`max_steps ≤ 30`、`tool_timeout_ms ≤ 30,000`、`tool_retries ≤ 3`、`max_tokens_per_task ≤ 上限`。这几条直接防死循环和烧钱：没有这个上限，一个 PM 把重试改成 100，工具一挂 agent 就打爆下游。\n- **引用检查**：模型名在允许列表里、工具及其 schema 版本存在、模板里的变量都有定义（`{{customer_name}}` 没被删掉）。\n- 变更幅度提示：prompt diff 超过一半的，标红要求评审。\n\n**第二层：回归评测（分钟级，保存后触发）**\n- 评测集：该 agent 的数据集（含历史事故用例），分桶；每用例跑 N 次。\n- **和当前 prod 版本比**（同一批用例、同一个 judge），统计判断：整体不能显著下降，关键桶不能退化，已知失败用例不能再挂（门禁细节见 b7）。\n- **成本对比**：平均 token / 步数不能比基线高 20% 以上（agent 特有：「更详细」常常意味着更贵）。\n- **安全用例**：提示注入、越权、拒答用例必须全过。\n- **模型不确定性**：结果带置信区间；区间太宽 = 「无法判断」，不自动通过，转人工评审。\n\n**评审（人）**：prod 发布要求至少一个评审人批准（不是作者本人）；评审人看到的是：diff、门禁报告、失败用例样本。PM 提交时评审人可以是工程 owner。\n**PM 的体验**：保存 → 几分钟内看到评测报告 → 绿了才有「申请发布」按钮。没有绕过的按钮。\n\n**门禁自己的失败怎么办**\n- 评测平台挂了 / 超时：门禁状态 = 「未完成」，**不放行**（fail closed）。但有一个**紧急通道**：on-call 可以带理由跳过门禁发布，审计里高亮，事后必须补跑。\n- 评测有 budget（总 token、总时间），超了标记为失败不是无限等。\n\n**反过来问一句：每个小改动都要全量评测吗？**\n- 改一个错别字、一个参数（temperature 0.7 → 0.5）也要跑几千条评测，PM 会很快开始想绕过门禁。\n- 分级：只改「不影响行为」的字段（描述、备注）→ 只做静态校验；改 prompt / 模型 / 工具 → 跑冒烟集（100 条，约 10 分钟）+ 灰度；prod 全量前可以补跑全量集。\n- **门禁太重 = 被绕过 = 等于没有。** 所以要控制在开发者愿意等的时间内。\n\n**监控**：门禁通过率、平均耗时（p95 < 15 分钟）、紧急通道使用次数、「过了门禁但在灰度被拦下」的数量（门禁漏掉的）。",
+   "en": "Add two nodes: the regression gate, which schedules and decides, and the evaluation platform, which does the running, covered in the observability design.\n\nThe gate has two layers, cheap first, expensive after.\n\nLayer one is static validation, milliseconds, run on save. JSON schema: fields present, types right. Secret scan: anything shaped like an API key or token is rejected. Parameter ranges: max steps at most 30, tool timeout at most 30 seconds, tool retries at most 3, tokens per task under the cap. These directly prevent loops and runaway cost: without a cap, a PM sets retries to 100 and when a tool breaks the agent hammers the downstream. Reference checks: the model is on the allow list, tools and schema versions exist, and every variable in the template is defined, so a customer-name placeholder wasn't deleted. And a change-size flag: a prompt diff over half gets highlighted for review.\n\nLayer two is regression evaluation, minutes, triggered after save. The dataset for that agent, including past incident cases, bucketed, each case run N times. Compare against the current prod version on the same cases and the same judge, using statistics: overall not significantly worse, critical buckets not regressing, known failures not failing again. Cost comparison: average tokens and steps can't be more than 20 percent above baseline, which is agent-specific because more detailed often means more expensive. Safety cases, injection, overreach and refusal, must all pass. And for model uncertainty, results come with confidence intervals, and a too-wide interval means can't tell, which doesn't auto-pass but goes to human review.\n\nReview is a human: a prod release needs at least one approver who isn't the author, who sees the diff, the gate report and failing samples. For a PM's submission, the reviewer can be the engineering owner. The PM's experience: save, see an eval report within minutes, and only a green result enables the request-release button. There's no bypass button.\n\nIf the gate itself fails: if the eval platform is down or times out, the status is incomplete and the release is not allowed, failing closed. There's an emergency path where on-call can skip the gate with a reason, highlighted in audit and required to be backfilled. Evals have a budget of total tokens and time, and exceeding it counts as a failure rather than waiting forever.\n\nThe senior question: does every small change need a full evaluation? Fixing a typo or changing temperature from 0.7 to 0.5 shouldn't need thousands of evals, or PMs will soon want to bypass the gate. So tier it: fields that don't affect behavior, description and notes, only get static validation. Changes to prompt, model or tools run the smoke set, 100 cases, about 10 minutes, plus canary. A full set can be run before full prod rollout. A gate that's too heavy gets bypassed, which is the same as having no gate, so keep it within the time developers will wait.\n\nMonitoring: gate pass rate, average duration with p95 under 15 minutes, emergency path uses, and the number of changes that passed the gate but were stopped in canary, which are what the gate missed.",
+   "add": [
+    "gate",
+    "ev"
+   ],
+   "edges": [
+    "cfg>gate:触发评测",
+    "gate>ev:跑回归集"
+   ],
+   "choices": [
+    "c_gate",
+    "c_validate"
+   ]
+  },
+  {
+   "nfr": "安全上线（版本耦合）",
+   "focus": [
+    "vs",
+    "gate"
+   ],
+   "q": "prompt、模型、工具 schema 三者互相耦合，怎么避免组合爆炸和悄悄失效？",
+   "zh": "**耦合长什么样**（三个例子）\n1. **prompt ↔ 模型**：prompt 是针对某个模型调出来的。换成新一代模型，同一个 prompt 可能更啰嗦、更爱拒答、或者忽略原来管用的格式要求。**换模型 = 一次大改动**，不是改一个参数。\n2. **prompt ↔ 工具**：prompt 里写着「用 `search_orders` 查订单，参数是 order_id」。工具团队把参数改名成 `orderId`，**没有任何错误，只是 agent 开始调用失败**。\n3. **模型别名会漂**：配置里写 `model: latest`，provider 悄悄切到了新快照，没人改过任何配置，行为变了。所以必须钉**带日期的快照版本**，不用别名；升级是一次显式的、走门禁的版本变更。\n\n**怎么处理**\n\n1. **整体版本化**：prompt + 模型快照 + 工具 schema 版本 + 参数 = 一个 Config Version。换任何一个都是新版本，走同一套门禁。这样「当时到底是什么组合」永远有答案。\n\n2. **工具 schema 单独版本化并声明兼容性**\n   - 工具有自己的版本（`search_orders@3`），schema 变更分**兼容**（加可选字段）和**不兼容**（改名、删字段、改类型）。\n   - 配置里引用的是 `search_orders@3`（具体版本），不是「最新」。\n   - 工具团队发布不兼容的 `@4`：`@3` 继续保留一个迁移期；用依赖图能查出「哪些 agent 版本还在用 @3」，通知它们升级；升级 = 一个新配置版本 + 门禁。\n   - 这就是**反向依赖索引**：工具 → 引用它的所有 agent 版本，查表即得。\n\n3. **组合不要爆炸**\n   - 假设：5 个模型 × 3 个 prompt 变体 × 4 个工具版本 = 60 种组合，不可能都评。\n   - 做法：**一次只变一个维度**。上线新模型时，prompt 和工具保持 prod 的；对比 A/B 时只有一个差异，这样差异才能归因。\n   - 同时做多个维度的改动，要拆成两次发布，或者接受「无法归因」再用更大的评测集。\n   - **允许列表**：每个 agent 只允许少数几个模型（比如 2–3 个）和已验证的工具版本，不是任意组合。\n\n4. **兼容性检查放进门禁**：静态校验里加一条：配置引用的每个工具版本，必须通过**契约测试**（用工具的示例输入跑一遍，看 prompt 里描述的调用方式能不能被解析）。很多「悄悄失效」在这一步就能抓到。\n\n5. **模型弃用**：provider 通知某个快照要下线时，用反向索引找到所有使用它的 agent 版本，自动开升级任务；到期前没升级的，在门禁里标红。\n\n**对比**：只版本化 prompt = 换了模型 / 工具没人知道；整体版本化 = 组合可复现；整体版本化 + 反向索引 + 一次一维 = 可复现，并且知道改动会影响谁、差异归因于谁。",
+   "en": "What coupling looks like, three examples. Prompt and model: a prompt is tuned for one model, and on a newer model the same prompt may be wordier, refuse more, or ignore formatting instructions that used to work, so switching models is a big change, not a parameter tweak. Prompt and tool: the prompt says use search orders with parameter order id, the tool team renames the parameter to orderId, and there is no error, the agent just starts failing its calls. And model aliases drift: config says model latest, the provider quietly moves to a new snapshot, nobody touched any config, and behavior changes. So we pin dated snapshot versions, never aliases, and an upgrade is an explicit version change that goes through the gate.\n\nWhat to do. First, version as a whole: prompt plus model snapshot plus tool schema versions plus parameters is one Config Version, and changing any of them makes a new version through the same gate, so what the combination was at any time always has an answer.\n\nSecond, version tool schemas on their own and declare compatibility. Tools have versions, like search orders at 3, with changes classified as compatible, adding an optional field, or incompatible, renaming, deleting or retyping. Configs reference a specific version, not latest. When the tool team ships an incompatible version 4, version 3 stays for a migration period, a dependency graph tells us which agent versions still use version 3 so we can notify them, and an upgrade is a new config version through the gate. That's a reverse dependency index: tool to every agent version that references it, a table lookup.\n\nThird, keep combinations from exploding. With 5 models, 3 prompt variants and 4 tool versions that's 60 combinations, and we can't evaluate them all. So change one dimension at a time: when rolling out a new model, keep prompt and tools as in prod, so in an A/B the only difference is attributable. Changing multiple dimensions means splitting into two releases or accepting that we can't attribute and using a bigger eval set. And use allow lists: each agent permits only two or three models and validated tool versions, not any combination.\n\nFourth, put a compatibility check in the gate: every tool version referenced must pass a contract test, running the tool's sample inputs to see whether the call style described in the prompt can be parsed. Many silent breaks are caught here.\n\nFifth, model deprecation: when a provider announces a snapshot's retirement, the reverse index finds every agent version that uses it, opens upgrade tasks automatically, and flags in the gate any that haven't upgraded before the deadline.\n\nTo compare: versioning only the prompt means nobody knows a model or tool changed, versioning the whole bundle makes combinations reproducible, and adding a reverse index plus one dimension at a time means reproducibility plus knowing who a change affects and what to attribute a difference to.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_couple"
+   ]
+  },
+  {
+   "nfr": "可审计",
+   "focus": [
+    "aud",
+    "vs",
+    "sdk"
+   ],
+   "q": "谁、什么时候、改了什么，怎么保证查得到？每条 trace 怎么对上当时的配置？",
+   "zh": "**要回答的三个问题**\n1. **谁改的**：Alice 在 UI 里改了 `refund-assistant` 的 prompt，备注「语气更温和」，评审人 Bob。\n2. **改了什么**：和上一版的精确 diff（prompt 文本、模型、工具、参数）。\n3. **这件事发生的时候线上到底是什么状态**：周六 03:20 一个用户投诉，那一刻他用的是哪个版本、在哪个实验的哪个 arm。\n\n**两类审计，别混**\n- **版本审计**：谁创建了哪个版本。版本表里本身就有 `author / message / source / parent_version_id / created_at`，版本不可变 → 这部分天然防篡改。\n- **指针审计**：谁在什么时候把 prod 从 v12 改到 v13、灰度比例怎么变、谁批准、门禁报告 id、是不是紧急通道、是不是自动回滚。**这是事故复盘最需要的**，因为风险发生在「发布」这一步而不是「创建版本」那一步。\n\n**审计日志怎么做可靠**\n- **只追加（append-only）**，没有 UPDATE / DELETE 的接口；写入和业务变更**在同一个事务里**（改指针和写审计要么一起成功要么一起失败），不能出现「改了但没记录」。\n- **身份来自认证**：从 SSO token 里取，不信请求体里的 `actor`。自动化动作（自动回滚、CI 同步）用服务账号，并记录触发原因。\n- **防篡改**：审计表对服务只给 INSERT 权限；定期把日志哈希链（每条带上一条的哈希）或副本导出到另一个存储，让「悄悄改历史」能被发现。\n- 保留期按合规要求（比如 1–7 年），和普通 trace 的短 TTL 不同。\n\n**每条 trace 对上配置**\n- SDK 在**每个 run 的根 span 上**写入 `agent_id`、`version_id`、`env`、`experiment_id`、`arm`；这是请求开始时**固定下来**的值（见 HLD 2 的「任务固定一个版本」），所以整个任务一致。\n- 因为 `version_id` 是内容哈希、版本不可变，**任何时候拿这个 id 去版本库查，得到的都和当时一模一样**。这就是不可变的回报：不需要在 trace 里存整个 prompt。\n- 反过来：「v13 上线之后 trace 里点踩率的变化」= 一个 `GROUP BY version_id` 的查询（trace 平台见 b7）。\n\n**一个例子**\n周六 03:20 投诉 → 用户的 trace → `version_id=sha256:ab12`, `arm=B` → 查版本：Alice 周五 17:42 创建，`source=ui` → 查指针审计：周五 18:05 到 5%，18:40 到 100%，批准人 Bob，门禁报告 #8841 → 看门禁报告：评测集里没有这类问句。**一条链五分钟走完**，并且能提出具体改进：把这类问句加进评测集（回流，见 b7）。\n\n**反过来问一句：PM 的每次保存都要审计和评审吗？**\n- 区分「草稿」和「版本」：PM 在编辑器里的草稿保存可以随便存（不生成版本，只有自己看得到）；点「提交」才生成不可变版本、进审计。避免版本库被几百个「改了个逗号」淹没。\n- 评审只发生在**申请发布**时，不是每次保存。\n\n**监控**：审计写入失败数（期望 0，失败必须让操作失败）；指针和实际实例版本的对账（深挖 1 的指标）；「没有 version_id 的 trace」的比例（SDK 漏埋点）。",
+   "en": "Three questions to answer. Who changed it: Alice changed the refund assistant's prompt in the UI with the note \"friendlier tone\", reviewed by Bob. What changed: an exact diff against the previous version. And what was live at the time: at 03:20 on Saturday a user complains, so which version was that user on, and in which experiment arm.\n\nTwo kinds of audit, don't mix them. Version audit: who created which version. The version table already has author, message, source, parent and created at, and versions are immutable, so this is naturally tamper-resistant. Pointer audit: who moved prod from v12 to v13 and when, how the rollout percent changed, who approved, the gate report id, whether it was the emergency path, whether it was an automatic rollback. That's what incident reviews need most, because the risk is in the release step, not in creating the version.\n\nMaking the audit log reliable. It's append-only with no update or delete interface, and the write is in the same transaction as the business change, so changing a pointer and writing the audit either both succeed or both fail, never changed without a record. Identity comes from authentication, the SSO token, not an actor field in the request body, and automated actions like auto-rollback and CI sync use service accounts with the trigger recorded. For tamper evidence, the service only gets INSERT permission on the audit table, and logs are periodically hash-chained, each entry including the previous hash, or exported to another store, so quietly rewriting history would be detectable. Retention follows compliance requirements, one to seven years, unlike the short TTL of ordinary traces.\n\nLinking traces to config. The SDK writes agent id, version id, environment, experiment id and arm on the root span of each run, values fixed at request start, as in the task-pinned-to-a-version rule. Because the version id is a content hash and versions are immutable, looking it up later always returns exactly what it was then. That's the payoff of immutability: no need to store the whole prompt in the trace. And the reverse: how did the thumbs-down rate change after v13 shipped is a group by version id query.\n\nAn example: the Saturday 03:20 complaint leads to the user's trace, which has version sha256 ab12 and arm B. The version was created by Alice on Friday at 17:42 from the UI. Pointer audit shows 5 percent at 18:05, 100 percent at 18:40, approved by Bob with gate report 8841, and the report shows the eval set had no questions like this. That's a five-minute chain, with a concrete improvement: add that kind of question to the eval set.\n\nSenior question: does every PM save need audit and review? Separate drafts from versions. A PM's draft saves in the editor are free, create no version, and are visible only to them. Clicking submit creates the immutable version and enters audit. That avoids drowning the version store in hundreds of changed-a-comma entries. And review only happens at request-release time, not on every save.\n\nMonitoring: audit write failures, expected zero and a failure must fail the operation, reconciliation between the pointer and actual instance versions from the first deep dive, and the share of traces with no version id, meaning missing instrumentation in an SDK.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_audit"
+   ]
+  },
+  {
+   "nfr": "实验正确",
+   "focus": [
+    "exp",
+    "mx"
+   ],
+   "q": "多个 A/B 实验同时跑、同一个用户会被卷进几个实验，怎么保证结果可信？",
+   "zh": "**问题：实验互相污染**\n假设：退款助手上同时有 3 个实验：E1 改 prompt 语气，E2 换检索 top-k，E3 换更小的模型。\n如果每个实验独立随机分 50%：有 12.5% 的用户同时被分到三个实验的「新」组。\nE1 的效果里混进了 E2 和 E3 的影响，而且 E2 和 E3 可能有**交互**（小模型 + 检索更多，效果和各自单独的不一样）。结论不可归因。\n\n**互斥层（layer）**\n- 把「会互相影响的实验」放在**同一层**，层内**互斥**：每个用户在一层里**至多进一个实验**。\n- 做法：层内先用 `hash(user_id + layer_salt) mod 10000` 把用户分到「层内桶」，每个实验占一段桶区间（E1: 0–2999，E2: 3000–5999，E3: 6000–8999，剩下是不参与实验的对照）；再在实验内用另一个 salt 分 arm。\n- 不同的层**用不同的 salt**，层与层之间正交：不会互相影响的实验（比如一个改 prompt，一个改前端按钮文案）放不同层，可以同时给同一批用户。\n- 代价：层内实验要抢流量，每个实验能用的用户变少，要跑更久。这是互斥的代价，换来的是结论可归因。\n\n**样本量：agent 指标噪声大**（细节见追问）\n- 先定**最小可检测差异**（MDE）：比如 judge 通过率提升 2 个点。\n- 二值指标，基线 p = 0.9，MDE = 0.02（绝对值），每个 arm 大约需要 16·p(1-p)/δ² = 16 × 0.09 / 0.0004 = **3,600 条**（80% 功效、5% 显著性的粗估公式）。\n- 如果 judge 只评 5% 的流量 → 每个 arm 需要 72,000 条流量；每天 5 万次请求，两个 arm 各 50% → 要几天。**如果样本量算出来要三个月，就别做这个实验**，换个指标或者放大改动幅度。\n\n**不能「偷看」就停**：每天看一眼，看到「新版本领先」就停，会让假阳性率远高于 5%。要么**预先定好样本量和时间，到了才看**，要么用序贯检验（sequential testing）这类允许中途查看的方法，不能随便偷看。\n\n**SRM 检查**：设的是 50/50，实际 52/48 且样本很大 → 卡方检验 p < 0.001 → **结果作废**，去查：分流是不是在不同入口算的、有没有一组的日志丢了、有没有机器人流量。这是 A/B 平台最便宜也最重要的一道检查。\n\n**agent 特有的坑**\n- **同一个用户多轮对话跨版本**：实验分桶按**用户**，不按请求，否则对话中途版本变了。\n- **新奇效应 / 学习效应**：新 prompt 头几天点赞高（新鲜），后面回落；要跑满至少一个完整周期（一周，包含周末）。\n- **护栏指标**：每个实验都带成本、延迟、错误率护栏，质量涨 1 个点但成本翻倍的「胜利」，不是胜利。\n- **LLM judge 做主指标**：judge 本身有偏差（见 b7），所以主指标最好有一个**不依赖 judge** 的（用户点踩率、任务完成率），judge 作为辅助。\n\n**什么时候转人工**：结果显著但护栏恶化、或主指标和辅助指标方向相反时，由 owner 和数据分析一起判断，不自动全量。",
+   "en": "The problem is experiments contaminating each other. Say the refund assistant has three experiments at once: E1 changes prompt tone, E2 changes retrieval top-k, E3 swaps in a smaller model. If each independently randomizes 50 percent, 12.5 percent of users are in the new group of all three. E1's effect is mixed with E2's and E3's, and E2 and E3 may interact, a smaller model with more retrieval behaves differently from each alone. The conclusions can't be attributed.\n\nMutually exclusive layers. Put experiments that can affect each other in the same layer, where users are exclusive: each user is in at most one experiment per layer. Implementation: within a layer, hash user id plus the layer salt modulo 10,000 to get a layer bucket, and each experiment owns a range of buckets, E1 0 to 2999, E2 3000 to 5999, E3 6000 to 8999, the rest held out, and then arms are assigned inside an experiment with another salt. Different layers use different salts, so layers are orthogonal: experiments that can't affect each other, such as one on a prompt and one on a frontend button label, go in different layers and can run on the same users at once. The cost is that experiments in a layer compete for traffic and each needs longer. That's the price of exclusivity, and it buys attributable conclusions.\n\nSample size, since agent metrics are noisy. First pick the minimum detectable effect, say a 2-point gain in judge pass rate. For a binary metric with baseline 0.9 and an absolute MDE of 0.02, the rough formula for 80 percent power and 5 percent significance gives about 16 times p times one minus p over delta squared, 16 times 0.09 over 0.0004, which is 3,600 per arm. If the judge only scores 5 percent of traffic, that's 72,000 requests per arm. At 50,000 requests a day split 50-50, that takes several days. If the sample size computes to three months, don't run the experiment: pick a different metric or make a bigger change.\n\nNo peeking and stopping. Looking daily and stopping when the new version leads pushes the false positive rate well above 5 percent. Either fix the sample size and duration in advance and look at the end, or use sequential testing methods designed for interim looks.\n\nSample ratio mismatch check: configured 50-50 but observed 52-48 on a large sample, with a chi-square p below 0.001, invalidates the result. Look for assignment computed at different entry points, lost logs in one arm, or bot traffic. It's the cheapest and most important check an A/B platform has.\n\nAgent-specific traps. Bucket by user, not request, so a conversation doesn't switch versions midway. Novelty effects: a new prompt gets high ratings the first days and fades, so run at least a full weekly cycle including weekends. Guardrail metrics on every experiment: cost, latency, error rate, because a win of one quality point at double the cost isn't a win. And when an LLM judge is the primary metric, it has its own biases, so prefer a primary metric that doesn't depend on the judge, like thumbs-down rate or task completion, with the judge as supporting evidence.\n\nWhen to bring in a human: when the result is significant but a guardrail worsens, or the primary and supporting metrics point in opposite directions, the owner and an analyst decide together and nothing auto-ships to 100 percent.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_layers"
+   ]
+  },
+  {
+   "nfr": "秘密不进配置",
+   "focus": [
+    "val",
+    "vault",
+    "sdk"
+   ],
+   "q": "agent 的工具要用 API key、数据库密码，它们该放在哪？PM 把 key 粘进 prompt 里怎么办？",
+   "zh": "**为什么配置里会混进秘密**\n- 工程师图方便：把 `api_key: sk-...` 写进配置里，提交了 Git；\n- PM 把一段示例请求（含 Authorization 头）直接粘进 prompt 模板；\n- 配置是**不可变且被审计、被缓存、被复制**的：写进去之后，Git 历史、版本库、审计日志、SDK 的本地快照、镜像里的默认配置，每一处都留了一份，**无法收回**。这就是为什么秘密必须在进来的第一步就挡住。\n\n**原则：配置里只放引用，不放值**\n- 配置里写 `credential: {ref: \"secrets/refund-api/prod\"}`；\n- 真正的值在**密钥管理服务**（Vault / 云厂商的 Secrets Manager 一类）里，有自己的访问控制、轮换、审计；\n- **运行时**由 agent 的工具层用**自己的身份**（工作负载身份，如 K8s service account）向密钥服务取值，放进内存，**不写盘、不进 trace、不进日志**。\n- 配置服务根本接触不到明文值，所以配置服务被攻破、版本库被拖库，也泄露不了凭证。\n\n**入口怎么挡**（深度防御，别只靠一层）\n1. **保存时的秘密扫描**（校验器里）：已知格式（各家 API key 前缀、JWT、私钥块、`Authorization: Bearer ...`）+ 高熵字符串检测。命中 → **拒绝保存**，提示「请改用 secret 引用」。\n2. **Git 侧**：pre-commit / CI 上同样的扫描，覆盖「配置即代码」这条路。\n3. **引用检查**：`ref` 指向的秘密是否存在、这个 agent 有没有权限用（授权在密钥服务那边按 agent 身份配置，不在配置里）。\n4. **运行时的最后防线**：SDK 往 trace 里写 prompt 时，对已知秘密格式做脱敏（b7 的脱敏层再兜一次）。\n\n**已经泄露了怎么办**\n- 假设扫描漏了，一个 key 进了某个版本：因为版本不可变，**不能「删掉那一行」**。正确流程：① 立刻在密钥服务**吊销并轮换**这个 key（这才是真正止血）；② 创建新版本去掉它，并把含有它的旧版本**标记为 revoked**（运行时拒绝加载，不删数据，审计保留）；③ 在 Git 历史、快照里清理或隔离；④ 审计里查谁访问过。\n- 所以**轮换能力是前提**：秘密能在分钟级轮换，泄露才可控。\n\n**PM 的体验**：编辑器里有一个「插入密钥引用」的下拉，只列出他们有权用的 secret 名字；贴了看起来像 key 的内容立刻红框拦截。让对的做法比错的做法更方便。\n\n**监控**：秘密扫描命中次数（突然升高 = 有人在大量粘贴，要找原因；突降到 0 要怀疑扫描坏了，用金丝雀样例每天验证）、从 prod 配置里发现明文凭证的次数（期望 0，任何一次 P0）、密钥服务取值失败率、轮换耗时。",
+   "en": "Why secrets end up in configs. An engineer pastes api key into config for convenience and commits it. A PM pastes a sample request, Authorization header included, into a prompt template. And configs are immutable, audited, cached and copied: once written, a copy remains in Git history, the version store, audit logs, SDK snapshots and the default baked into images, and can't be recalled. That's why secrets must be stopped at the very first step.\n\nThe principle: configs hold references, never values. The config says credential ref secrets slash refund-api slash prod. The real value is in a secrets manager, Vault or a cloud provider's secrets service, with its own access control, rotation and audit. At runtime the agent's tool layer uses its own workload identity, such as a Kubernetes service account, to fetch the value into memory, never written to disk, traces or logs. The config service never touches the plaintext, so even a compromise of the config service or a dump of the version store can't leak credentials.\n\nBlocking at the entrance, in depth rather than one layer. First, a secret scan on save, in the validator: known formats, vendor API key prefixes, JWTs, private key blocks, Authorization bearer headers, plus high-entropy string detection. A hit rejects the save and says use a secret reference. Second, the same scan in pre-commit and CI on the Git path. Third, reference checks: the referenced secret exists and this agent is authorized to use it, with authorization configured in the secrets manager against the agent's identity, not in the config. Fourth, a last line at runtime: when the SDK writes prompts into traces it redacts known secret formats, as a second catch from the scrubbing layer in the observability design.\n\nIf it leaks anyway. Say the scan missed and a key got into a version. Since versions are immutable we can't delete the line. The right process: first, revoke and rotate the key in the secrets manager immediately, which is the real containment. Second, create a new version without it and mark the old version revoked, meaning the runtime refuses to load it while the data and audit are retained. Third, clean or quarantine Git history and snapshots. Fourth, check audit for who accessed it. So rotation capability is the prerequisite: if secrets rotate in minutes, a leak is containable.\n\nThe PM experience: the editor has an insert secret reference dropdown listing only secrets they may use, and pasting something that looks like a key is blocked with a red box. Make the right way easier than the wrong way.\n\nMonitoring: secret scan hit counts, where a sudden rise means someone is pasting a lot and we find out why, and a sudden drop to zero means the scanner broke, verified daily with canary samples. The count of plaintext credentials found in prod configs, expected zero and any hit a P0. Secret fetch failure rate. And rotation time.",
+   "add": [
+    "vault"
+   ],
+   "edges": [
+    "sdk>vault:运行时取密钥"
+   ],
+   "choices": [
+    "c_secret"
+   ]
+  }
+ ],
+ "final": {
+  "zh": "**终版**：工程师（Git）和 PM（UI）两个入口 → 同一个校验器（schema、秘密扫描、参数范围、工具版本引用）→ 配置服务 → 版本库（内容哈希、不可变、prompt + 模型快照 + 工具 schema 版本 + 参数）+ 审计日志（与变更同事务、只追加）。门禁：静态校验 → 回归评测（和 prod 比、N 次、统计判断、成本和安全用例）→ 人工评审。发布 = 移动环境指针：staging → prod 灰度（5/25/100%，按用户哈希，护栏指标恶化自动回滚到 known_good）。运行时：SDK 内存缓存 + ETag 轮询为底线 + 推送加速；服务挂了用本地快照和镜像默认；每个任务固定一个版本；按用户哈希 + 互斥层分流；trace 带 version_id 和 arm。秘密只用引用，运行时用工作负载身份向密钥服务取。",
+  "en": "Final design: two entrances, Git for engineers and the UI for PMs, into one validator covering schema, secret scan, parameter ranges and tool version references, then the config service, then the version store, content-hashed and immutable, holding prompt, model snapshot, tool schema versions and parameters, plus an audit log written in the same transaction and append-only. The gate runs static validation, then regression evals against prod with N runs, statistical judgment, cost and safety cases, then human review. Release is moving an environment pointer: staging, then prod canary at 5, 25 and 100 percent by user hash, with automatic rollback to the last known good if guardrail metrics worsen. At runtime the SDK holds an in-memory cache with ETag polling as the floor and push as acceleration, falls back to a local snapshot and the image default if the service is down, pins each task to one version, assigns by user hash within mutually exclusive layers, and puts version id and arm on every trace. Secrets are references only, fetched at runtime by workload identity from a secrets manager.",
+  "levels": [
+   {
+    "lvl": "Mid",
+    "t": "能把六步走完；说出版本不可变 + 环境指针、回滚 = 改指针；运行时本地缓存；A/B 按用户哈希分桶；密钥不放配置。"
+   },
+   {
+    "lvl": "Senior",
+    "t": "讲清 UI 和 Git 两个入口走同一个版本库和门禁；配置服务挂了用最后已知好版本 + 本地快照；灰度 + 护栏指标自动回滚；门禁分静态校验和回归评测、有参数范围防死循环；互斥层、SRM、样本量和不能偷看；模型快照要钉死、工具 schema 单独版本化。"
+   },
+   {
+    "lvl": "Staff",
+    "t": "指出数据量很小、难点是正确性；以轮询为底线、推送只是加速；「任务固定一个版本」保证混合状态下每个任务自洽；门禁太重会被绕过所以分级；反向依赖索引管理工具 / 模型耦合；一次只变一个维度才能归因；泄露后靠轮换止血而不是删一行；紧急通道和审计同事务。"
+   }
+  ]
+ },
+ "choices": {
+  "c_ui": {
+   "q": "配置是放在 Git 里当代码，还是放在平台里让 PM 用 UI 改？",
+   "bad": {
+    "t": "只放 Git，PM 提 PR",
+    "why": "工程师满意（评审、历史、CI 都现成），但 PM 要学 Git，改一句话等几天；他们开始把 prompt 写在别处再让工程师粘进来，真相分裂。"
+   },
+   "good": {
+    "t": "只放平台数据库，UI 编辑，原地保存",
+    "why": "PM 快。但没有评审、没有 diff、原地覆盖没法回滚；工程师的 CI 和代码评审习惯用不上；改动绕过了所有流程。"
+   },
+   "great": {
+    "t": "两个入口，一个版本库，一套规则",
+    "why": "UI 保存 = 创建不可变版本（带作者、备注、diff）；Git 变更经 CI 同步成版本；两边走同一个校验器和门禁，PM 没有后门；UI 改动可导出成 PR 落回 Git，避免两份真相。"
+   },
+   "pick": "不要二选一：入口可以有两个，但版本库、校验和门禁只能有一个。"
+  },
+  "c_bundle": {
+   "q": "一个「版本」里包含什么？",
+   "bad": {
+    "t": "只版本化 prompt 文本",
+    "why": "「prompt 是 v12」这句话没有意义：模型换了、工具 schema 变了，行为就不同，但版本号没变，出了问题复现不了。"
+   },
+   "good": {
+    "t": "prompt + 参数一起版本化，模型和工具用别名引用",
+    "why": "比只 prompt 好。但模型别名（latest）会被 provider 悄悄切走，工具「最新」也会被工具团队改掉，没人改配置行为就变了。"
+   },
+   "great": {
+    "t": "prompt + 模型快照（带日期）+ 工具 schema 版本 + 参数，整体内容哈希",
+    "why": "任何组合永远可复现；升级模型或工具是一次显式的新版本，走同样的门禁；trace 里的 version_id 直接对应一个确定的整体。"
+   },
+   "pick": "不可复现的东西不是版本：凡是会影响行为的，都进哈希。"
+  },
+  "c_pointer": {
+   "q": "发布和回滚怎么实现？",
+   "bad": {
+    "t": "原地修改当前配置，出事再改回去",
+    "why": "回滚要靠人记得「之前是什么」，手工改回去可能和当时不一样；两次连续修改后找不到「最后一个好的」；覆盖了历史。"
+   },
+   "good": {
+    "t": "每次发布保存一个快照，回滚 = 恢复快照",
+    "why": "有了历史。但「恢复」本质上是又写一次，容易写错；快照和实际生效的内容之间没有强绑定。"
+   },
+   "great": {
+    "t": "不可变版本 + 环境指针，发布和回滚都只是改指针",
+    "why": "旧版本一直在库里，回滚就是把指针改回 previous_version_id，一行写入，不重新构建；指针历史 + known_good 标记支持连续回滚。"
+   },
+   "pick": "把「内容」和「当前用的是哪个」分开：前者不可变，后者可变。"
+  },
+  "c_fetch": {
+   "q": "运行时 agent 怎么拿到配置？",
+   "bad": {
+    "t": "每个请求都向配置服务拉一次",
+    "why": "每个请求多一次网络往返（几毫秒到几十毫秒），5,000 req/s 就是 5,000 次配置请求；配置服务一抖，所有 agent 请求跟着慢或失败。"
+   },
+   "good": {
+    "t": "启动时拉一次，之后定时轮询",
+    "why": "请求路径零网络。但传播延迟等于轮询间隔；配置服务不可用时新实例启动不了；没有「刚拿到什么版本」的可见性。"
+   },
+   "great": {
+    "t": "进程内存缓存 + ETag 条件轮询（兜底）+ 变更通知（加速）+ 本地快照 + 最近几个已验证版本",
+    "why": "请求读内存 < 1ms；30 秒轮询约 67 次 / 秒的 304；通知让传播更快；服务挂了用快照和镜像默认；SDK 上报当前 version_id 用于对账。"
+   },
+   "pick": "控制面可以慢、可以挂，数据面不能等它。"
+  },
+  "c_bucket": {
+   "q": "A/B 怎么把用户分到各组？",
+   "bad": {
+    "t": "每个请求随机掷骰子",
+    "why": "同一个用户一会儿 A 一会儿 B，对话体验混乱；指标无法按用户汇总；用户级的效应（比如留存）测不出来。"
+   },
+   "good": {
+    "t": "按 user_id 哈希取模，所有实验共用同一个哈希",
+    "why": "同一用户稳定、不用存状态。但所有实验的「前 10%」是同一批人，实验之间互相污染，样本也不独立。"
+   },
+   "great": {
+    "t": "hash(user_id + experiment_salt) 分桶，在 SDK 本地计算，带 SRM 检查",
+    "why": "每个实验自己的盐；实验定义随配置推送，请求时本地算，没有额外网络；SRM 卡方检验发现分流 / 日志有 bug 就作废结果。"
+   },
+   "pick": "分流要稳定（同一人同一组）、独立（实验之间）、可验证（SRM）。"
+  },
+  "c_lkg": {
+   "q": "配置服务挂了，agent 怎么办？",
+   "bad": {
+    "t": "取不到配置就报错 / 拒绝服务",
+    "why": "一个控制面的故障变成所有 agent 不可用；配置服务成为全公司的单点。"
+   },
+   "good": {
+    "t": "内存里保留旧配置，继续用",
+    "why": "运行中的实例没问题。但新启动的实例内存是空的，起不来；收到坏配置也会照用。"
+   },
+   "great": {
+    "t": "内存 + 本地快照 + 镜像默认；新配置先本地自检，失败拒绝切换；保留最近 2–3 个已验证版本",
+    "why": "兜底顺序：服务 → 快照 → 镜像默认；坏配置不切换并上报；回滚通知可直接切到已验证版本，不需要联网；接受 30–60 秒的最终一致。"
+   },
+   "pick": "agent 处理请求不依赖配置服务在线：这是控制面和数据面的分界线。"
+  },
+  "c_rollout": {
+   "q": "怎么控制一次坏改动的影响面？",
+   "bad": {
+    "t": "全量一次切换，出问题再手工回滚",
+    "why": "上面的事故里，100% 用户周末吃了 48 小时坏 prompt，成本翻倍，没人发现。"
+   },
+   "good": {
+    "t": "按 5% → 25% → 100% 灰度，人工盯指标",
+    "why": "影响面缩小了。但靠人盯，周末和夜里没人；盯什么指标、多久，每次都凭感觉。"
+   },
+   "great": {
+    "t": "按用户哈希灰度 + 灰度组对基线组自动对比 + 护栏指标恶化自动回滚到 known_good + 冷却",
+    "why": "每档要求样本量够；质量指标 + 成本 / 延迟 / 错误率 / 步数护栏；统计判断而非单点阈值；回滚不走门禁；不确定时转人工。"
+   },
+   "pick": "回滚比发布更要快，所以回滚要自动、要一步、要不经过流程。"
+  },
+  "c_gate": {
+   "q": "上线前怎么知道改动没弄坏别的？",
+   "bad": {
+    "t": "人工试几个例子，评审 prompt 文本",
+    "why": "改一句话可能悄悄弄坏三个别的场景，文本评审看不出行为变化；agent 非确定，试一次的结果没有说服力。"
+   },
+   "good": {
+    "t": "每次改动都在固定评测集上跑，平均分不降就过",
+    "why": "有客观标准。但平均掩盖分桶退化；单次结果有噪声；每次都跑几千条，PM 嫌慢就想办法绕过。"
+   },
+   "great": {
+    "t": "两层门禁：静态校验（秒级）+ 回归评测（和 prod 比、N 次、统计判断、成本与安全用例）+ 人工评审；按改动类型分级；失败则不放行、有带审计的紧急通道",
+    "why": "只改备注 → 静态；改 prompt / 模型 / 工具 → 冒烟集（约 10 分钟）+ 灰度；区间太宽标「无法判断」转人工；门禁自己挂了 fail closed。"
+   },
+   "pick": "门禁要重到能拦住问题，又轻到没人想绕过它。"
+  },
+  "c_validate": {
+   "q": "配置要校验到什么程度？",
+   "bad": {
+    "t": "只校验 JSON 格式",
+    "why": "格式对但语义危险：retries=100、max_steps=1000、timeout=10 分钟，一个工具故障就能让 agent 打爆下游、烧光预算。"
+   },
+   "good": {
+    "t": "校验字段齐全、类型对、引用存在",
+    "why": "挡住了拼写和缺失。但参数的取值范围没限制，也不检查 prompt 里的变量是否都有定义。"
+   },
+   "great": {
+    "t": "schema + 参数硬上限（步数、超时、重试、单任务 token）+ 引用与变量检查 + 秘密扫描 + 工具契约测试",
+    "why": "这些上限是防死循环和烧钱的最后一道：PM 改不出一个会失控的配置；契约测试抓「工具改名后悄悄失效」。"
+   },
+   "pick": "agent 配置里有一类参数是安全边界，不是调优旋钮。"
+  },
+  "c_couple": {
+   "q": "模型、prompt、工具 schema 互相耦合，怎么管？",
+   "bad": {
+    "t": "各自独立发布，用别名（latest）引用",
+    "why": "任何一方悄悄变化，agent 行为就变，而没有任何配置改动记录；出了问题不知道是谁变的。"
+   },
+   "good": {
+    "t": "整体版本化，模型和工具都钉具体版本",
+    "why": "可复现。但不兼容的工具升级怎么通知到所有用它的 agent、哪些 agent 还在用旧模型，没人知道。"
+   },
+   "great": {
+    "t": "整体版本 + 工具 schema 独立版本与兼容性声明 + 反向依赖索引 + 允许列表 + 一次只变一个维度 + 契约测试进门禁",
+    "why": "工具发布不兼容版本时查表知道影响谁；模型弃用自动开升级任务；每次发布只有一个差异，才能归因；组合受允许列表限制，不爆炸。"
+   },
+   "pick": "耦合躲不掉，所以要让它可见（依赖索引）、可复现（整体哈希）、可归因（一次一维）。"
+  },
+  "c_audit": {
+   "q": "怎么保证变更可追溯、每条 trace 对得上当时的配置？",
+   "bad": {
+    "t": "靠应用日志里的几行记录",
+    "why": "日志会过期、会被改、可能没写；「谁在什么时候把 prod 指到了哪个版本」查不到；trace 里没有版本号，只能猜。"
+   },
+   "good": {
+    "t": "版本表带作者和时间；指针变化也记一条",
+    "why": "能回答大部分问题。但审计写入和变更不在同一事务，可能改了没记；审计表可被改。"
+   },
+   "great": {
+    "t": "版本审计 + 指针审计分开；与变更同事务、只追加、身份来自 SSO、服务账号记触发原因、哈希链防篡改；每个 run 根 span 带 version_id / arm",
+    "why": "不可变版本 + 内容哈希使 trace 里只存 id 就能还原当时配置；草稿和版本分开，避免审计被噪声淹没。"
+   },
+   "pick": "风险发生在发布那一步，所以指针审计比版本审计更重要。"
+  },
+  "c_layers": {
+   "q": "多个实验同时跑，怎么避免互相污染？",
+   "bad": {
+    "t": "每个实验各自独立随机分流",
+    "why": "同一用户同时在好几个实验的新组里，效果无法归因，交互效应（小模型 + 更多检索）被误判到某个实验头上。"
+   },
+   "good": {
+    "t": "一次只跑一个实验",
+    "why": "结果干净。但每个 agent 排队等实验，上百个 agent 的改进速度被拖慢。"
+   },
+   "great": {
+    "t": "互斥层：会相互影响的实验同层互斥，不会影响的放不同层正交；样本量事先算好、不偷看；SRM 检查；护栏指标",
+    "why": "层内按桶区间分配，层间用不同盐；先定 MDE 和样本量，样本量算出来要三个月就换指标；每个实验带成本 / 延迟护栏。"
+   },
+   "pick": "实验不能只看「谁赢了」，要先确认比较本身是干净的。"
+  },
+  "c_secret": {
+   "q": "凭证和 API key 怎么处理？",
+   "bad": {
+    "t": "写在配置里，靠访问权限保护",
+    "why": "配置不可变且被审计、缓存、复制：Git 历史、版本库、快照、镜像里各留一份，写进去就收不回来。"
+   },
+   "good": {
+    "t": "配置里加密存储密钥值",
+    "why": "比明文好。但解密密钥放哪、谁能解、怎么轮换又是新问题；配置服务仍然接触到凭证，被攻破就一起泄露。"
+   },
+   "great": {
+    "t": "配置里只放 secret 引用；运行时由工具层用工作负载身份向密钥服务取值；保存时秘密扫描 + Git 侧扫描 + trace 脱敏；泄露后靠轮换止血、旧版本标 revoked",
+    "why": "配置服务看不到明文；PM 编辑器提供「插入密钥引用」让对的做法更方便；扫描有金丝雀验证；轮换能力是前提。"
+   },
+   "pick": "秘密不进不可变的东西；进去了，只能靠轮换，不能靠删除。"
+  }
+ },
+ "diagram": {
+  "w": 1040,
+  "h": 620,
+  "nodes": [
+   {
+    "id": "ed",
+    "label": "PM 编辑 UI",
+    "sub": "草稿 · 提交",
+    "x": 80,
+    "y": 160,
+    "kind": "actor",
+    "info": "PM / 工程师的网页编辑器。草稿随便存（不生成版本，只自己可见）；点「提交」才生成不可变版本。有 diff 视图、评测报告、「插入密钥引用」下拉、「申请发布」按钮（门禁绿了才可点）。"
+   },
+   {
+    "id": "git",
+    "label": "Git 仓库",
+    "sub": "配置即代码",
+    "x": 80,
+    "y": 330,
+    "kind": "db",
+    "info": "工程师用 PR 改配置文件；CI 把合并后的内容同步给校验器，生成版本（source=git，带 commit sha）。UI 改动可导出成 PR 落回这里，避免两份真相。"
+   },
+   {
+    "id": "val",
+    "label": "校验器",
+    "sub": "schema · 秘密扫描",
+    "x": 280,
+    "y": 160,
+    "kind": "svc",
+    "info": "两个入口共用。JSON schema、必填、秘密扫描（已知格式 + 高熵）、参数硬上限（max_steps、tool_timeout_ms、tool_retries、max_tokens_per_task）、模型在允许列表、工具 schema 版本存在、模板变量有定义。不通过当场拒绝。"
+   },
+   {
+    "id": "cfg",
+    "label": "配置服务",
+    "sub": "版本 · 指针 · 发布",
+    "x": 280,
+    "y": 320,
+    "kind": "svc",
+    "info": "无状态 API。规范化内容 → 算哈希 → 写版本；触发门禁；批准后移动指针；推送变更；实验定义也在这里。所有变更与审计事件同事务。"
+   },
+   {
+    "id": "vs",
+    "label": "版本库",
+    "sub": "Postgres · 不可变",
+    "x": 490,
+    "y": 170,
+    "kind": "db",
+    "info": "字段: agent_id, version_id(sha256), prompt_template, model(带日期快照), tools[(name, schema_version)], params(temperature, max_steps, tool_timeout_ms, tool_retries, max_tokens_per_task), parent_version_id, author, message, source, known_good, revoked, created_at。只有 INSERT。"
+   },
+   {
+    "id": "ptr",
+    "label": "环境指针",
+    "sub": "env → 版本",
+    "x": 490,
+    "y": 320,
+    "kind": "db",
+    "info": "字段: agent_id, env, version_id, rollout_percent, previous_version_id, updated_by, release_id, gate_report_id, updated_at；另有指针历史表。回滚 = 把指针改回 previous_version_id。"
+   },
+   {
+    "id": "gate",
+    "label": "回归门禁",
+    "sub": "静态 + 评测",
+    "x": 490,
+    "y": 480,
+    "kind": "svc",
+    "info": "第一层静态校验（秒级）；第二层调评测平台跑回归（和 prod 比、N 次、统计判断、成本与安全用例）；要求非作者的评审人批准；fail closed；紧急通道带审计。按改动类型分级。"
+   },
+   {
+    "id": "ev",
+    "label": "评测平台",
+    "sub": "见 b7",
+    "x": 730,
+    "y": 480,
+    "kind": "gpu",
+    "info": "在 agent 的评测集上跑指定版本：工具走沙箱 / 回放，每用例 N 次，带 token 和时间 budget；输出通过率、分桶、置信区间、成本与步数对比。"
+   },
+   {
+    "id": "aud",
+    "label": "审计日志",
+    "sub": "只追加",
+    "x": 280,
+    "y": 480,
+    "kind": "db",
+    "info": "字段: event_id, actor(SSO), service_account, action(create_version / move_pointer / rollback / emergency_skip), agent, env, from_version, to_version, reason, reviewer, gate_report_id, prev_hash, created_at。与变更同事务写入，只给 INSERT 权限。"
+   },
+   {
+    "id": "push",
+    "label": "变更通知",
+    "sub": "SSE · 轻量",
+    "x": 730,
+    "y": 320,
+    "kind": "queue",
+    "info": "指针一变就推一条通知：{agent, env, version_id}。只是通知，SDK 收到后按 ETag 拉真正的配置。推送挂了不影响正确性，SDK 每 30 秒轮询兜底。"
+   },
+   {
+    "id": "sdk",
+    "label": "Agent 运行时",
+    "sub": "SDK · 本地缓存",
+    "x": 960,
+    "y": 320,
+    "kind": "svc",
+    "info": "进程内存缓存当前版本 + 最近 2–3 个已验证版本；本地快照；镜像默认。新配置先自检再切换。每个任务开始时固定一个版本；按 hash(user_id + salt) 决定 arm；trace 根 span 带 version_id / experiment_id / arm；上报当前生效版本用于对账。"
+   },
+   {
+    "id": "exp",
+    "label": "实验服务",
+    "sub": "层 · arms · 盐",
+    "x": 730,
+    "y": 170,
+    "kind": "svc",
+    "info": "字段: experiment_id, layer, bucket_range, arms[(version_id, weight)], salt, primary_metric, guardrails, min_sample, status。互斥层内按桶区间分配；定义随配置推送到 SDK，本地计算分桶。"
+   },
+   {
+    "id": "mx",
+    "label": "指标分析",
+    "sub": "护栏 · SRM",
+    "x": 960,
+    "y": 150,
+    "kind": "svc",
+    "info": "从 trace 聚合每个 arm / 灰度组的质量、成本、延迟、错误率、步数；置信区间；SRM 卡方检验；灰度护栏恶化触发自动回滚；输出「继续 / 停 / 无法判断」。"
+   },
+   {
+    "id": "vault",
+    "label": "密钥管理",
+    "sub": "只存秘密值",
+    "x": 960,
+    "y": 490,
+    "kind": "db",
+    "info": "Vault / 云密钥服务一类。配置里只有引用（ref），值只在这里；按工作负载身份授权；支持分钟级轮换和访问审计。运行时取值只进内存，不进磁盘、trace、日志。"
+   }
+  ]
+ },
+ "followups": [
+  {
+   "tag": "原理",
+   "q_zh": "为什么版本要不可变、用内容哈希当 id？指针和版本分开有什么好处？",
+   "q_en": "Why should versions be immutable with a content hash as id, and what do you gain by separating pointers from versions?",
+   "zh": "**先说结论**：版本不可变，换来回滚可靠和复现可靠；指针可变，换来发布廉价。两者分开，才同时拿到这两个好处。\n\n**走一遍反例**\n假设版本是可变的：`v12` 是一行记录，prompt 可以原地改。\n- 周四 `v12` 在 prod，运行良好。\n- 周五有人「顺手」改了 `v12` 里一句话，没改版本号。prod 的行为变了，但**所有记录都说它还是 v12**。\n- 周六出事，回滚到「v12」—— 回滚到的是被改过的 v12。根本回不去。\n\n**内容哈希怎么解决**\n- `version_id = sha256(规范化后的配置内容)`。规范化 = 字段排序、去掉无意义空白，保证同样的语义得到同样的哈希。\n- 改任何一个字符 → 哈希变 → 只能创建新版本。**系统里没有 UPDATE 语句，只有 INSERT。**\n- 副作用是好的：两个人改出一模一样的内容 → 同一个 id，自动去重；trace 里记一个 id 就能精确还原当时的配置。\n\n**指针分开的好处**\n- **发布廉价**：发布是改 `(agent, env) → version_id` 一行；不用复制、不用构建。\n- **回滚可靠**：回滚 = 把指针改回 `previous_version_id`。旧版本一直在、一个字节没变。\n- **多环境自然**：dev、staging、prod 只是三个指针指向可能不同的版本；「把 staging 的版本提升到 prod」就是复制一个 id，保证 prod 跑的就是 staging 测过的那份内容，**不是重新构建出来的一份**。\n- **灰度和实验**：指针可以带比例，或者指向多个版本加权重，版本本身不用变。\n\n**代价**：版本会越攒越多。但配置很小（5–30 KB），每周 500 个版本一年也就 26,000 个，约 0.5 GB。不是问题。要清理的话，只清「从未被任何指针引用过、且超过 N 个月」的草稿版本。\n\n**对比**：可变版本 = 回滚是个谎言；不可变 + 内容哈希 = 回滚是真的；再加指针 = 发布和回滚都是一行写入。",
+   "en": "The conclusion: immutable versions give reliable rollback and reproducibility, movable pointers give cheap release, and separating them gets both.\n\nA counter-example. Suppose versions are mutable: v12 is a row whose prompt can be edited in place. On Thursday v12 is in prod and works fine. On Friday someone tweaks a sentence in v12 without changing the version number. Prod behavior changes, but every record says it's still v12. On Saturday something breaks and we roll back to v12, which is the edited v12. We can't get back.\n\nHow a content hash solves it: version id is the sha256 of the normalized configuration, where normalization sorts fields and removes meaningless whitespace so the same meaning gives the same hash. Change any character and the hash changes, so it can only be a new version. There is no UPDATE in the system, only INSERT. Side benefits: two people producing identical content get the same id and are deduplicated, and one id in a trace reconstructs the exact configuration at the time.\n\nWhat separate pointers give. Cheap release: it's changing one row, with no copying or building. Reliable rollback: move the pointer back to the previous version, which is still there with not one byte changed. Natural multi-environment: dev, staging and prod are three pointers that may differ, and promoting from staging to prod copies an id, which guarantees prod runs exactly the content that staging tested, not something rebuilt. And canary and experiments: a pointer can carry a percentage or point to several versions with weights, while the versions themselves never change.\n\nThe cost is that versions accumulate, but configs are tiny, 5 to 30 kilobytes, and 500 versions a week is 26,000 a year, about half a gigabyte. Not a problem, and cleanup can target draft versions never referenced by any pointer and older than N months. To compare: mutable versions make rollback a lie, immutable plus content hash makes rollback real, and adding pointers makes release and rollback both a one-row write."
+  },
+  {
+   "tag": "设计",
+   "q_zh": "PM 在 UI 里改 prompt，工程师在 Git 里改配置，两边怎么共存不打架？",
+   "q_en": "PMs edit prompts in a UI and engineers edit config in Git. How do the two coexist without conflicts?",
+   "zh": "**真正的风险不是「两个入口」，是「两份真相」。**\n\n**常见的坏结局**：平台里有一份 prompt（PM 改的），Git 里又有一份（工程师改的），两边各改各的。三个月后没人知道哪份是线上跑的。工程师发布一次，把 PM 的修改覆盖掉；PM 在 UI 里改了，Git 里的文件已经过时。\n\n**我的设计：入口多，真相一个**\n1. **版本库是唯一的真相**：线上跑的永远是版本库里某个版本。\n2. **UI 路径**：PM 编辑草稿 → 提交 → 校验器 → 生成新版本（`source=ui`，作者 = PM，`parent_version_id` = 编辑时的基线）。\n3. **Git 路径**：工程师改文件 → PR → CI → 同一个校验器 → 生成新版本（`source=git`，带 commit sha）。\n4. 两条路**用同一个校验器、同一个门禁、同一个评审要求、同一个发布流程**。PM 没有后门，工程师也没有。\n5. **冲突处理**：每个版本带 `parent_version_id`。如果 PM 基于 v12 改了，同时工程师已经发了 v13，PM 提交时系统发现 parent 不是当前最新，要求「基于 v13 重新应用你的改动」，给出三方 diff（像 Git 的合并）。**不静默覆盖。**\n6. **Git 同步方向**：UI 提交成功后，平台可以自动开一个 PR 把这个版本写回 Git（`source=ui` 标记），让 Git 保持和版本库一致；或者团队约定「这个 agent 的 prompt 只在 UI 改，Git 里只管代码和结构」。**按 agent 配置主权在哪一边**，避免两边都能改同一个字段。\n\n**字段级分工更好**：\n- prompt 文本：PM 友好，UI 为主；\n- 工具列表、模型、参数上限：影响安全和成本，需要工程师评审，Git 为主，UI 里只读或需要工程评审人批准；\n- 权限：PM 能改 prompt 和部分参数，不能改工具列表和安全边界参数。\n\n**PM 的体验**：编辑、预览（用几个样例对话试跑）、看评测报告、申请发布，全在一个页面里。他们不需要知道哈希、指针这些概念。\n\n**对比**：只 Git = PM 被挡在外面、真相分裂；只 UI = 没有评审和 diff；双入口单真相 = 各取所长。",
+   "en": "The real risk isn't two entrances, it's two sources of truth. The bad outcome: the platform holds one prompt, edited by PMs, Git holds another, edited by engineers, and each side edits separately. Three months later nobody knows which one is live. An engineer's release overwrites a PM's change, or a PM edits in the UI and the Git file is stale.\n\nMy design: many entrances, one truth. The version store is the single truth, and what runs in production is always some version in it. The UI path: a PM edits a draft, submits, it passes the validator, and creates a new version with source UI, the PM as author, and a parent version equal to the baseline they edited from. The Git path: an engineer edits a file, opens a PR, CI runs the same validator, and creates a version with source Git and the commit sha. Both paths use the same validator, the same gate, the same review requirement and the same release process. PMs have no backdoor and neither do engineers.\n\nConflicts: each version carries its parent. If a PM edited from v12 while an engineer already shipped v13, on submit the system sees the parent isn't the latest and asks them to reapply their change on v13, with a three-way diff like a Git merge. No silent overwriting. For syncing back, after a UI submit the platform can open a PR writing that version back to Git, marked source UI, so Git stays consistent with the store, or the team can agree that for this agent the prompt is edited only in the UI and Git handles only code and structure. Configure which side owns it per agent so both can't edit the same field.\n\nField-level ownership is even better. The prompt text is PM-friendly, mainly the UI. The tool list, model and parameter limits affect security and cost, need engineering review, and are mainly Git, or read-only in the UI or needing an engineering reviewer's approval. In permissions, a PM can change the prompt and some parameters but not the tool list or safety-boundary parameters.\n\nThe PM experience: edit, preview by trying a few sample conversations, see the eval report, request release, all on one page, without knowing about hashes or pointers. To compare: Git only locks PMs out and splits the truth, UI only has no review or diff, and two entrances with a single truth takes the best of each."
+  },
+  {
+   "tag": "取舍",
+   "q_zh": "配置要每次请求拉，还是本地缓存？推送和轮询怎么选？",
+   "q_en": "Should the runtime fetch config on every request or cache it locally, and how do you choose between push and polling?",
+   "zh": "**三种方案，用数字比**\n\n假设：2,000 个实例，合计 5,000 请求 / 秒；配置服务一次调用 5ms。\n\n**1. 每个请求拉一次**\n- 5,000 次 / 秒配置请求；每个请求多 5ms（还没算网络抖动和排队）；\n- 配置服务是请求路径上的**同步依赖**：它 p99 变慢，所有 agent 的 p99 都变慢；它挂了，全公司 agent 挂了。\n- 唯一的好处：配置一变立刻生效。但这个好处用「可用性」换，不值。\n\n**2. 本地缓存 + 定时轮询**\n- 请求读内存，增加几微秒；\n- 每 30 秒轮询：2,000 / 30 ≈ 67 次 / 秒，带 `If-None-Match`，没变化返回 304；\n- 缺点：最坏要等一个轮询间隔才生效（30 秒）；服务不可用时靠缓存继续；新实例启动需要兜底（快照）。\n\n**3. 缓存 + 推送通知 + 轮询兜底**\n- 变更时推一条轻量通知（agent、env、version_id），SDK 收到后立刻拉；\n- 传播从最长 30 秒降到几秒；\n- 通知**可能丢**（断线、重启），所以轮询是兜底，不是可选；\n\n**我的选择：方案 3，但把轮询当底线**。原因：目标是 p99 < 60 秒，纯轮询（10–30 秒间隔）已经满足；推送让紧急回滚更快，也让轮询间隔可以放长省请求。推送挂了系统只是「慢一点」，不是「错」。\n\n**推送 vs 拉取的真实区别**\n- 推送要维护长连接：2,000 个连接对一台服务器不算多，但要处理断线重连、心跳、滚动发布时的连接迁移；\n- 拉取无状态、易于水平扩展、容易调试；\n- 所以**通知只带 id，不带内容**：内容仍然走带 ETag 的普通 HTTP，可以走 CDN / 缓存；通知丢了不会造成「内容错乱」，只会造成延迟。\n\n**两个容易漏的点**\n1. **轮询抖动**：2,000 个实例如果同一时刻轮询会形成尖峰。每个实例的间隔加随机抖动（30 ± 10 秒）。\n2. **缓存里要知道自己的新旧**：SDK 记录「当前版本是哪一刻拉的」，指标里上报；落后指针超过 5 分钟告警。\n\n**对比**：每次拉 = 一致但脆弱；纯缓存 = 稳但慢；缓存 + 通知 + 轮询 = 稳、快、可降级。",
+   "en": "Three options, compared with numbers. Assume 2,000 instances, 5,000 requests a second in total, and a config service call of 5 milliseconds.\n\nOption one, fetch per request: 5,000 config calls a second and 5 extra milliseconds per request before counting network jitter and queueing. The config service becomes a synchronous dependency on the request path: if its p99 slows, every agent's p99 slows, and if it's down, every agent in the company is down. The only benefit is that a change applies instantly, and paying availability for that isn't worth it.\n\nOption two, local cache with periodic polling: requests read memory at a few microseconds. Polling every 30 seconds from 2,000 instances is about 67 requests a second, with If-None-Match so unchanged configs return 304. The drawbacks: the worst-case delay is one poll interval, 30 seconds. When the service is unavailable we continue on the cache. And new instances need a fallback, the snapshot.\n\nOption three, cache plus push notification plus polling fallback: on change we push a lightweight notification of agent, environment and version id, and the SDK fetches immediately, which cuts propagation from at most 30 seconds to a few. Notifications can be lost through disconnects and restarts, so polling is the fallback and not optional.\n\nMy choice is option three, but treating polling as the floor. The target is p99 under 60 seconds and pure polling at 10 to 30 seconds already satisfies it. Push makes emergency rollback faster and lets us lengthen the polling interval to save requests, and if push fails the system is merely slower, not wrong.\n\nPush versus pull in reality. Push means maintaining long connections: 2,000 isn't many for one server, but there's reconnection, heartbeats and connection migration during rolling deploys. Pull is stateless, scales horizontally and is easy to debug. So the notification carries only the id, not the content, and the content still goes through ordinary HTTP with an ETag, which can use a CDN or cache. A lost notification only causes delay, never inconsistent content.\n\nTwo easy-to-miss points. Polling jitter: 2,000 instances polling at the same moment create a spike, so each instance's interval gets random jitter, 30 plus or minus 10 seconds. And the cache needs to know its own age: the SDK records when the current version was fetched and reports it, with an alert if an instance lags the pointer by over 5 minutes. To compare: fetching every time is consistent but fragile, pure caching is stable but slow, and cache plus notification plus polling is stable, fast and degradable."
+  },
+  {
+   "tag": "取舍",
+   "q_zh": "A/B 样本量怎么算？为什么不能每天看一眼、领先就停？",
+   "q_en": "How do you compute A/B sample size, and why can't you check every day and stop when the new version leads?",
+   "zh": "**为什么要事先算样本量**\nagent 的质量指标噪声大：同样的 prompt，通过率每天可能波动 1–2 个点。如果实验里新版本领先了 1 个点，很可能只是噪声。要知道「这个差异是真的吗」，需要足够多的样本，而「足够多」取决于你想检测多小的差异。\n\n**一个具体算例**（二值指标，粗估）\n- 基线通过率 p = 0.9；想检测的最小提升（MDE）δ = 0.02（绝对 2 个点）；\n- 80% 功效、5% 显著性水平下，每个 arm 大约需要 `n ≈ 16·p(1-p)/δ²`（这是常见的经验公式）；\n- `= 16 × 0.9 × 0.1 / 0.0004 = 16 × 0.09 / 0.0004 = 3,600` 个样本 / arm。\n- 想检测 1 个点（δ = 0.01）→ 14,400 / arm，**样本量翻 4 倍**（和 δ 的平方成反比）。\n- 换成连续指标（比如每任务成本）要用它的方差，公式类似：`n ≈ 16σ²/δ²`。\n\n**转成天数**\n- judge 只评 5% 流量，要 3,600 个评过的样本 / arm → 每个 arm 要 72,000 条流量；\n- 每天 5 万请求，各 50% → 每个 arm 每天 25,000 → 约 3 天；加上要跑满至少一周的周期，**取 7 天**。\n- 如果算出来要 3 个月：不做，换更敏感的指标（用点踩率还是 judge 分？），或者做更大幅度的改动，或者缩小要回答的问题。\n\n**为什么不能偷看**\n- 每天看一次显著性，看 7 次。每次的假阳性率是 5%，7 次里**任意一次**显著的概率远大于 5%（大约 20% 以上）。如果「一看到显著就停」，你把噪声当成了发现。\n- 更糟的是：实验刚开始样本少，**早期波动很大**，最容易出现假的「大幅领先」，这时候停下来最危险。\n\n**怎么既能提前看又不作弊**\n1. **固定样本量检验**：事先定好样本量和结束日期，到了才做一次判断。最简单、最可靠。\n2. **序贯检验**（sequential testing，如 always-valid 的方法）：数学上允许你随时看、随时停，并且假阳性率仍受控；代价是同样的效应需要更多样本。很多实验平台提供。\n3. **护栏指标可以随时看，用于「止损」**：成本翻倍、错误率翻倍这类**大幅恶化**，不需要等样本量，提前停是合理的；停掉实验和宣布胜利是两件事。\n\n**agent 特有的**：agent 指标的方差比点击率大得多（任务难度分布宽），所以通常比普通 UI 实验需要**更多**样本。另外，可以用**配对 / 方差缩减**（比如用实验前的用户基线指标做调整）降低所需样本量。\n\n**对比**：偷看 = 假阳性膨胀；固定样本量 = 简单可信但要等；序贯 = 可以看，但每次需要更多样本。",
+   "en": "Why compute sample size in advance: agent quality metrics are noisy, and the same prompt's pass rate can swing 1 to 2 points a day. If the new version leads by one point in an experiment, it may well be noise. To know whether a difference is real we need enough samples, and enough depends on how small a difference we want to detect.\n\nA concrete calculation for a binary metric, rough. Baseline pass rate p of 0.9, minimum detectable effect delta of 0.02, two absolute points. At 80 percent power and 5 percent significance, each arm needs about 16 times p times one minus p over delta squared, a common rule of thumb. That's 16 times 0.09 over 0.0004, which is 3,600 samples per arm. To detect one point, delta of 0.01, it's 14,400 per arm, four times as many, since it scales with the inverse square of delta. For a continuous metric such as cost per task, use its variance, with a similar formula, 16 sigma squared over delta squared.\n\nConverting to days: if the judge scores only 5 percent of traffic, 3,600 judged samples per arm means 72,000 requests per arm. At 50,000 requests a day split 50-50, that's 25,000 per arm per day, about 3 days, and since we want at least a full weekly cycle, we take 7 days. If it came out to three months, don't run it: pick a more sensitive metric, such as thumbs-down rate versus judge score, make a bigger change, or narrow the question.\n\nWhy no peeking. Looking at significance once a day for 7 days, each look has a 5 percent false positive rate, but the chance that any of the 7 shows significance is much higher, around 20 percent or more. If we stop as soon as it's significant, we're treating noise as discovery. Worse, early in the experiment samples are few and fluctuations are large, so spurious big leads are most likely exactly when we'd stop.\n\nHow to look early without cheating. One, fixed-sample tests: set sample size and end date in advance and make one decision at the end, simplest and most reliable. Two, sequential testing, such as always-valid methods, which mathematically allow looking and stopping at any time with the false positive rate still controlled, at the cost of needing more samples for the same effect, and many experiment platforms offer it. Three, guardrail metrics can be watched any time for stop-loss: a doubling of cost or error rate is a large degradation that needn't wait for the full sample, and stopping an experiment is different from declaring a win.\n\nAgent-specific: agent metrics have much larger variance than click rates because task difficulty is widely distributed, so they usually need more samples than ordinary UI experiments. Variance reduction, like adjusting by each user's pre-experiment baseline, can cut the needed sample. To compare: peeking inflates false positives, fixed sample is simple and trustworthy but you wait, and sequential lets you look but needs more samples."
+  },
+  {
+   "tag": "设计",
+   "q_zh": "已经有一个任务跑到一半，这时指针换了版本，这个任务该用哪个版本？",
+   "q_en": "A task is halfway through when the pointer moves to a new version. Which version should the task use?",
+   "zh": "**答案：任务开始时固定一个版本，整个任务用它，不管中途指针怎么变。**\n\n**为什么**\n假设：一个退款任务有 6 步，耗时 40 秒：规划 → 查订单 → 校验 → 调退款接口 → 通知 → 总结。\n- 第 3 步时，指针从 v12 切到 v13，v13 把工具 `refund_api` 的参数从 `amount` 改成 `amount_cents`，prompt 里相应写法也变了。\n- 如果每一步都去读「当前最新配置」：前 3 步用 v12 的 prompt 规划好「调用 refund_api(amount=50)」，第 4 步读到 v13 的工具 schema，参数名不认。任务失败 —— **而且任何一个版本单独跑都不会失败**。这类问题复现不了。\n\n**怎么实现**\n- 请求（任务）进入 agent 时，SDK 做一次**配置解析**：按 `(agent, env, user_hash, 当前实验)` 得到一个 `version_id` 和完整的配置对象，把它放在这个任务的上下文里；\n- 任务内所有 LLM 调用、工具调用都读这个上下文里的配置，不再访问全局缓存；\n- trace 的根 span 带这个 `version_id` 和 `arm`。\n\n**长任务的问题**\n- 一个 agent 任务可能跑几分钟甚至几小时（等人工审批、长流程）。这期间 v12 可能被回滚成坏版本的相反情况：**v12 是坏版本，已经被回滚，但这个任务还在用 v12**。\n- 处理：\n  - 大部分任务很短（几十秒），回滚后几分钟内自然排空；\n  - 对**长任务**，在**任务的检查点**（一个步骤完成、状态已持久化的地方）允许检查「我的版本是否被标记为 revoked」，如果是，按规则**中止并重试**（用新版本重新开始或从检查点恢复）。紧急回滚（比如发现 prompt 导致泄露数据）可以设置「强制中止在途任务」；\n  - 所以版本上有 `revoked` 标记，SDK 在启动新步骤前查一下本地缓存里的标记（不用联网，因为回滚通知会推送）。\n\n**实验也一样**：一个任务的 arm 在开始时就决定；多轮对话（一个 session 多个任务）按用户哈希固定同一个 arm，所以同一个用户的多个任务一致。\n\n**什么时候允许中途换**：**只有在明确的安全边界（任务重启点）**，并且是策略驱动的（revoked），不是「每步都取最新」的默认行为。\n\n**对比**：每步取最新 = 混合版本、无法复现；任务开始时固定 = 每个任务自洽；固定 + revoked 检查 = 自洽，并且坏版本能被及时止血。",
+   "en": "The answer: pin the version at the start of the task and use it for the whole task, no matter how the pointer moves midway.\n\nWhy. Say a refund task has 6 steps over 40 seconds: plan, look up the order, validate, call the refund API, notify, summarize. At step 3 the pointer moves from v12 to v13, and v13 renames the refund tool's parameter from amount to amount in cents, with matching prompt wording. If each step reads the current latest config, the first three steps plan under v12's prompt to call refund with amount equals 50, and step 4 reads v13's tool schema and doesn't recognize the parameter name. The task fails, and neither version alone would ever fail this way. That kind of bug can't be reproduced.\n\nImplementation: when a request or task enters the agent, the SDK resolves config once, by agent, environment, user hash and current experiments, yielding one version id and the full config object, held in the task's context. All LLM calls and tool calls in the task read that context and don't touch the global cache. The root span of the trace carries the version id and arm.\n\nThe problem of long tasks. An agent task can run minutes or hours, waiting for human approval or running a long workflow. In that time you may have the opposite problem: v12 is bad and has been rolled back, but this task is still on v12. Handling: most tasks are short, tens of seconds, and drain within minutes after a rollback. For long tasks, at checkpoints, where a step has completed and state is persisted, we let the task check whether its version has been marked revoked, and if so, per policy, abort and retry, restarting on the new version or resuming from the checkpoint. For an emergency rollback, say a prompt that's leaking data, we can force-abort in-flight tasks. So versions have a revoked flag, and the SDK checks the flag in its local cache before starting a new step, without networking, because the rollback notice is pushed.\n\nExperiments work the same way: a task's arm is decided at the start, and across a multi-turn session the user hash keeps the same arm, so one user's tasks are consistent.\n\nWhen is a mid-task switch allowed? Only at explicit safety boundaries, restart points, and driven by policy, revoked, not as a default of fetching the latest on every step. To compare: latest on every step gives mixed versions you can't reproduce, pinned at the start makes each task self-consistent, and pinned plus a revoked check is self-consistent and lets a bad version be stopped promptly."
+  },
+  {
+   "tag": "运维",
+   "q_zh": "怎么知道配置系统自己是健康的？看哪些指标，什么时候告警？",
+   "q_en": "How do you know the config system itself is healthy? What metrics, and when do you alert?",
+   "zh": "**配置系统的特殊之处**：它几乎不会「慢」，但它会「悄悄错」—— 某个实例停在旧版本、指针和实际不一致、秘密混进了配置、实验分流偏了。所以监控重点在**一致性和正确性**，不在 QPS。\n\n**1. 传播与一致性**（最重要）\n- 每个实例上报当前生效的 `agent_id`、`version_id`、`fetched_at`；\n- 看板：**prod 指针是 v13，实际 100% 实例是不是 v13**；收敛曲线（指针变更后多快到 99%）；\n- 告警：传播 p99 > 60 秒；有实例落后指针超过 5 分钟；\n- **对账任务**：每分钟比较「指针表」和「实例上报」，不一致的列出来。\n\n**2. 可用性与降级**\n- SDK 拉取失败率、用快照启动的次数、自检拒绝切换的次数；\n- 配置服务的可用性（但它挂了不应影响业务，所以这是 P2，不是 P0）；\n- **健康的业务指标**才是 P0：由「配置变更引起的业务指标变化」触发（见灰度和护栏）。\n\n**3. 发布质量**\n- 门禁通过率、平均耗时、紧急通道使用次数；\n- 发布后 24 小时内被回滚的比例；「过了门禁但被灰度拦下」的数量；\n- 每个版本的**生效时长**和 `known_good` 比例。\n\n**4. 实验健康**\n- SRM 失败的实验数（应该是 0；任何一个都要查）；\n- 运行时间超过计划 2 倍的实验（卡住了没人看）；\n- 被护栏自动停止的实验数。\n\n**5. 安全与合规**\n- 秘密扫描命中和**金丝雀样例每日验证**（先证明扫描是活的）；\n- prod 配置里发现明文凭证的次数（期望 0，任何一次 P0）；\n- 审计写入失败数（期望 0；它失败必须让变更失败）；\n- 指针变更没有对应审计事件的数量（期望 0）。\n\n**6. 配置本身的「膨胀」**\n- 版本数增长、prompt 平均长度（prompt 越写越长，token 成本悄悄涨）、每个 agent 的模型分布（有没有人把 agent 钉在即将弃用的快照上）。\n\n**怎么发现「悄悄错」**：合成监控 —— 每小时用一个**探针 agent**，对每个环境读一次配置并校验：版本 id 是否等于指针、哈希是否和内容一致（内容被篡改会对不上）、是否能通过 schema。数据层面的 bug 比服务宕机更需要主动探测。\n\n**告警等级**：P0 = 业务指标因配置恶化 / 秘密泄露 / 审计失败；P1 = 传播超时、SRM 失败；P2 = 配置服务降级、门禁变慢。",
+   "en": "What's special about a config system: it's rarely slow, but it can be silently wrong. One instance stuck on an old version, the pointer disagreeing with reality, a secret slipping into a config, an experiment split skewed. So monitoring focuses on consistency and correctness, not QPS.\n\nFirst, propagation and consistency, the most important. Each instance reports its active agent id, version id and fetched-at time. The dashboard shows whether the prod pointer is v13 and whether 100 percent of instances really are on v13, plus the convergence curve of how fast we reach 99 percent after a change. Alert if propagation p99 exceeds 60 seconds or any instance lags the pointer by over 5 minutes. A reconciliation job compares the pointer table with instance reports every minute and lists the mismatches.\n\nSecond, availability and degradation: SDK fetch failure rate, startups from snapshot, and the number of times self-check refused a switch. Config service availability is P2, not P0, because its outage shouldn't affect business. The P0 signal is business metrics changing because of a config change, via canary and guardrails.\n\nThird, release quality: gate pass rate and duration, emergency path uses, the share rolled back within 24 hours, how many passed the gate but were caught in canary, and each version's time in effect and known-good ratio.\n\nFourth, experiment health: the number of experiments failing SRM, which should be zero with each one investigated, experiments running over twice their planned duration, meaning stuck with nobody looking, and experiments auto-stopped by guardrails.\n\nFifth, security and compliance: secret scan hits and a daily canary sample check, proving the scan is alive first; plaintext credentials found in prod configs, expected zero and any hit a P0; audit write failures, expected zero, with a failure required to fail the change; and pointer changes with no matching audit event, expected zero.\n\nSixth, config bloat: version growth, average prompt length, since prompts quietly get longer and token cost creeps up, and the model distribution per agent, to see if anyone has pinned an agent to a snapshot about to be retired.\n\nHow to find silently wrong things: synthetic monitoring. Every hour a probe reads each environment's config and checks that the version id equals the pointer, that the hash matches the content, so tampered content won't match, and that it passes schema. Data-level bugs need active probing more than outages do.\n\nAlert levels: P0 for business metrics degraded by config, secret leaks or audit failures; P1 for propagation timeouts and SRM failures; P2 for config service degradation and a slow gate."
+  },
+  {
+   "tag": "痛点",
+   "q_zh": "面试官：「上个月 PM 周五下午改了客服 agent 的 prompt，周末回答质量掉了，我们周一才发现，回滚还花了两个小时，因为没人知道上一个好的版本是哪个。」你怎么接？",
+   "q_en": "Interviewer: \"Last month a PM edited a support agent's prompt on Friday afternoon, quality dropped over the weekend, we only noticed on Monday, and rollback took two hours because nobody knew which version was the last good one.\" How do you respond?",
+   "zh": "**原则：先给判断顺序和方案，最后才反问。**\n\n**先给判断顺序**（30 秒说完）：\n这其实是三个不同的失败叠在一起，要分开看：\n1. **为什么没拦住**：这次改动上线前有没有跑回归？门禁覆盖了这类问句吗？有没有灰度？如果直接全量，那是「流程缺口」；如果跑了但没发现，是「评测集缺口」。\n2. **为什么周一才发现**：周末谁在看质量指标？有没有基线对比的告警？有没有护栏指标（成本、点踩率）？这是「检测缺口」。\n3. **为什么回滚花了两小时**：不知道上一个好版本 —— 说明版本不是不可变的，或者没有指针历史、没有 known_good 标记。这是「回滚缺口」。\n\n**方案，按成本从低到高**：\n- **回滚缺口（最先修，最便宜）**：版本不可变 + 内容哈希；环境指针带 `previous_version_id` 和历史；`known_good` 标记（在 prod 全量并稳定 24 小时后自动打）；回滚是一个按钮 / 一条命令，一行写入，不经过门禁，不超过 1 分钟。\n- **检测缺口**：质量指标对比基线的告警（滚动窗口 + 同时段基线 + 最小样本量）；每次变更都在曲线上叠一个事件；**护栏指标**：成本、点踩率、平均步数。\n- **预防缺口**：PM 提交也走同一个门禁（回归评测 + 成本对比）；prod 灰度 5% → 25% → 100%，每档自动对比并在护栏恶化时自动回滚；**周五下午 / 周末的发布窗口限制**（不是禁止，而是需要额外审批或只能灰度到 5%）。\n- **事后**：把这次事故的失败对话加进评测集（回流），保证同一类问题下次被拦下。\n\n**为什么不先做预防**：预防永远有漏网之鱼，而回滚快慢决定了「漏网之鱼」造成多大的损失。2 小时 → 1 分钟，是单位时间收益最高的一步。\n\n**最后两个反问**：\n「那两个小时里有多少是在找版本，有多少是在确认问题？线上 trace 里有没有记录当时用的 prompt 版本？」\n「PM 改 prompt 的流程现在和工程师改代码的流程是同一套吗，还是有一条单独的路径？」",
+   "en": "The rule: give the order of investigation and a plan first, and ask questions last.\n\nMy order of investigation. This is really three separate failures stacked together, and I'd look at them one by one. First, why wasn't it stopped: did the change run regressions before release, did the gate cover this kind of question, was there a canary? If it went straight to 100 percent, that's a process gap, and if it ran but didn't catch it, that's an eval set gap. Second, why did we only notice on Monday: who watches quality metrics on weekends, is there an alert comparing against a baseline, are there guardrail metrics such as cost and thumbs-down rate? That's a detection gap. Third, why did rollback take two hours: nobody knew the last good version, which means versions aren't immutable, or there's no pointer history, or no known-good flag. That's a rollback gap.\n\nThen a plan, cheapest first. Fix the rollback gap first, it's cheapest: immutable versions with a content hash, environment pointers with previous version and history, a known-good flag set automatically after 24 hours stable at full prod, and rollback as one button or one command, a one-row write that skips the gate and takes under a minute. The detection gap: quality alerts against a baseline with rolling windows, same-time baselines and minimum samples, a change event overlaid on every curve, and guardrail metrics for cost, thumbs-down rate and average steps. The prevention gap: PM submissions go through the same gate, regression evals plus cost comparison, prod canary at 5, 25 and 100 percent with automatic comparison and automatic rollback if a guardrail worsens, and a release-window policy for Friday afternoons and weekends, not a ban but extra approval or a cap at 5 percent. And afterward add the failing conversations from this incident to the eval set so the same class of problem gets caught next time.\n\nWhy not start with prevention? Prevention always has gaps, and how fast you roll back decides how much damage the gaps cause. Going from two hours to one minute is the highest value step per unit time.\n\nThen two questions back: \"Of those two hours, how much was spent finding the version and how much confirming the problem, and do your production traces record which prompt version was used?\" and \"Is the PM's prompt change process the same as an engineer's code change process, or a separate path?\""
+  },
+  {
+   "tag": "多问合一",
+   "q_zh": "面试官一口气问：「配置存在哪、怎么发给上千个实例？A/B 实验要多少样本？出问题怎么回滚？」",
+   "q_en": "Interviewer, all at once: \"Where is config stored and how do you distribute it to thousands of instances? How many samples does an A/B test need? And how do you roll back when something breaks?\"",
+   "zh": "**原则：先复述成编号，再逐条答，其中一条要算数，最后问对方想展开哪个。**\n\n「好，三个问题：一是配置存哪、怎么分发给上千个实例；二是 A/B 要多少样本；三是出问题怎么回滚。我按顺序说。」\n\n**一、存储与分发**（假设都写出来）\n- 存储：100 个 agent × 每周 5 个版本 = 500 个版本 / 周，每个 5–30 KB（取 20 KB）→ 每周 10 MB，一年约 0.5 GB。**Postgres 一张表，几乎不用考虑容量。** 版本表只 INSERT；环境指针表是 `100 agent × 3 环境 = 300 行`。\n- 分发：2,000 个实例，30 秒轮询一次 → 约 67 次 / 秒的 `If-None-Match` 条件请求，绝大多数 304，一台小机器能扛；一次变更的通知 = 2,000 条消息。\n- 请求路径零网络：SDK 读进程内存缓存，< 1ms。服务挂了用本地快照和镜像默认。\n- 所以结论是：**扩展性不是问题，难点是正确性**（一致性、降级、安全）。\n\n**二、A/B 样本量**\n- 二值指标，基线 p = 0.9，想检测 2 个点的提升，80% 功效、5% 显著性 → 每个 arm ≈ 16 × 0.09 / 0.02² = **3,600 个评过的样本**。\n- judge 只评 5% 流量 → 每个 arm 72,000 条流量；每天 5 万请求、各一半 → 约 3 天；至少跑满一周周期，所以 **7 天**。\n- 样本量要事先定，不偷看；带 SRM 检查和成本护栏。\n\n**三、回滚**\n- 版本不可变 + 指针：回滚 = 指针改回 `previous_version_id`，一行写入 + 通知；目标 < 1 分钟；不经过门禁。\n- 灰度 + 护栏自动回滚到 `known_good`；SDK 本地缓存了最近几个已验证版本，回滚通知到达后不需要联网就能切。\n- 回滚也写审计事件。\n\n最后补一句：「这三个里，你最想让我展开哪一个？」",
+   "en": "Restate first: \"Three questions: where config is stored and how it's distributed to thousands of instances, how many samples an A/B test needs, and how to roll back. I'll take them in order.\"\n\nOne, storage and distribution, with assumptions. Storage: 100 agents times 5 versions a week is 500 versions a week, each 5 to 30 kilobytes, say 20, so 10 megabytes a week and about half a gigabyte a year. One Postgres table, capacity is barely a concern. The version table is insert-only, and the environment pointer table is 100 agents times 3 environments, 300 rows. Distribution: 2,000 instances polling every 30 seconds is about 67 conditional requests a second, nearly all 304s, which one small machine handles, and a change notification is 2,000 messages. The request path has no network: the SDK reads an in-process cache in under 1 millisecond, and if the service is down it uses the local snapshot and the image default. So scale isn't the issue, correctness is: consistency, degradation and security.\n\nTwo, A/B sample size. For a binary metric with baseline 0.9, detecting a 2-point gain at 80 percent power and 5 percent significance needs about 16 times 0.09 over 0.02 squared, 3,600 judged samples per arm. If the judge scores 5 percent of traffic, that's 72,000 requests per arm, and at 50,000 requests a day split in half it's about 3 days, and since we run a full weekly cycle, 7 days. Sample size fixed in advance, no peeking, with an SRM check and cost guardrails.\n\nThree, rollback. Immutable versions plus pointers: rollback is moving the pointer back to the previous version, one row write plus a notification, target under a minute, skipping the gate. Canary plus guardrails roll back automatically to the known good version, and the SDK has the last few verified versions cached so on a rollback notice it can switch without the network. Rollback also writes an audit event.\n\nThen: \"Which of the three would you like me to go deeper on?\""
+  },
+  {
+   "tag": "原理",
+   "q_zh": "prompt 的灰度和普通代码的灰度有什么不同？为什么「效果」比「是否报错」更难判断？",
+   "q_en": "How is a prompt canary different from an ordinary code canary, and why is quality harder to judge than errors?",
+   "zh": "**普通代码的灰度，有一个很强的信号：报错。**\n新版本 5xx 升了、延迟升了、崩溃了 —— 几分钟内、很少的样本就能看出来，而且是**二元的、客观的**。\n\n**prompt 灰度的信号几乎不是报错**\n新 prompt 上线后，agent 不报错、延迟也差不多，只是回答**变差了一点**（更啰嗦、更爱拒答、对某类问题答偏、多调了工具）。这类退化：\n- **没有明确的信号**：要靠 judge 打分、用户反馈、任务完成率这类**统计量**；\n- **噪声大**：每个请求的质量是一个概率，要累积几百到几千个样本才能分辨 1–2 个点的差异；\n- **延迟反馈**：用户点踩可能几分钟到几天后才来；任务完成率要等任务结束；\n- **效应依赖场景**：整体不变，但某类问题（退款、多轮追问）掉了，所以要分桶看；\n- **有成本维度**：质量没变，但每任务 token 翻倍 —— 这也是退化，而且是**能立刻测出来**的（所以成本和步数是最快的护栏）。\n\n**这对灰度设计的影响**\n1. **每档停留的时间由样本量决定，不由时钟决定**：5% 的流量如果一小时只有 200 个评过的样本，就别在这一档停 10 分钟然后推进。要等够。\n2. **用快的信号做护栏，用慢的信号做确认**：\n   - 秒级：错误率、工具失败率、撞步数上限率、token / 成本、延迟（几乎是确定性的）；\n   - 分钟级：规则层检查（输出格式、禁止工具）；\n   - 小时级：judge 通过率（采样）；\n   - 天级：点踩率、任务完成率、用户留存。\n   快信号拦住「大坏」，慢信号确认「没有微妙的坏」。\n3. **对照组必须同时间、同流量**：不能拿「发布后」和「发布前一周」比（周几、用户构成都不同），要灰度组 vs 同期基线组，所以灰度分流要按用户哈希稳定、随机。\n4. **「无法判断」是一个合法结果**：区间跨 0 时，不自动推进也不自动回滚，转人工看具体样本。\n5. **离线门禁和灰度互补**：离线评测集挡住「已知的坏」；灰度用真实流量发现「评测集没覆盖的坏」。两者都不能省。\n\n**所以对 prompt 的发布，我会这样说**：不要把它当成部署，当成**一个小实验**：有假设（这个改动会让什么变好）、有主指标、有护栏、有样本量、有停止规则。\n\n**对比**：代码灰度 = 看有没有爆炸（二元、快）；prompt 灰度 = 看有没有变差一点（统计、慢），所以要更重的统计纪律和更快的护栏指标配合。",
+   "en": "An ordinary code canary has a strong signal: errors. If the new version's 5xx rate, latency or crash rate rises, you see it within minutes on few samples, and it's binary and objective.\n\nA prompt canary almost never produces errors. The agent doesn't error and latency is similar; the answers just get a bit worse: wordier, refusing more, off on one type of question, calling extra tools. This kind of degradation has no clear signal, so we rely on statistics like judge scores, user feedback and task completion. It's noisy, since each request's quality is a probability and it takes hundreds to thousands of samples to tell a one or two point difference. Feedback is delayed: a thumbs-down can come minutes to days later, and task completion waits for the task to end. The effect depends on the scenario: the overall can be flat while one kind of question, refunds or multi-turn follow-ups, drops, so we look by bucket. And there's a cost dimension: quality unchanged but tokens per task doubled is also a regression, and it can be measured immediately, which is why cost and step count are the fastest guardrails.\n\nWhat this means for canary design. First, how long each stage lasts is set by sample size, not the clock: if 5 percent of traffic gives only 200 judged samples an hour, don't hold 10 minutes and advance, wait until it's enough. Second, use fast signals as guardrails and slow signals for confirmation. Seconds: error rate, tool failure rate, step-limit rate, tokens and cost, latency, which are nearly deterministic. Minutes: rule-layer checks on output format and forbidden tools. Hours: sampled judge pass rate. Days: thumbs-down rate, task completion, retention. Fast signals stop the big failures, and slow signals confirm there's no subtle one. Third, the control group must be the same time and the same traffic: don't compare after the release with the week before, since weekday and user mix differ, compare the canary with a concurrent baseline group, so assignment must be stable and random by user hash. Fourth, can't tell is a legitimate result: when the interval straddles zero, don't auto-advance or auto-roll back, and hand it to a human to look at samples. Fifth, the offline gate and canary complement each other: the offline set blocks known failures, and the canary on real traffic finds what the set didn't cover. Neither can be dropped.\n\nSo for a prompt release I'd say: don't treat it as a deployment, treat it as a small experiment, with a hypothesis of what should get better, a primary metric, guardrails, a sample size and stopping rules. To compare: a code canary checks whether anything exploded, binary and fast, while a prompt canary checks whether things got slightly worse, statistical and slow, so it needs more statistical discipline plus fast guardrails."
+  },
+  {
+   "tag": "设计",
+   "q_zh": "上百个 agent 都要用同一段公共 prompt 片段（安全声明、输出格式），改一处怎么不影响所有 agent？",
+   "q_en": "A hundred agents share common prompt fragments such as safety rules and output format. How do you change one without affecting every agent at once?",
+   "zh": "**问题**：公共片段是典型的「复用 vs 爆炸半径」矛盾。\n- 不复用：100 个 agent 各抄一份安全声明，要改一句话得改 100 处，必然有的漏改，合规上不可接受。\n- 复用但「引用最新」：安全团队改了一句，100 个 agent 在同一秒全部变了行为。一个措辞问题就是一次全公司的事故，而且**所有 agent 的版本号都没变**，没人知道为什么变。\n\n**做法：片段也是有版本的、被引用的、不可变的**\n1. **片段单独版本化**：`safety-policy@7`，和配置版本一样不可变、内容哈希。\n2. **agent 配置里引用具体版本**：模板写 `{{include safety-policy@7}}`，不是「最新」。\n3. **构建配置版本时展开并固化**：生成 Config Version 时，把引用的片段内容展开进去，**一起算进 version_id 的哈希**（或者哈希里包含片段版本号）。这样 agent 的 version_id 能完整确定它的 prompt，不会因为片段悄悄变了而变。\n4. **片段升级是一次受控的批量变更**：安全团队发布 `safety-policy@8` 后，系统用反向依赖索引找到所有引用 `@7` 的 agent，**为每个 agent 自动生成一个新的候选版本**（引用换成 `@8`），每个候选版本各自走门禁、灰度，各自的 owner 可以看到评测报告。\n5. **推进节奏**：先给少数 agent（金丝雀 agent），再分批推；有失败的 agent 暂停并通知 owner，不阻塞其他。**紧急的合规修改**（比如法务要求立刻改一句）：可以走加速通道，仍然保留门禁里的安全用例，但允许跳过部分质量评测，由审计记录。\n\n**爆炸半径控制**\n- 每批不超过 N 个 agent；批与批之间看护栏指标；\n- 片段可以有**兼容性等级**：只改措辞（低风险）、改行为约束（高风险）、改输出格式（会影响下游解析，最高风险，要求下游确认）。\n- 某个 agent 可以**暂时钉在旧片段版本**（有过期时间和审计），因为它有已知的冲突，但不能无限期。\n\n**反过来问一句：公共片段真的值得做成平台功能吗？**\n- 如果只有 3–5 个公共片段、变化很少，**代码仓库里的共享库 + 版本号**就够了，不需要平台能力。\n- 当公共片段 > 几十个、有合规要求（必须保证所有 agent 都有最新安全声明）、需要「谁还没升级」的可见性时，反向依赖索引才值得做。\n\n**对比**：复制 = 改不全；引用最新 = 一改全炸；引用具体版本 + 受控批量升级 = 能统一，也控住爆炸半径。",
+   "en": "The problem is the classic tension between reuse and blast radius. Without reuse, a hundred agents each copy the safety statement, changing one sentence means a hundred edits, some will be missed, and that's unacceptable for compliance. With reuse by referencing the latest, when the safety team edits a sentence, a hundred agents change behavior in the same second. One wording problem becomes a company-wide incident, and none of the agents' version numbers changed, so nobody knows why.\n\nThe approach: fragments are versioned, referenced and immutable too. First, version fragments on their own: safety policy at 7, immutable and content-hashed like config versions. Second, agent configs reference a specific version: the template says include safety policy at 7, not latest. Third, when building a config version, expand and freeze the references, and include them in the version id hash, or include the fragment version in it, so an agent's version id fully determines its prompt and doesn't change just because a fragment quietly did. Fourth, a fragment upgrade is a controlled batch change: when the safety team publishes version 8, the system uses the reverse dependency index to find every agent that references version 7 and automatically creates a new candidate version for each, with the reference swapped to 8, and each candidate goes through its own gate and canary, with its owner seeing the eval report. Fifth, pacing: a few canary agents first, then batches, pausing any agent that fails and notifying its owner without blocking others. For an urgent compliance edit, say legal wants a sentence changed now, there's an expedited path that keeps the safety cases in the gate, may skip some quality evals, and is recorded in audit.\n\nControlling blast radius: cap each batch at N agents and check guardrail metrics between batches. Fragments can have compatibility levels: wording only, low risk; behavioral constraints, high risk; and output format, which affects downstream parsing and is highest risk, requiring downstream confirmation. An agent can be temporarily pinned to the old fragment version, with an expiry and an audit record, because it has a known conflict, but not indefinitely.\n\nThe senior question: is shared-fragment management really worth being a platform feature? If there are only 3 to 5 shared fragments that rarely change, a shared library in a code repo with version numbers is enough. When there are dozens, there are compliance requirements, such as proving every agent has the latest safety statement, and you need visibility into who hasn't upgraded, the reverse dependency index is worth building. To compare: copying means incomplete updates, referencing latest means one change blows up everything, and referencing a specific version with controlled batch upgrades gives consistency while containing blast radius."
+  }
+ ],
+ "skeleton": "**一句话主线**：版本[[不可变]]，指针[[可移动]]，上线要[[过门]]，出事能[[一步回去]]。\n\n**需求**\n- 功能：工程师 / PM 改配置 → [[不可变版本]]可 diff / 环境[[指针]]，发布回滚 = 改指针 / 流量比例 [[A/B]]\n- 非功能：运行时读 < [[1ms]]，服务挂了用[[最后已知好版本]]；传播 < [[60 秒]]，回滚 < [[1 分钟]]；上线前[[回归门禁]] + [[灰度]]；100% [[可审计]]；配置里[[0 个凭证]]\n\n**实体**：Agent · Config Version · [[Environment Pointer]] · Experiment · Gate Result · Audit Event · [[Secret Ref]]\n\n**API**：version_id 是[[内容哈希]]；改指针返回 [[202]]；运行时 [[ETag / 304]]；SSE 只是[[通知]]\n\n**HLD 三条**\n1. Git + UI 两个入口 → [[同一个校验器]] → 版本库只 [[INSERT]]；一个版本 = prompt + [[模型快照]] + [[工具 schema 版本]] + 参数\n2. 环境指针 + [[previous_version_id]]；SDK 内存缓存，[[轮询兜底、推送加速]]；每个任务[[固定一个版本]]\n3. 分流 = hash([[user_id + salt]])，SDK 本地算；指标带 [[version_id / arm]]\n\n**深挖七个**\n- 读取：内存 → [[本地快照]] → [[镜像默认]]；新配置先[[自检]]；反问「真的需要[[推送]]吗」\n- 回滚：灰度 5/25/100 + [[护栏指标]]自动回滚到 [[known_good]]\n- 门禁：静态校验（[[参数硬上限]]）+ 回归评测 + 人工评审；太重会被[[绕过]]\n- 耦合：整体版本 + 工具版本[[反向依赖索引]] + [[一次只变一个维度]]\n- 审计：与变更[[同事务]]、只追加；trace 根 span 带 [[version_id]]\n- 实验：[[互斥层]]；样本量 [[16·p(1-p)/δ²]]；不能[[偷看]]；[[SRM]]\n- 秘密：配置只放[[引用]]；泄露靠[[轮换]]不靠删除\n\n**数字**：500 版本 / 周，约 [[0.5 GB / 年]]；2,000 实例 × 30 秒轮询 ≈ [[67 次/秒]]；p=0.9、δ=0.02 → [[3,600 / arm]]",
+ "numbers": [
+  {
+   "k": "二值指标的 A/B 样本量（粗估）",
+   "v": "每 arm ≈ 16·p(1-p)/δ²（80% 功效、5% 显著性）",
+   "src": "Lehr 经验公式（van Belle《Statistical Rules of Thumb》）"
+  },
+  {
+   "k": "SRM 检验的常用判定",
+   "v": "卡方检验 p < 0.001 判定分流异常",
+   "src": "Kohavi 等《Trustworthy Online Controlled Experiments》"
+  },
+  {
+   "k": "偷看显著性的后果",
+   "v": "多次查看会让总体假阳性率远高于名义的 5%",
+   "src": "序贯检验相关统计文献"
+  },
+  {
+   "k": "内容寻址",
+   "v": "version_id = sha256(规范化内容)；sha256 输出 256 位（64 个十六进制字符）",
+   "src": "SHA-2 规范"
+  },
+  {
+   "k": "HTTP 条件请求",
+   "v": "If-None-Match + ETag，未变化返回 304",
+   "src": "RFC 9110"
+  },
+  {
+   "k": "模型别名与快照",
+   "v": "provider 通常同时提供带日期的快照和会移动的别名；别名可能悄悄指向新模型",
+   "src": "各模型 provider 官方文档（以官方为准）"
+  },
+  {
+   "k": "本题估算：版本存储",
+   "v": "500 版本/周 × 20 KB ≈ 10 MB/周 ≈ 0.5 GB/年",
+   "src": "假设 100 agent × 5 版本/周"
+  },
+  {
+   "k": "本题估算：指针表大小",
+   "v": "100 agent × 3 环境 = 300 行",
+   "src": "假设"
+  },
+  {
+   "k": "本题估算：轮询负载",
+   "v": "2,000 实例 / 30 秒 ≈ 67 次/秒（多为 304）",
+   "src": "假设 2,000 实例"
+  },
+  {
+   "k": "本题估算：A/B 样本量",
+   "v": "p=0.9、δ=0.02 → 3,600/arm；δ=0.01 → 14,400/arm",
+   "src": "16·0.09/δ²"
+  },
+  {
+   "k": "本题估算：折算成流量与天数",
+   "v": "judge 评 5% 流量 → 72,000 请求/arm；每天 5 万请求约 3 天，取满一周 = 7 天",
+   "src": "假设"
+  },
+  {
+   "k": "本题估算：门禁冒烟集",
+   "v": "100 用例 × N=3，约 10 分钟",
+   "src": "假设并发 20、每次约 40 秒（见 b7）"
+  }
+ ],
+ "defs": [
+  {
+   "term": "不可变版本",
+   "zh": "一个配置包一旦创建就不能改，任何修改都生成新版本，version_id 是内容哈希。",
+   "en": "A config bundle that can never be edited after creation; any change makes a new version, with a content hash as its id."
+  },
+  {
+   "term": "环境指针",
+   "zh": "(agent, 环境) 指向某个版本的一行记录；发布和回滚就是改它。",
+   "en": "A record mapping an agent and environment to a version; release and rollback just move it."
+  },
+  {
+   "term": "Known good",
+   "zh": "在 prod 全量并稳定一段时间后被标记的版本，回滚的目标。",
+   "en": "A version marked after running stable at full prod, the target for rollbacks."
+  },
+  {
+   "term": "Last known good（运行时）",
+   "zh": "SDK 本地保留的最近几个自检通过的版本，配置服务不可用或收到坏配置时用它。",
+   "en": "The recent versions an SDK has self-checked and keeps locally, used when the service is down or sends a bad config."
+  },
+  {
+   "term": "灰度（canary）",
+   "zh": "新版本先给一小部分用户，指标没恶化再逐步扩大。",
+   "en": "Release to a small share of users first and widen only if metrics don't worsen."
+  },
+  {
+   "term": "护栏指标",
+   "zh": "实验或灰度中不允许变差的指标，如成本、延迟、错误率。",
+   "en": "Metrics that must not get worse in an experiment or canary, such as cost, latency and error rate."
+  },
+  {
+   "term": "稳定分桶",
+   "zh": "按 hash(user_id + salt) 把用户分到组，同一用户同一实验永远同组，无需存状态。",
+   "en": "Assigning users by hash of user id plus salt so the same user always gets the same arm, with no stored state."
+  },
+  {
+   "term": "互斥层",
+   "zh": "会相互影响的实验放同一层，层内用户至多进一个实验；不同层用不同盐，互相正交。",
+   "en": "Experiments that can interact share a layer where a user joins at most one; different layers use different salts."
+  },
+  {
+   "term": "SRM",
+   "zh": "实际分到各组的样本比例和设定比例显著偏离，说明分流或日志有 bug，结果作废。",
+   "en": "Sample ratio mismatch: observed split deviates significantly from the configured one, meaning a bug and an invalid result."
+  },
+  {
+   "term": "MDE",
+   "zh": "实验设计时想要检测到的最小效应，决定了需要多少样本。",
+   "en": "The minimum detectable effect you design the experiment to find, which determines sample size."
+  },
+  {
+   "term": "反向依赖索引",
+   "zh": "从工具 / 模型反查「哪些 agent 版本在用它」的索引，用于通知升级和评估影响面。",
+   "en": "An index from a tool or model back to the agent versions that use it, used for upgrade notices and impact analysis."
+  },
+  {
+   "term": "Secret ref",
+   "zh": "配置里指向密钥服务某个秘密的引用，只有名字，没有值。",
+   "en": "A reference in config to a secret in the vault: a name, never the value."
+  }
+ ],
+ "asks": [
+  {
+   "zh": "PM 改 prompt 现在走的流程和工程师改代码是同一套吗？上线前有没有回归评测，出事时回滚要多久？",
+   "en": "Is the PM's prompt change process the same as an engineer's code change, is there a regression eval before release, and how long does a rollback take?"
+  },
+  {
+   "zh": "你们现在能从一条线上 trace 直接查到它当时用的是哪个 prompt 和模型版本吗？模型有没有钉具体快照？",
+   "en": "Can you go from a production trace straight to the exact prompt and model version it used, and are models pinned to specific snapshots?"
+  }
+ ]
+}

@@ -1,0 +1,766 @@
+{
+ "id": "b9",
+ "track": "agent",
+ "title": "LLM 网关：成本与延迟",
+ "subtitle": "大小模型路由 · 语义缓存 · 预算 · 多 provider 熔断",
+ "prompt_en": "Design the LLM gateway that every application in the company calls, in front of both self-hosted open-source models and external providers. It handles over a hundred million calls a day and must control cost, control latency and stay available.",
+ "prompt_zh": "公司所有应用调用大模型（自建开源模型 + 外部 provider）都走统一网关，每天上亿次调用。设计这个网关：控成本、控延迟、保可用。",
+ "hook": "这题考的不是「会不会用 LiteLLM」。\n面试官想看三件事：\n\n1. 你知道网关是**带状态的流量调度器**，不是透明代理 —— 它在每个请求上做预算、路由、缓存、合规、限流、容灾，而且响应是长连接的流式输出。\n2. 你把「省钱」当成有风险的事 —— 路由选错模型、语义缓存误命中，都是**答案悄悄变差**，没有报错；所以每一个省钱手段都要带着「怎么发现它出错」一起设计。\n3. 你会算账 —— 峰值多少并发流、小模型分流能省多少、重试会放大多少流量、预扣多少 token。\n\n所以整场的主线是：**每个请求先问「能不能不调、能不能调便宜的、调不通怎么办」，并且每个答案都有数字和出错时的刹车。**",
+ "steps": [
+  {
+   "key": "req",
+   "zh": "开场先报路线：「我先对需求，再列实体和接口，画一下一次调用怎么穿过网关，然后按功能一条条搭高层设计，最后挑几个点深挖。」\n\n### 功能需求（top 3）\n\n1. 调用方用一个统一接口（OpenAI 兼容）调任意模型 —— 自建开源的、外部 provider 的 —— 支持流式和工具调用，换模型不用改代码。\n2. 每个租户（团队 / 应用）有预算和配额；超了**降级**而不是直接失败；成本能按团队、按功能出账。\n3. 网关自动做路由、缓存和容灾：简单请求走小模型，重复请求走缓存，某个 provider 挂了自动切走，调用方无感。\n\n**Out of scope**：模型本身的训练和评测、prompt 管理（见 b8）、agent 编排、内容安全审核（放在另一个服务）、对外售卖和计费结算。\n\n### 非功能需求（量化）\n\n1. **延迟**：网关自身增加 p99 < 10ms（不含模型）；流式首 token 不被网关缓冲，TTFT 增量 < 20ms。\n2. **成本**：相对「所有请求都走大模型」降低 ≥ 40%（目标假设），同时在评测集上质量下降 ≤ 1 个点；单请求和单任务（agent 一次任务里的所有调用）有 token 上限，防死循环烧钱。\n3. **可用性**：99.95%。任何单个 provider 故障，30 秒内切到备用，调用方看到的错误 ≤ 1%；重试不能放大故障（有重试预算）。\n4. **公平与限流**：provider 有 TPM / RPM 上限。一个租户打满额度，其他租户的 p95 不能变坏。\n5. **合规**：受限数据发往外部 provider 的次数 = 0（零容忍）；所有外发都能审计。\n6. **正确性**：模型本身不确定，网关的路由和缓存**不能让答案变差**：语义缓存误命中率 < 0.5%（目标）；路由降级造成的质量损失有监控、能发现。\n\n**Out of scope**：跨 region 强一致的预算（可以最终一致、允许小幅超支）；请求级 exactly-once（生成不是确定性的，重试可能多花钱）。\n\n### 规模（先问，再报假设）\n\n- 每天 1.2 亿次调用 → 平均 1,400 次 / 秒，峰值按 3.5 倍约 5,000 次 / 秒。\n- 60% 走外部 provider，40% 走自建集群（假设）。\n- 平均输入 1,500 tokens、输出 300 tokens → 每天约 2,160 亿 tokens。\n- 平均一次流式调用持续约 8 秒 → 峰值同时有约 **40,000 条流式连接**。这一条会改设计（网关是长连接密集型），我到 HLD 里算。",
+   "en": "I'll start with the route: requirements, core entities, the API, a quick walk of how one call passes through the gateway, then build the high-level design one functional requirement at a time, and finish with deep dives.\n\n**Functional.** One, callers use a single OpenAI-compatible interface to call any model, self-hosted open-source or external provider, with streaming and tool calls, and switching models needs no code change. Two, each tenant, a team or application, has a budget and quota, and when it's exceeded the gateway degrades instead of failing outright, and cost can be attributed by team and by feature. Three, the gateway automatically routes, caches and fails over: simple requests go to a small model, repeats hit a cache, and if a provider dies traffic moves away with the caller none the wiser. Out of scope: model training and evaluation, prompt management, agent orchestration, content moderation, and billing and charging.\n\n**Non-functional.** Latency: the gateway adds under 10 milliseconds at p99 excluding the model, streaming isn't buffered, so time to first token grows by under 20 milliseconds. Cost: at least 40 percent lower than sending everything to the big model, a target assumption, with quality down no more than one point on an eval set, and a token cap per request and per task, meaning all calls within one agent task, to stop loops from burning money. Availability: three and a half nines, and on any single provider failure we switch to a backup within 30 seconds with callers seeing at most 1 percent errors, and retries must not amplify an outage, so there's a retry budget. Fairness and rate limits: providers have TPM and RPM limits, and one tenant saturating the quota must not hurt another's p95. Compliance: zero sends of restricted data to external providers, and every external call is auditable. Correctness: models are uncertain, and routing and caching must not make answers worse: semantic cache false hits under 0.5 percent, a target, and quality loss from routing down is monitored and detectable. Out of scope: strongly consistent budgets across regions, eventual consistency with slight overspend is fine, and per-request exactly-once, because generation isn't deterministic and a retry may cost extra.\n\n**Scale.** I'll assume 120 million calls a day, 1,400 a second on average and about 5,000 at peak. 60 percent go to external providers and 40 percent to self-hosted. Average input 1,500 tokens and output 300, so about 216 billion tokens a day. A streamed call lasts about 8 seconds, so at peak about 40,000 concurrent streaming connections, which changes the design because the gateway is connection-heavy, and I'll do that math in the HLD."
+  },
+  {
+   "key": "ent",
+   "zh": "初版，只列名词，字段到 HLD 落库的时候再补：\n\n- **Tenant**：一个团队或应用，有 API key、预算、配额、优先级、允许使用的模型。\n- **Logical Model**：调用方看到的模型名（`fast` / `smart` / `auto` / 具体名）。\n- **Deployment**：一个逻辑模型背后的真实部署：某个 provider 的某个模型，或自建集群里的某个模型，带价格、限额、延迟画像、健康状态。\n- **Route Policy**：怎么选 Deployment 的规则：按任务难度、数据级别、成本、健康。\n- **Budget**：一个租户一个周期内能花多少（token 或金额），带已预扣和已结算。\n- **Call**：一次调用，带 tenant、feature、数据级别、token、成本、耗时、命中的缓存。\n- **Cache Entry**：缓存的一条结果，带它的 key、适用范围（租户、模型、参数）、TTL。\n- **Usage Record**：计量事件，成本归因的原料。\n\n**Logical Model 和 Deployment 的分离是这题的核心**：调用方只认前者，网关可以在后者之间自由调度。",
+   "en": "Nouns only. Tenant is a team or application, with an API key, budget, quota, priority and the models it may use. Logical Model is the model name callers see: fast, smart, auto or a specific name. Deployment is the real thing behind it: a model at a provider or on the self-hosted cluster, with price, limits, a latency profile and health. Route Policy is how to choose a deployment: by task difficulty, data class, cost and health. Budget is what a tenant may spend in a period, in tokens or money, with reserved and settled amounts. Call is one invocation with tenant, feature, data class, tokens, cost, duration and cache outcome. Cache Entry is a stored result with its key, scope of applicability and TTL. And Usage Record is the metering event, the raw material for cost attribution. The split between Logical Model and Deployment is the core: callers only know the former, and the gateway can schedule freely across the latter."
+  },
+  {
+   "key": "api",
+   "zh": "```\nPOST /v1/chat/completions\n  Headers: Authorization: Bearer <team key>\n           X-Feature: refund-bot            （成本归因用）\n           X-Data-Class: public|internal|restricted   （数据级别，调用方声明，网关再校验）\n           X-Task-Id: <id>                  （agent 一次任务的标识，做单任务预算）\n  Body:    {model: \"auto\" | \"fast\" | \"smart\" | \"gpt-x\", messages, tools?, stream: true, max_tokens}\n  -> SSE: data: {delta} ... data: {usage} data: [DONE]\n  Response headers: X-Gateway-Model: <实际用的 deployment>\n                    X-Cache: hit-exact | hit-semantic | miss\n                    X-Degraded: budget | provider_down | none\n\nPOST /v1/embeddings                           （同一套鉴权和预算）\n\nGET  /v1/usage?team=&feature=&from=&to=&group_by=model   -> 用量与成本\nPUT  /admin/tenants/{id}/budget   {period, limit_tokens, degrade_policy}\nPUT  /admin/routes                {logical_model, deployments:[...], policy}\n```\n\n几个要讲出来的点：\n\n- **租户从 API key 取**，不信 body 里的任何租户字段；数据级别由调用方声明，但网关按租户的权限再校验。\n- **接口兼容 OpenAI**：几乎所有 SDK 都能直接用，换模型只改 `model` 字段。\n- 流式用 **SSE**，最后一帧带 usage，结算靠它。\n- **响应头把网关做了什么说出来**：用了哪个模型、缓存是否命中、是不是降级了。这是「失败 / 降级怎么喂回调用方」的关键：agent 可以据此决定要不要重试、要不要换个办法，而不是对降级一无所知。\n- `X-Task-Id` 是 agent 特有：一次任务里的几十次调用共享一个预算，才能防死循环。",
+   "en": "The main call is OpenAI-compatible chat completions, with headers for team key, feature for cost attribution, data class, and a task id for agent per-task budgets. The model field can be auto, fast, smart or a specific name. It streams over SSE with a usage frame at the end. Response headers tell the caller what the gateway did: which deployment was used, whether it was a cache hit, and whether it was degraded and why. There's an embeddings endpoint on the same auth and budget, a usage query grouped by team, feature or model, and admin endpoints for budgets and routes. A few points. The tenant comes from the API key, never the body, and the data class is declared by the caller and revalidated against the tenant's permissions. Being OpenAI-compatible means almost every SDK works and switching models only changes the model field. The headers are the key to feeding degradation back: an agent can see it was degraded and decide whether to retry or change approach instead of being blind. And the task id is agent-specific: dozens of calls in one task share one budget, which is how we stop loops."
+  },
+  {
+   "key": "flow",
+   "zh": "一次调用穿过网关要走这几步，后面所有取舍都挂在这上面：\n\n1. **接入**：认证 → 租户；解析数据级别、任务 id；检查请求大小和 max_tokens 上限。\n2. **预算预扣**：按「输入 token 估算 + max_tokens」预扣租户预算和 provider 配额；不够 → 走降级策略（不是直接报错）。\n3. **缓存**：先查精确缓存，再看是否允许查语义缓存；命中就直接返回（也要结算）。\n4. **合规与路由**：按数据级别限定可用的 deployment（受限数据不出公司）；再按难度、成本、健康选一个；必要时脱敏。\n5. **出站调度**：发给 provider 前过限流队列（TPM / RPM），超时、重试预算、熔断、必要时对冲请求；流式**边收边转发**。\n6. **结算**：按真实 usage 退还多扣的预算；写缓存；发用量事件（异步）做成本归因、监控和质量抽样。",
+   "en": "One call through the gateway. Ingress authenticates, resolves the tenant, parses the data class and task id, and checks request size and the max tokens cap. Budget reservation reserves tenant budget and provider quota based on estimated input tokens plus max tokens, and if there isn't enough we apply a degradation policy rather than erroring. Cache lookup tries exact first, then semantic if allowed, and a hit returns directly but still settles. Compliance and routing restricts eligible deployments by data class so restricted data never leaves the company, then picks one by difficulty, cost and health, scrubbing if needed. Outbound scheduling goes through a rate-limit queue for TPM and RPM, with timeouts, retry budget, circuit breaking and hedging when warranted, and streaming is forwarded as it arrives. Settlement refunds unused reservation based on real usage, writes the cache, and emits usage events asynchronously for cost attribution, monitoring and quality sampling."
+  }
+ ],
+ "hld": [
+  {
+   "fr": "1) 调用方用统一接口调任意模型，支持流式和工具调用",
+   "zh": "先搭最少的组件：\n\n**调用方** → **接入网关**（无状态、可水平扩展）→ **合规层** → **路由器** → **出站调度** → **外部 provider A / B** 和 **自建 vLLM 集群**。\n\n**统一接口：适配层**\n- 对外只暴露一种格式（OpenAI 兼容）。每个 provider 有一个**适配器**，把请求翻译成它的格式、把响应翻译回来；工具调用、流式分片、usage 字段、错误码都要映射。\n- 麻烦的地方不是翻译，是**能力不对等**：有的模型不支持某种工具调用格式，有的 max_tokens 上限不同，有的 JSON 模式行为不一样。所以每个 Deployment 带一份**能力声明**（是否支持工具、上下文窗口、最大输出、是否支持 JSON schema），路由器选 deployment 时先按能力过滤；调用方请求了它不支持的能力，要明确报错（不是悄悄忽略）。\n- 自建模型（vLLM 一类）本身就提供 OpenAI 兼容的接口，适配器很薄；外部 provider 各家差异更大。开源的 LiteLLM 就是这一层的典型实现，自己做的话要注意错误码和流式细节。\n\n**网关是长连接密集型：先算一笔账**\n- 峰值 5,000 次 / 秒 × 平均 8 秒 = **约 40,000 条同时在线的流式连接**，每条一端连调用方、一端连 provider，所以是 80,000 个 socket。\n- 网关本身几乎不算东西，瓶颈是**连接数和内存**。每个实例 5,000 条流是合理起点 → 约 8 个实例，加 N+2 冗余和峰值余量 → 12–16 个。\n- **流式必须边收边转，不能缓冲整个响应**：缓冲会让 TTFT 变成总时长（见取舍卡）。\n- 调用方断开连接，网关要**立刻取消**对 provider 的请求，否则白白生成、白白付钱。\n\n**接入层的无状态**：所有状态（预算、缓存、限流计数）在 Redis / 外部存储里；实例随便扩缩，滚动升级时给在途的流留时间排空。",
+   "en": "Minimum setup: callers go to the ingress gateway, which is stateless and horizontally scalable, then a compliance layer, a router, outbound scheduling, and external providers A and B plus the self-hosted vLLM cluster.\n\nThe unified interface is an adapter layer. Externally one format, OpenAI-compatible. Each provider has an adapter translating requests to its format and responses back, mapping tool calls, stream chunks, usage fields and error codes. The hard part isn't translation, it's unequal capabilities: some models don't support a tool-call format, max tokens differ, JSON mode behaves differently. So each deployment carries a capability declaration, tool support, context window, max output, JSON schema support, and the router filters by capability first, and if a caller asks for something the target lacks, we error explicitly rather than silently ignoring it. Self-hosted engines like vLLM already expose an OpenAI-compatible API, so their adapter is thin, while external providers differ more. The open-source LiteLLM is a typical implementation of this layer, and if we build our own we must be careful with error codes and streaming details.\n\nThe gateway is connection-heavy, so do the math first. 5,000 a second times 8 seconds on average is about 40,000 concurrent streams, each with a caller side and a provider side, so 80,000 sockets. The gateway itself computes almost nothing, so the bottleneck is connections and memory. A reasonable start is 5,000 streams per instance, about 8 instances, and with N plus two redundancy and peak headroom, 12 to 16. Streaming must be forwarded as it arrives, never buffering the whole response, because buffering turns time to first token into total duration. And when a caller disconnects the gateway cancels the provider request immediately, otherwise we pay for generation nobody reads.\n\nThe ingress is stateless: budgets, cache and rate counters live in Redis or other stores, so instances scale freely, and rolling upgrades give in-flight streams time to drain.",
+   "add": [
+    "app",
+    "gw",
+    "dlp",
+    "rtr",
+    "pool",
+    "pa",
+    "pb",
+    "self"
+   ],
+   "edges": [
+    "app>gw:SSE",
+    "gw>dlp:数据分级",
+    "dlp>rtr",
+    "rtr>pool",
+    "pool>pa",
+    "pool>pb",
+    "pool>self"
+   ],
+   "choices": [
+    "c_iface",
+    "c_stream"
+   ]
+  },
+  {
+   "fr": "2) 租户有预算和配额，超了降级；成本能按团队 / 功能出账",
+   "zh": "加三样：**预算服务**（Redis）、**用量事件总线**（Kafka）、**成本归因库**（ClickHouse）。\n\n**预算怎么扣**（见取舍卡）\n假设：A 团队本月预算 10 亿 tokens，已用 9.9 亿。一个请求：输入约 2,000 tokens，`max_tokens = 4,000`。\n- **事后统计**：等请求跑完再扣，高峰期同时在途的几百个请求都看到「还剩 1 亿」，一起放行，结果超支几千万。\n- **预扣（reserve）**：请求进来时按 `输入估算 + max_tokens` 先冻结 6,000；结束后按真实 usage 结算，多扣的退回。冻结用 Redis 的原子操作（Lua 脚本），不会多个请求同时看到余额。\n- 预扣有个副作用：`max_tokens` 设太大，会让预算和 provider 的 TPM 配额被白白占着。有的 provider 按 `max(max_tokens, 估算)` 计入限额，所以网关要**对租户的 max_tokens 设上限**，并告诉调用方「设大了会影响并发」。\n\n**超预算：降级，不是报错**\n策略按租户配置，一条梯度：\n1. 到 80%：告警给 owner，不影响调用；\n2. 到 100%：**降级** —— `smart → fast`（换更便宜的模型）、缩小 `max_tokens`、关闭非关键功能的调用（按 `X-Feature` 分级）；\n3. 超过硬上限：低优先级请求排队或拒绝；**高优先级业务**（比如线上客服）继续，但记账到一个「透支」池，由管理员事后处理。\n响应头 `X-Degraded: budget` 告诉调用方发生了什么 —— 它不是静默的。\n\n**成本归因**\n- 每次调用结束发一个 **Usage Record** 到 Kafka：`tenant, feature, task_id, deployment, input_tokens, output_tokens, cached_tokens, cache_outcome, price_at_call, latency_ms, status`。\n- **记录当时的单价**（`price_at_call`）：provider 调价后，历史账单不能变。\n- 消费者写进 ClickHouse，按 `team × feature × model × 天` 预聚合。出账 = 一个查询。\n- 为什么要 `X-Feature`：只知道「A 团队花了 100 万」没用，要知道是「退款机器人」还是「实验脚本」。网关**强制要求**这个头（没有就归到 `unknown`，并且每周给 owner 发 unknown 占比）。\n\n**一致性取舍**：预算在多个 region 的网关实例间是**最终一致**的（每个 region 先领一块额度，用完再补）。允许小幅超支（目标 < 1%），换来不跨 region 同步调用。",
+   "en": "Add three things: a budget service on Redis, a usage event bus on Kafka, and a cost attribution store in ClickHouse.\n\nHow budgets are deducted. Say team A has a monthly budget of 1 billion tokens and has used 990 million. A request arrives with about 2,000 input tokens and max tokens of 4,000. With after-the-fact accounting, the hundreds of in-flight requests at peak all see 100 million left and all pass, overspending by tens of millions. With reservation, on arrival we freeze input estimate plus max tokens, 6,000, and after completion settle against real usage and refund the difference. The freeze uses an atomic Redis operation, a Lua script, so concurrent requests can't all see the same balance. A side effect: an oversized max tokens ties up budget and the provider TPM quota for nothing, and some providers count the larger of max tokens and the estimate against limits, so the gateway caps each tenant's max tokens and tells callers that setting it high hurts concurrency.\n\nOver budget means degrade, not error. The policy is per tenant, a ladder. At 80 percent, alert the owner with no effect on calls. At 100 percent, degrade: move smart to fast, a cheaper model, shrink max tokens, and turn off non-critical features by feature header. Beyond a hard cap, low-priority requests queue or are rejected, while high-priority business, like live customer support, continues but is booked to an overdraft pool for an admin to handle afterward. The response header says degraded due to budget, so it's never silent.\n\nCost attribution. Each call emits a usage record to Kafka with tenant, feature, task id, deployment, input and output tokens, cached tokens, cache outcome, the price at call time, latency and status. Recording the price at call time matters because when a provider changes prices, historical bills must not change. A consumer writes to ClickHouse, pre-aggregated by team, feature, model and day, so billing is one query. Why the feature header: knowing team A spent a million isn't useful, we need to know whether it was the refund bot or an experiment script. The gateway requires the header, anything without it is booked to unknown, and owners get a weekly report of their unknown share.\n\nOn consistency: budgets across regional gateway instances are eventually consistent, each region takes a slice of quota and refills when used. We allow small overspend, target under 1 percent, in exchange for no cross-region synchronous calls.",
+   "add": [
+    "bud",
+    "bus",
+    "cost"
+   ],
+   "edges": [
+    "gw>bud:预扣 / 结算",
+    "pool>bus:用量事件",
+    "bus>cost:预聚合"
+   ],
+   "choices": [
+    "c_budget",
+    "c_attr"
+   ]
+  },
+  {
+   "fr": "3) 网关自动路由、缓存、容灾，调用方无感",
+   "zh": "加三样：**缓存**、**路由配置**、**监控**。\n\n**路由**：调用方写 `model: auto`，网关决定实际用哪个 deployment。\n假设：大模型每 token 价格是小模型的 10 倍（假设，实际按各家定价）。如果 60% 的请求小模型也能答好：\n`成本 = 0.4 × 1 + 0.6 × 0.1 = 0.46`，相对全走大模型**省 54%**。这是路由的上限，还要扣掉：路由器自己的开销、路由错了要重跑的成本（见取舍卡）。\n路由怎么做是这一步的关键选择：规则（按租户 / 功能 / 输入长度）→ 分类器（小模型判断难度）→ 级联（先小模型，不自信再升级）。\n\n**缓存**：三层，作用不同：\n1. **精确缓存**：key = hash(租户范围, 模型, 完整请求, 参数)。完全相同的请求命中，**零误命中风险**。适合固定的系统提示 + 固定问题（FAQ、批量重复任务）。\n2. **语义缓存**：用 embedding 找「意思相近」的历史请求。命中率更高，但可能**命中错的**（「怎么取消订单」和「怎么取消订阅」很像，答案不同）。要高阈值、分租户、限定场景（见取舍卡）。\n3. **provider 侧 prompt caching**：不是网关的缓存，是网关去**配合** provider：把稳定的前缀（系统提示、工具定义、少样本）放在请求最前面，让 provider 命中前缀缓存，输入 token 更便宜、首 token 更快。\n\n**容灾**：每个 Deployment 有健康状态；**监控**持续算每个 deployment 的成功率、延迟、429 比例，异常时通知路由器摘除（深挖 4）。路由策略放在**路由配置**里，热更新，变更要走灰度和回滚（参考 b8 的做法）。\n\n**一个重要原则：任何省钱手段都必须能被关掉、被抽样检查。** 路由和缓存都带开关，并且有「影子评估」（深挖 3）。",
+   "en": "Add three things: a cache, route config, and monitoring.\n\nRouting: the caller writes model auto and the gateway decides the deployment. Say the big model costs 10 times the small one per token, an assumption, and 60 percent of requests are fine on the small model. Cost is 0.4 times 1 plus 0.6 times 0.1, 0.46, a 54 percent saving versus all big. That's the ceiling, and we subtract the router's own overhead and the cost of reruns when routing is wrong, which is in the trade-off cards. How to route is the key choice: rules by tenant, feature or input length, a classifier where a small model judges difficulty, or a cascade, trying the small model first and escalating if it isn't confident.\n\nCaching has three layers with different jobs. Exact cache: key is a hash of tenant scope, model, full request and parameters. Identical requests hit, with zero false-hit risk, good for fixed system prompt plus fixed question, FAQs and repeated batch tasks. Semantic cache: uses embeddings to find historically similar requests. Higher hit rate, but it can hit the wrong one: how do I cancel an order and how do I cancel a subscription look similar and have different answers. It needs a high threshold, per-tenant scope and limited scenarios. And provider-side prompt caching, which isn't the gateway's cache but something the gateway cooperates with: put the stable prefix, system prompt, tool definitions and few-shot examples, at the very front of the request so the provider hits its prefix cache, making input tokens cheaper and first token faster.\n\nFailover: each deployment has a health state, and monitoring continuously computes success rate, latency and 429 share per deployment, notifying the router to eject on anomalies, which is a deep dive. Route policy lives in route config, hot-reloaded, with changes going through canary and rollback as in the config-versioning design. One important principle: any cost-saving measure must be switchable off and sampled for checking. Routing and caching both have switches, plus shadow evaluation, in a deep dive.",
+   "add": [
+    "cache",
+    "cfg",
+    "mon"
+   ],
+   "edges": [
+    "gw>cache:精确 / 语义",
+    "cfg>rtr:路由策略",
+    "pool>mon:成功率 · 延迟",
+    "mon>rtr:健康信号"
+   ],
+   "choices": [
+    "c_route",
+    "c_cache"
+   ]
+  }
+ ],
+ "dives": [
+  {
+   "nfr": "延迟（网关开销 < 10ms，TTFT）",
+   "focus": [
+    "gw",
+    "pool",
+    "pa"
+   ],
+   "q": "TTFT 和总时长怎么分别压？对冲请求（hedging）值得做吗？",
+   "zh": "**先分清两个指标，它们的用户感受不一样**\n- **TTFT**（首 token 时间）：对话类应用用户盯着屏幕等第一个字，最敏感。\n- **总时长**：批处理、agent 的中间步骤（后面代码要等完整输出）更关心这个。\n- 同一个优化可能对一个有利、对另一个有害，所以要按**调用类型**区分：`interactive`（压 TTFT）vs `batch / agent-internal`（压总时长和成本）。\n\n**网关自身的 10ms 预算怎么花**（p99）\n- 鉴权 + 租户查找：本地缓存，< 0.5ms；\n- 预算预扣：一次 Redis 往返，同机房 ~0.5–1ms（所以预扣要**一次往返**完成，用 Lua）；\n- 精确缓存查询：同上，一次往返；语义缓存要算 embedding，几十 ms，**只对允许的场景做，并且和路由并行**，不是串行加在关键路径上；\n- 路由：内存里的规则 < 0.1ms；分类器如果要调小模型，几十 ms —— 同样只对 `model: auto` 的请求做，且做成**可跳过**（有明确规则的先用规则）。\n- 关键：**关键路径上每多一次远程调用就多 1 个 RTT，都要记账**。能异步的（用量事件、日志）一律异步。\n\n**TTFT 的几个杠杆**\n1. **流式透传**：收到第一个 chunk 就转，不等整段；关闭代理缓冲；\n2. **连接复用**：到 provider 的 HTTP/2 长连接池，避免每次握手 TLS（几十 ms）；\n3. **就近路由**：选延迟低的 region / provider；路由器维护每个 deployment 的 TTFT p50 / p95 滑动窗口；\n4. **provider 前缀缓存**：稳定前缀放前面，命中时首 token 明显更快；\n5. **小模型**：对延迟敏感的场景，小模型的 TTFT 和每 token 速度都更好 —— 这是路由的另一个收益。\n\n**超时怎么设**：分两个超时，别只设一个。\n- **首 token 超时**（比如 p99 的 2–3 倍，8 秒）：这一段没出字就认为卡住，可以重试 / 切 provider；\n- **chunk 间超时**（比如 15 秒）：已经出字之后停了，说明流卡死；\n- 总时长上限（按 max_tokens 估算）。\n一旦**已经向调用方发出了 token**，就不能透明重试了（会重复 / 不一致），只能返回错误帧让调用方决定。\n\n**对冲请求（hedging）**：对同一个请求，等一段时间（比如 p95 的 TTFT）还没出第一个 token，就向另一个 deployment 再发一份，**谁先出字用谁，取消另一个**。\n- 公开的依据：Google 的《The Tail at Scale》论文里，对冲在 p95 延迟之后才发，只多约 2% 的请求量，就把某个读取负载的 p99.9 延迟从秒级降到几十毫秒。\n- LLM 里的区别：**请求不便宜**。对冲 = 多付一份输入 token（取消后 provider 可能仍然按已处理部分计费，以各家规则为准），而且占用另一家的 TPM 配额。\n- **真的需要吗**：只对**延迟敏感 + 尾延迟确实有问题**的类型开：interactive、有明确 TTFT SLO、且 p99 TTFT 远大于 p50（比如 p50 1 秒 p99 12 秒）。对 batch 不开。**并且设比例上限**（比如对冲请求占总量 ≤ 3%），超了就关，避免 provider 慢时对冲反过来把它压得更慢（重试风暴的一种）。\n- 先看数据再决定：如果 p99 慢是因为长输入或长输出，对冲没用（另一家也慢），要靠路由分流；只有「偶发卡住」类的尾延迟，对冲才有效。\n\n**监控（怎么知道它正常、慢在哪）**\n- 网关自身延迟 p50 / p99（从收到请求到发出第一个字节，和从 provider 收到第一个字节到转发），分段打点：鉴权、预扣、缓存、路由、出站队列；\n- 按 deployment 的 TTFT / 总时长 p50 / p95 / p99；\n- 对冲触发率、对冲获胜率（获胜率低说明白花钱）；\n- 出站排队时间（限流导致的，深挖 5）；告警：网关自身 p99 > 10ms；某 deployment TTFT p95 翻倍。",
+   "en": "First separate two metrics, because users feel them differently. Time to first token matters most for chat, where users stare at the screen waiting for the first word. Total duration matters for batch jobs and agent intermediate steps, where later code waits for the full output. An optimization can help one and hurt the other, so we distinguish by call type: interactive, optimizing time to first token, versus batch or agent-internal, optimizing total time and cost.\n\nHow to spend the gateway's own 10 millisecond budget at p99. Auth and tenant lookup from a local cache, under half a millisecond. Budget reservation is one Redis round trip, about half to one millisecond in the same data center, so reservation must complete in one round trip, using a Lua script. Exact cache lookup is also one round trip. Semantic cache needs an embedding, tens of milliseconds, so only for allowed scenarios and in parallel with routing, not serially on the critical path. Routing from in-memory rules takes under 0.1 millisecond. A classifier that calls a small model takes tens of milliseconds, so only for model auto requests and skippable where an explicit rule exists. The key point: every extra remote call on the critical path adds a round trip and gets accounted for, and anything that can be asynchronous, usage events and logs, is.\n\nLevers for first-token time: stream pass-through, forwarding the first chunk as it arrives and turning off proxy buffering. Connection reuse with HTTP/2 long-lived pools to providers, avoiding a TLS handshake of tens of milliseconds. Nearby routing, with the router keeping sliding-window TTFT p50 and p95 per deployment. Provider prefix caching, putting the stable prefix first, which makes first token noticeably faster on a hit. And small models, which have better first-token and per-token speed, another benefit of routing.\n\nTimeouts: set two, not one. A first-token timeout, say two to three times the p99, eight seconds: if no text by then we assume stuck and can retry or switch provider. A chunk-gap timeout, say 15 seconds: after text started and then stopped, the stream is dead. Plus a total cap estimated from max tokens. Once any token has been sent to the caller we can't retry transparently, since it would duplicate or be inconsistent, and we can only return an error frame for the caller to decide.\n\nHedged requests: for one request, if no first token arrives after a wait, say the p95 time to first token, send a copy to another deployment, use whichever answers first, and cancel the other. The public basis is Google's paper The Tail at Scale, where hedging sent only after the 95th percentile delay added about 2 percent more requests and cut one read workload's 99.9th percentile latency from seconds to tens of milliseconds. The difference for LLMs: requests aren't cheap. Hedging pays for input tokens twice, with a provider possibly still billing the processed part after cancel, per each provider's rules, and it consumes another provider's TPM quota.\n\nSo the senior question: do we really need it? Only enable it for latency-sensitive types with a real tail problem: interactive, with an explicit TTFT SLO, and p99 far above p50, say p50 one second and p99 twelve. Not for batch. And cap it by ratio, hedged requests at most 3 percent of volume, turning it off beyond that, so that when a provider is slow, hedging doesn't push it slower, which is a kind of retry storm. Look at data first: if p99 is slow because of long inputs or outputs, hedging doesn't help since the other provider is slow too, and routing is the answer. Only intermittent stalls benefit from hedging.\n\nMonitoring: gateway latency at p50 and p99, split by stage, auth, reservation, cache, routing and outbound queue. TTFT and total duration per deployment at p50, p95 and p99. Hedge trigger rate and win rate, where a low win rate means wasted money. Outbound queue time caused by rate limits, covered next. Alerts if gateway p99 exceeds 10 milliseconds or a deployment's TTFT p95 doubles.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_hedge"
+   ]
+  },
+  {
+   "nfr": "成本（前缀缓存 + 单任务封顶）",
+   "focus": [
+    "rtr",
+    "cache",
+    "bud"
+   ],
+   "q": "除了路由和缓存，还有哪些省钱的杠杆？agent 循环把预算烧光怎么办？",
+   "zh": "**先算钱花在哪**：2,160 亿 tokens / 天里，**输入占大头**（1,500 输入 vs 300 输出，5 比 1），而 agent 场景里输入常常是重复的：同一份系统提示、工具定义、历史对话每一轮都重发。所以**输入 token 的重复**是最大的省钱空间。\n\n**杠杆一：provider 侧 prompt caching（前缀缓存）**\n- 原理：provider 把请求最前面的一段 token 的计算结果缓存起来；下一个请求的**前缀完全相同**，就直接复用，这部分输入按更低的价格计费、而且更快。\n- 公开资料（以各家官方文档和定价页为准）：Anthropic 的缓存读取按基础输入价的约 10% 计费，写入有加价，默认缓存 5 分钟；OpenAI 对足够长（1,024 token 以上）的提示自动做前缀缓存，命中部分有折扣。\n- **网关能做的**：\n  1. **把稳定内容放前面**：系统提示 → 工具定义 → 少样本 → 对话历史 → 最新一句。调用方的 prompt 如果把变量（时间戳、用户名）放在最前面，前缀就每次都变，缓存全废。网关可以做**前缀稳定性检查**：对每个 feature 统计「前缀哈希的重复率」，重复率低的告诉调用方「你把时间戳放在开头了」。\n  2. **同一个会话路由到同一个 provider / 同一个 key**：缓存通常是按组织 / 部署隔离的，把相似前缀的请求打散到不同 provider，每家都冷启动一遍，命中率就掉了；路由要有**前缀亲和**（和推理服务里的 prefix 亲和一个思路）。\n  3. **保温**：缓存有 TTL（几分钟）。低频但前缀很长的 feature，可以在 TTL 过期前发一个很便宜的请求保温，前提是「保温费 < 重新写缓存的加价」，算一下再做。\n  4. **统计 `cached_tokens` 并记入归因**：provider 返回的 usage 里有缓存命中的 token 数；按 feature 看命中率，才知道优化有没有效。\n- 注意 **min length**：太短的前缀不会被缓存（常见下限约 1,024 token，以官方为准），所以很短的系统提示没必要折腾。\n\n**杠杆二：压缩输入**\n- 对 agent 的长对话历史：摘要 / 裁剪旧的工具输出（一次检索返回 8k tokens，之后每一轮都带着）。这是调用方的事，但网关可以**报告**：每个 feature 平均输入 token 的增长曲线，发现「每一轮都在涨」的。\n\n**杠杆三：限制输出**\n- `max_tokens` 上限按租户设；很多调用的输出其实很短，调用方设了 4,096 是偷懒。网关记录「实际输出 / max_tokens」的比例，低于 10% 的提醒调用方调小（调小还能减少预扣和 TPM 占用）。\n\n**agent 特有：单任务封顶，防死循环烧钱**\n假设：一个 agent 因为工具持续报错，反复调用模型「再试一次」，每次带着越来越长的上下文。1 小时内 3,000 次调用 × 20k tokens = 6,000 万 tokens。没人知道，直到月底账单。\n\n- **任务级预算**：`X-Task-Id` 相同的调用共享一个预算（比如 200k tokens、50 次调用）。超了 → 网关返回一个**结构化错误**（`task_budget_exceeded`，带已用量），**不是 500**。这个错误要能被 agent 框架当成「停止并上报」，而不是「重试」。\n- **循环检测**：同一个 `task_id` 在短时间内发出**几乎相同的请求**（输入哈希重复 ≥ 3 次），说明在原地打转 → 拦截，返回 `loop_suspected`，并告警给 owner。\n- **失败怎么喂回模型**：错误响应里带人能读也能被模型读的说明（「本任务调用次数已达上限，请总结目前进展并向用户说明，不要继续重试」）。这样 agent 至少能优雅收尾而不是无限重试。\n- **什么时候转人工**：任务预算耗尽、疑似循环被拦、或同一个租户一天内触发 N 次 —— 通知 owner，附上最近 5 次请求的摘要。\n- **租户级也要有熔断**：某个 feature 一小时的花费超过它过去 7 天同一时段均值的 5 倍 → 自动降级并告警（异常消费检测）。\n\n**反过来问一句：所有省钱手段都值得做吗？** 先按成本归因排序：看哪个 feature 占了 70% 的钱，只优化它。100 个 feature 逐个做前缀优化是不划算的。\n\n**监控**：每个 feature 的 `cached_tokens / input_tokens`、平均输入长度趋势、触发任务封顶 / 循环拦截的次数、异常消费告警。",
+   "en": "First, where does the money go? Of 216 billion tokens a day, input dominates, 1,500 input against 300 output, five to one, and in agent workloads the input is often repeated: the same system prompt, tool definitions and history resent every turn. So repeated input tokens are the biggest saving opportunity.\n\nLever one: provider-side prompt caching. The provider caches the computation for the leading tokens of a request, and when a later request's prefix is identical it reuses that, billing that part of the input at a lower price and faster. Public information, per each vendor's docs and pricing page: Anthropic bills cache reads at roughly 10 percent of the base input price, with a surcharge on writes and a default cache life of 5 minutes; OpenAI automatically caches prefixes of sufficiently long prompts, 1,024 tokens and up, with a discount on hits.\n\nWhat the gateway can do. First, put stable content first: system prompt, tool definitions, few-shot examples, conversation history, and the latest message last. If a caller puts a variable like a timestamp or username at the very start, the prefix changes every time and the cache is wasted. The gateway can run a prefix stability check: per feature, measure how often the prefix hash repeats, and tell callers with a low rate that they put a timestamp at the beginning. Second, route one session to the same provider and key, because caches are usually scoped per organization or deployment, and scattering similar prefixes across providers makes each start cold. So routing needs prefix affinity, the same idea as in inference serving. Third, keep-warm: caches have a TTL of minutes, so for low-frequency features with very long prefixes we could send a cheap request before expiry, if the keep-warm cost is less than the surcharge to rewrite the cache, so calculate first. Fourth, record cached tokens in attribution: the provider returns cache-hit tokens in usage, and by feature we see whether the optimization works. Note the minimum length: too-short prefixes aren't cached, a common floor is about 1,024 tokens, per official docs, so a short system prompt isn't worth the effort.\n\nLever two: compress input. For agents with long histories, summarize or trim old tool outputs, since a search that returned 8k tokens is carried on every later turn. That's the caller's job, but the gateway can report per-feature input-length growth and find the ones that grow every turn.\n\nLever three: limit output. max tokens is capped per tenant. Many calls produce short output and callers set 4,096 out of laziness. The gateway records actual output over max tokens, and for features below 10 percent it suggests lowering it, which also reduces reservation and TPM use.\n\nAgent-specific: per-task caps against loops. Say an agent keeps retrying because a tool errors, calling the model again each time with a longer context: 3,000 calls in an hour at 20k tokens is 60 million tokens, and nobody knows until the monthly bill. Task-level budget: calls with the same task id share a budget, say 200k tokens and 50 calls, and beyond it the gateway returns a structured task-budget-exceeded error with usage so far, not a 500, which the agent framework should treat as stop and report, not retry. Loop detection: the same task id sending near-identical requests, an input hash repeating three or more times in a short window, means spinning in place, so block it, return loop-suspected and alert the owner. Feeding failure back to the model: the error carries an explanation both people and models can read, for example this task has reached its call limit, summarize progress and explain to the user, don't keep retrying, so the agent at least ends gracefully. When to bring a human in: when a task budget is exhausted, a suspected loop is blocked, or one tenant triggers this N times a day, notify the owner with a summary of the last five requests. And tenant-level breakers: if a feature's spend for an hour exceeds five times its same-hour average over the past 7 days, degrade automatically and alert, which is anomalous-spend detection.\n\nThe senior question: are all savings worth doing? Sort by cost attribution first: find which features are 70 percent of the spend and optimize only those. Optimizing prefixes for 100 features one by one isn't worth it.\n\nMonitoring: per feature, cached tokens over input tokens, the average input-length trend, counts of task caps and loop blocks, and anomalous-spend alerts.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_prefix",
+    "c_loop"
+   ]
+  },
+  {
+   "nfr": "正确性（路由和缓存不能让答案变差）",
+   "focus": [
+    "rtr",
+    "cache",
+    "mon"
+   ],
+   "q": "路由和语义缓存都可能让答案悄悄变差，怎么发现？语义缓存真的需要吗？",
+   "zh": "**为什么这是最危险的一类错误**：没有报错、没有延迟变化，用户拿到的是一个「看起来合理但更差 / 更错」的答案。成本曲线上还很好看 —— 省钱的同时质量在掉，只有质量监控才能发现。\n\n**两种错法，各有各的代价**\n\n**路由错了**（本该用大模型却用了小模型）\n- 假设：小模型处理 60% 的请求，其中 8% 其实需要大模型才能答对 → 全体里有 4.8% 的请求变差了。\n- **代价不对称**：路由对（节省 90% 成本）和路由错（答案差、用户重新提问 / 点踩 / 业务出错）不是同一个量级。一次客服机器人答错退款政策的代价，远大于省下的几分钱。\n- 级联（先小模型，不自信再升级）能降低这种风险，但**「不自信」的判断本身会错**：模型常常很自信地答错。\n\n**语义缓存误命中**\n- 「怎么取消订单」vs「怎么取消订阅」，embedding 相似度可能 0.93，答案完全不同；\n- 「把这段翻译成法语」+ 不同的文本，如果只比对指令部分，会命中别人的文本的翻译（**更严重：串了别人的内容**）。\n\n**怎么发现：把「省钱手段」当成要被评测的模型**\n\n1. **影子评估（shadow evaluation）**：对一小部分流量（比如 1–2%），**同时**用「基线方案」（直接走大模型、不走缓存）生成一份答案，不返回给用户，只用来对比。再用评测（LLM judge + 规则，见 b7）打分：路由 / 缓存的答案和基线相比差多少。\n   - 路由：按**路由决策类型**统计「小模型答案相对大模型答案的通过率差」；\n   - 缓存：对**命中缓存**的请求，随机抽几个，重新生成一份真答案，比较**缓存答案是否还对**。这直接测出误命中率。\n2. **用户信号分组对比**：点踩率、重新生成率、追问「不对」的比例，按「走了小模型 / 走了缓存 / 基线」分组看。\n3. **路由器自己的评测**：路由分类器要有评测集（标注「这个请求小模型够不够」），看**漏判大难题的比例**（把难题判成简单），这个比例要压得很低，而不是追求总体准确率。偏保守：不确定就走大模型。\n4. **护栏**：质量指标显著恶化 → **自动关闭**该路由规则 / 缓存规则，回到更保守的默认；开关要能按租户、按 feature 关，而且关掉要快（配置热更新，见 b8 的做法）。\n\n**缓存的安全规则**（降低误命中的伤害）\n- **缓存范围**：key 里必须有租户（甚至 feature），**绝不跨租户命中**（否则一个租户的回答流给另一个租户，是数据泄露）；\n- **不能缓存的请求**：含个人数据的、依赖实时状态的（今天天气、订单状态）、有工具调用 / 有副作用的、temperature 较高希望每次不一样的、系统提示里有用户相关变量的；\n- **阈值**：语义缓存用**很高**的相似度阈值（比如 0.95 以上，具体值要在自己的数据上用「误命中率 < 0.5%」反推，不要抄别人的数）；并且命中后可以再过一道**轻量校验**（比如让小模型判断「这个缓存答案是否回答了当前问题」，或者比对关键实体：数字、人名、日期必须一致）；\n- **TTL**：按内容类型设，知识类可以长，时效类很短。\n\n**反过来问一句：语义缓存真的需要吗？**\n- 先看数据：用精确缓存 + 对请求做**规范化**（去空白、统一大小写、模板变量提取）之后，命中率是多少？很多业务里「完全相同的请求」其实比想象的多（批处理、固定模板、重试）。\n- 语义缓存的收益：假设命中率 8%，每次命中省下一次模型调用的成本和延迟；成本：embedding 调用、向量库、阈值调优、误命中的风险和监控。**如果命中率 < 3% 或没有适合的场景（FAQ、客服高频问题）→ 不做。**\n- 适合的场景：开放域但高度重复的**问答类**（内部 FAQ、客服知识库问答），并且答案**对同一问法稳定**。不适合：agent 的中间步骤、含上下文的多轮对话、创作类。\n- 我的做法：**先做精确缓存 + provider 前缀缓存**（零风险），语义缓存只对「评估过命中率和误命中率」的 feature 开，默认关。\n\n**转人工**：影子评估发现某规则的质量差超过阈值，自动关闭规则之后，通知 owner，附上差异最大的样本；路由分类器每周用新标注样本复核。",
+   "en": "Why this is the most dangerous kind of error: no error code, no latency change, the user gets an answer that looks reasonable but is worse or wrong. The cost curve even looks great, savings with quality falling, and only quality monitoring will find it.\n\nTwo ways to be wrong, each with its own cost. Routing wrong, where the big model was needed and the small one was used. Say the small model handles 60 percent of requests and 8 percent of those really needed the big model, so 4.8 percent of all requests got worse. The cost is asymmetric: a right route saves 90 percent of the cost and a wrong one yields a bad answer, a re-ask, a thumbs-down or a business error, not the same order of magnitude. A support bot answering the refund policy wrong costs far more than the pennies saved. A cascade, small model first and escalate if not confident, reduces this risk, but the not-confident judgment can itself be wrong, since models are often confidently wrong. And semantic cache false hits: how to cancel an order versus how to cancel a subscription may have similarity 0.93 with completely different answers, and translate this into French with different texts, if only the instruction part is compared, can return someone else's text translation, which is worse: crossing content between users.\n\nHow to find these: treat the saving measures as models to be evaluated. One, shadow evaluation: for a small share of traffic, 1 to 2 percent, also generate an answer with the baseline, going straight to the big model and skipping the cache, not returned to the user, only for comparison, and score with an eval, an LLM judge plus rules, as in the observability design. For routing, per routing decision type, measure the pass-rate gap between the small and big model answers. For the cache, on cache hits, sample a few and regenerate a real answer, then check whether the cached answer is still right, which directly measures the false-hit rate. Two, compare user signals by group: thumbs-down, regeneration and wrong-answer follow-ups, grouped by small model, cache and baseline. Three, evaluate the router itself: the routing classifier needs an eval set labeled with whether the small model suffices, and we look at the rate of missed hard problems, hard ones classified as easy, which must be kept very low, rather than chasing overall accuracy. Lean conservative: when unsure, use the big model. Four, guardrails: if quality significantly degrades, automatically turn off that routing or caching rule and return to a more conservative default, with switches per tenant and per feature that take effect quickly via config hot reload.\n\nCache safety rules to limit the damage. Scope: the key must include the tenant, maybe the feature, and never hit across tenants, otherwise one tenant's answer flows to another, a data leak. Requests that must not be cached: those with personal data, those depending on live state like today's weather or order status, those with tool calls or side effects, high-temperature requests meant to vary, and those whose system prompt includes user-specific variables. Threshold: a very high similarity threshold, say 0.95 or above, with the exact number derived on our own data from a false-hit target under 0.5 percent rather than copied from someone else, and after a hit a lightweight verification, such as a small model judging whether the cached answer addresses the current question, or checking that key entities, numbers, names and dates, match. TTL by content type: long for knowledge, very short for time-sensitive.\n\nThe senior question: do we really need semantic caching? Look at data first: after exact caching plus request normalization, stripping whitespace, unifying case, extracting template variables, what's the hit rate? Many workloads have more identical requests than expected, batches, fixed templates, retries. The benefit of a semantic cache, with an 8 percent hit rate as an assumption, is saving a model call's cost and latency per hit, and the costs are embedding calls, a vector store, threshold tuning, and the risk and monitoring of false hits. If the hit rate is under 3 percent or there's no suitable scenario, like FAQs and high-frequency support questions, don't build it. It fits open-domain but highly repetitive question answering, internal FAQs and support knowledge Q and A, where the answer is stable for the same question. It doesn't fit agent intermediate steps, multi-turn conversations with context, or creative writing. My approach: exact cache plus provider prefix caching first, which are zero risk, and semantic cache only for features where we've measured hit rate and false-hit rate, default off.\n\nFor human involvement: when shadow evaluation shows a rule's quality gap over the threshold, we automatically turn it off, then notify the owner with the worst-differing samples, and the routing classifier is rechecked weekly with newly labeled samples.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_guard"
+   ]
+  },
+  {
+   "nfr": "可用性（provider 故障、重试风暴）",
+   "focus": [
+    "pool",
+    "mon",
+    "rtr"
+   ],
+   "q": "某个外部 provider 开始大量报错或变慢，怎么在不让情况更糟的前提下切走？",
+   "zh": "**先看一个具体事故**\n假设：峰值 3,000 请求 / 秒走 provider A。14:00 A 开始变慢，30% 的请求超时。\n- 如果没有保护：调用方 SDK 默认重试 3 次，网关也重试 3 次 → 一个失败请求最多放大成 **3 × 3 = 9 次**到 A 的请求。3,000 × 30% × 9 ≈ 8,100 额外请求 / 秒，打向一个已经在挣扎的 provider。它没法恢复了。这就是**重试风暴**。\n- 并且 A 的 429 / 超时会让**所有租户**的请求都排在一起变慢。\n\n**分层防护**\n\n1. **重试预算（retry budget）**，不是重试次数\n   - 每个 deployment 维护一个预算：**重试请求数 ≤ 总请求数的 10%**（Google SRE 书里「处理过载」一章的做法，每个请求最多重试 3 次，同时客户端有 10% 的重试比例上限）；\n   - 超出预算的失败请求**不再重试**，直接走降级。这样最坏情况下流量只放大 1.1 倍，不是 9 倍；\n   - **只在一层重试**：网关重试，就告诉调用方 SDK「不要再重试」（响应头 / 文档约定），或者网关透传 429 让调用方退避，二选一，不能两层都重试。\n   - **只重试该重试的**：429 / 5xx / 超时可以；400（参数错）、内容过滤拒绝，重试没意义。**幂等性**：LLM 调用本身没有副作用（工具调用是调用方做的），所以重试安全，只是多花钱。\n   - 退避：指数退避 + 抖动（避免同步），遵守 provider 返回的 `Retry-After`。\n\n2. **熔断（circuit breaker）**\n   - 每个 deployment 一个熔断器：滚动窗口（比如 30 秒）内，错误率 > 阈值（比如 20%）且请求数 > 最小值 → **打开**：不再发往它，直接选备用；\n   - 一段时间后进入**半开**：只放少量探测请求（比如 1–5%），成功了再逐步恢复；\n   - **按错误类型分**：429（配额）和 5xx（对方故障）和超时（慢）要分别统计，因为处理不同：429 → 限速 / 换 key；5xx → 摘除；慢 → 降低权重。\n\n3. **降级到备用**，按**质量梯度**排好顺序，并且知道代价\n   - 同一个模型的另一个 provider / 另一个 region（质量相同）→ 同档位的另一个模型（质量接近）→ 更小的模型（质量降低，要标记 `X-Degraded: provider_down`）→ 自建集群 → 对非关键功能返回明确错误；\n   - **备用要有容量**：备用 deployment 的 TPM 配额必须提前申请好、**平时就有一点流量**（预热，也验证它是活的），否则切过去才发现备用配额只有主的 10%，立刻也被打爆。\n   - 能力不对等：备用模型不支持某个工具格式 → 路由时按能力声明过滤，过滤完没有候选 → 明确报错而不是乱试。\n\n4. **隔离（bulkhead）**：每个 provider 有独立的连接池和并发上限，一个 provider 慢了，占满的是它自己的池，不会耗尽网关的全部连接（不然慢的 A 会拖垮对 B 和自建的请求）。\n\n5. **整个网关层的保护**：过载时的**准入控制** —— 优先保证高优先级租户（线上交互类），低优先级（批处理）直接排队或返回 429 + `Retry-After`，不要让所有请求一起变慢。\n\n**已经出过 token 的流怎么办**：中途断了，不能透明重试；返回一个明确的错误帧（带已发送的 token 数），由调用方决定（聊天可以让用户重发，agent 可以重跑这一步）。\n\n**失败怎么喂回调用方 / 模型**\n- 返回**结构化错误**：`{type: \"provider_unavailable\", retryable: true, retry_after_ms: 2000, degraded_model: \"...\"}`；agent 框架能据此决定：等一会儿重试一次、换一个办法、还是向用户说明；\n- 不要把 provider 的原始错误原样透传（泄露内部信息，也不统一）。\n\n**什么时候转人工**：熔断打开超过 5 分钟、备用也在报错、或者所有 deployment 同时降级 → 值班告警；provider 的状态页和我们自己的指标交叉印证。\n\n**监控（怎么知道它正常、慢在哪）**\n- 每个 deployment 的成功率、TTFT、429 率、重试比例（是否贴近预算上限）、熔断状态；\n- 降级请求占比（`X-Degraded` 统计）：长期不为 0 说明主路径有问题；\n- 备用的容量水位和预热流量；\n- **演练**：每个季度做一次 provider 故障演练（故意把 A 的流量切断），验证切换时间 < 30 秒、备用撑得住 —— 没演练过的容灾等于没有。",
+   "en": "A concrete incident first. Say 3,000 requests a second go to provider A at peak, and at 14:00 A slows and 30 percent time out. Without protection: caller SDKs retry 3 times by default and the gateway retries 3 times too, so one failed request can amplify into 3 times 3 equals 9 requests to A. 3,000 times 30 percent times 9 is about 8,100 extra requests a second aimed at a provider that's already struggling. It can't recover. That's a retry storm. And A's 429s and timeouts make everyone's requests slow together.\n\nLayered protection. One, a retry budget, not a retry count. Each deployment keeps a budget: retries at most 10 percent of total requests, the approach in the Google SRE book's chapter on handling overload, up to 3 retries per request with a client-side ratio cap of 10 percent. Failures beyond the budget aren't retried and go straight to degradation, so the worst-case amplification is 1.1 times, not 9. Retry at one layer only: if the gateway retries, tell caller SDKs not to, or pass 429 through so callers back off, one or the other, never both layers. Only retry what should be retried: 429, 5xx and timeouts yes, but a 400 for bad parameters or a content-filter refusal, no. Idempotency: an LLM call itself has no side effects, tool calls are made by the caller, so retry is safe and only costs money. Backoff is exponential with jitter, respecting the provider's Retry-After.\n\nTwo, circuit breakers. One per deployment: if within a rolling window, say 30 seconds, the error rate exceeds a threshold, say 20 percent, with a minimum request count, it opens and we stop sending to it and pick a backup. After a while it goes half-open, letting through a few probe requests, 1 to 5 percent, and restores gradually on success. Split by error type, since 429 for quota, 5xx for provider failure and timeouts for slowness are handled differently: 429 means slow down or switch key, 5xx means eject, slow means lower the weight.\n\nThree, fall back along a quality ladder and know the cost. Another provider or region for the same model, same quality; then a different model of the same tier, close quality; then a smaller model, lower quality, flagged with degraded provider-down; then the self-hosted cluster; then for non-critical features an explicit error. The backup needs capacity: its TPM quota must be requested in advance and it should carry a little traffic all the time, warming it and proving it's alive, otherwise we switch over and find the backup has 10 percent of the primary's quota and is immediately overwhelmed. For unequal capabilities, if a backup model doesn't support a tool format, routing filters by capability declaration, and with no candidates left we error explicitly rather than guess.\n\nFour, bulkheads: each provider has its own connection pool and concurrency limit, so a slow provider fills only its own pool and doesn't exhaust all gateway connections, otherwise slow A would drag down requests to B and to self-hosted.\n\nFive, protection for the whole gateway: admission control under overload, protecting high-priority tenants, interactive, first, and queuing or returning 429 with Retry-After to low-priority batch rather than slowing everyone.\n\nFor streams that already emitted tokens and then break: we can't retry transparently, so we return an explicit error frame with the number of tokens sent, and the caller decides, a chat user can resend, an agent can rerun that step.\n\nFeeding failures back to callers and models: return a structured error, type provider unavailable, retryable true, retry-after in milliseconds, degraded model, so an agent framework can decide to wait and retry once, change approach, or tell the user. Don't pass the provider's raw error through, since it leaks internals and isn't uniform.\n\nWhen to involve a human: when a breaker has been open over 5 minutes, the backup is also erroring, or all deployments are degraded at once, page on-call, and cross-check the provider status page against our metrics.\n\nMonitoring: per deployment, success rate, TTFT, 429 rate, retry ratio and whether it's close to the budget limit, and breaker state. The share of degraded requests from the degraded header, where a persistently non-zero value means the main path has a problem. Backup capacity headroom and warm traffic. And drills: each quarter run a provider failure drill by cutting off A's traffic on purpose to verify switchover in under 30 seconds and that the backup holds. Failover that has never been exercised is not failover.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_fail"
+   ]
+  },
+  {
+   "nfr": "公平与限流（provider TPM / RPM）",
+   "focus": [
+    "pool",
+    "bud",
+    "gw"
+   ],
+   "q": "provider 有 TPM / RPM 上限，怎么平滑排队，又不让一个租户占满？",
+   "zh": "**provider 的限制是什么样的**\n- 外部 provider 一般对每个组织 / 每个模型按 **RPM（每分钟请求数）** 和 **TPM（每分钟 token 数）** 限流，超了返回 **429**，通常带 `Retry-After` 或剩余额度的响应头。额度和你的账号等级、用量历史有关，以各家控制台为准。\n- 有的 provider 在请求进来时就按 `max(估算输入, max_tokens)` 之类的**预估**占用 TPM，而不是等生成完才算。所以 max_tokens 开太大，**限额被预估占满，实际远没用完**。\n- 自建集群没有「429」这种硬限制，但有容量上限（KV cache、并发），所以也要做准入。\n\n**算一笔账**（假设）：provider A 给我们的 TPM 是 2,000 万 / 分钟（约 33 万 token / 秒）。外部请求峰值 = 5,000 × 60% = 3,000 req/s，每个约 1,800 tokens → 540 万 tokens / 秒 = 3.24 亿 tokens / 分钟，是 A 配额的 16 倍。所以必须有**多个 provider / 多个账号 / 多个 key** 分摊，按配额加权路由。（这就是为什么限流不能只靠 provider 那一层，网关要自己做配额管理。）\n\n**网关里怎么做**\n\n1. **本地 + 全局两级令牌桶**\n   - 每个 deployment（provider 账号 × 模型）一个 TPM 桶、一个 RPM 桶，容量 = 配额的 90%（留余量给估算误差）；\n   - 全局状态放 Redis；每个网关实例**批量领取**令牌（一次领一小块，比如配额的 1/100），本地消耗，避免每个请求都访问 Redis；\n   - 请求进来：估算 tokens = 输入（用 tokenizer 估，或字符数 / 4 的粗估再加余量）+ 预期输出（min(max_tokens, 历史平均输出 × 1.5)）。从桶里**预扣**；结束后按真实 usage 退还差额。\n\n2. **平滑排队，不是直接拒绝**\n   - 桶里令牌不够 → 请求进**出站队列**等，而不是立刻 429 给调用方；队列有上限和最长等待（比如 interactive 最多 2 秒，batch 最多几分钟）；\n   - 等不到 → 降级到备用 deployment（换 provider / 小模型），或者返回带 `Retry-After` 的 429；\n   - **按优先级排队**：interactive 优先于 batch；队列是优先级队列，不是 FIFO。\n\n3. **租户公平：不让一个租户占满**\n   - 在 deployment 的桶**之上**，每个租户有自己的份额：不是硬隔离（浪费），是**有保底的共享**：每个租户保底 X%（按它的预算比例），其余是共享池，先到先得，但单租户最多占共享池的 Y%；\n   - 拿不到共享池的请求，在该租户自己的队列里等，**不影响别的租户**；调度时在租户之间用加权公平（按 token 记账，不按请求数，一个 30k 的请求和一个 50 token 的请求代价差 600 倍）；\n   - 这和推理服务里「按 token 公平调度」是同一个思想，只是这里限制的是 provider 的 TPM。\n\n4. **响应 provider 的反馈**\n   - 收到 429：读 `Retry-After`，**降低该 deployment 的令牌桶速率**（AIMD：加性增、乘性减），而不是继续按配置的速率撞墙；\n   - 读响应头里的剩余额度（如果有），校准本地的估算，估算偏差大时调整余量系数；\n   - 估算偏差要监控：**预扣 vs 实际**的比值长期 > 1.3 说明 max_tokens 设得太大，在浪费额度。\n\n5. **多 key / 多账号 / 多 region**\n   - 同一个 provider 开多个账号 / 项目 / region，各自有配额，网关把它们当成同一个逻辑 deployment 的多个**副本**，按剩余配额加权轮转；\n   - 注意合规：不同账号 / region 的数据驻留和合同条款可能不一样（见深挖 6）。\n\n**监控**\n- 每个 deployment 的 TPM / RPM 使用率（用量 / 配额）：> 80% 提前告警，说明要申请扩容或要分流；\n- 出站队列长度和等待时间 p95，按租户；\n- 429 率（来自 provider 的）—— 正常应该很低，因为我们自己先限流了；如果 provider 的 429 很多，说明本地估算偏低；\n- 每个租户占共享池的比例。",
+   "en": "What provider limits look like. External providers generally rate-limit per organization and per model by RPM, requests per minute, and TPM, tokens per minute, returning 429 when exceeded, usually with Retry-After or remaining-quota headers. Quotas depend on account tier and usage history, per each console. Some providers count an estimate against TPM on arrival, something like the larger of estimated input and max tokens, rather than after generation. So an oversized max tokens fills the limit with estimates while actual use is far lower. A self-hosted cluster has no hard 429 but has capacity limits, KV cache and concurrency, so it needs admission control too.\n\nA quick calculation, with an assumption. Say provider A gives us a TPM of 20 million per minute. Peak external demand is 3,000 requests a second at 1,800 tokens, 5.4 million tokens a second, 324 million tokens a minute, far over A's 20 million per minute. So we need multiple providers, accounts or keys sharing the load, with quota-weighted routing, which is why rate limiting can't just be the provider's layer and the gateway has to manage quota itself.\n\nHow the gateway does it. One, two-level token buckets, local and global. Each deployment, a provider account and model, has a TPM bucket and an RPM bucket sized at 90 percent of quota to leave room for estimation error. Global state is in Redis, and each gateway instance takes tokens in batches, a small slice such as one percent of quota, consuming them locally, so not every request hits Redis. On arrival, estimate tokens: input, via a tokenizer or a rough characters over four with margin, plus expected output, the smaller of max tokens and historical average output times 1.5. Reserve from the bucket and refund the difference against real usage afterward.\n\nTwo, queue smoothly instead of rejecting. If the bucket lacks tokens, the request waits in an outbound queue rather than getting an immediate 429, with a queue cap and maximum wait, say 2 seconds for interactive and minutes for batch. If it can't be served, fall back to another deployment, another provider or a smaller model, or return a 429 with Retry-After. Queue by priority: interactive ahead of batch, a priority queue, not FIFO.\n\nThree, tenant fairness so one tenant can't take everything. On top of the deployment's bucket, each tenant has a share: not hard isolation, which wastes capacity, but shared with a guarantee. Each tenant has a floor of X percent by budget proportion, the rest is a shared pool first come first served, with any single tenant limited to Y percent of the shared pool. Requests that can't get shared capacity wait in that tenant's own queue without affecting others, and scheduling across tenants is weighted fair, accounted in tokens, not requests, since a 30k request and a 50 token request differ 600 times in cost. It's the same idea as per-token fair scheduling in inference serving, here limiting a provider's TPM.\n\nFour, respond to provider feedback. On a 429, read Retry-After and lower that deployment's bucket rate, additive increase and multiplicative decrease, instead of continuing to hit the wall at the configured rate. Read remaining-quota headers if present to calibrate local estimates, adjusting the margin factor when estimates are off. And monitor estimation error: reserved over actual staying above 1.3 means max tokens is set too high and quota is being wasted.\n\nFive, multiple keys, accounts and regions. Several accounts, projects or regions at one provider each have their own quota, and the gateway treats them as replicas of one logical deployment, rotating weighted by remaining quota. Mind compliance: data residency and contract terms may differ between accounts and regions, as in the compliance dive.\n\nMonitoring: TPM and RPM utilization per deployment, alerting above 80 percent so we can request more quota or divert; outbound queue length and wait time at p95, by tenant; the provider's 429 rate, which should be low since we limit ourselves first, and a lot of provider 429s means our local estimate is too low; and each tenant's share of the shared pool.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_rate"
+   ]
+  },
+  {
+   "nfr": "合规（受限数据不出公司）",
+   "focus": [
+    "dlp",
+    "rtr",
+    "pa"
+   ],
+   "q": "怎么保证受限数据不会被发到外部 provider？",
+   "zh": "**为什么是零容忍**：把客户个人信息、内部财务数据发给外部 provider，可能违反合同、法规或内部政策，而且**发出去就收不回来**。它和成本延迟不同：一次就是事故。\n\n**数据分级**（要先定，不然没法谈路由）\n- `public`：可以发任何 provider；\n- `internal`：只能发**有企业协议**（不用于训练、有保留期限承诺、有数据处理条款）的 provider；\n- `restricted`：含个人敏感信息 / 受监管数据，**只能走自建集群**，或者先脱敏后降级成 `internal`。\n\n**多层防护**\n\n1. **调用方声明 + 网关校验**\n   - 调用方通过 `X-Data-Class` 声明；但**不能只信它**：一个粗心的团队声明 `public`，但 prompt 里其实带着用户手机号；\n   - 网关维护**租户权限表**：这个租户**最高**允许使用哪个级别、允许哪些 provider。调用方声明的级别不能低于租户的**默认级别**（比如客服团队默认 `restricted`，想声明 `public` 需要审批的白名单 feature）。\n\n2. **内容检测（DLP）作为第二道**\n   - 规则：手机号、身份证、银行卡、邮箱、API key 的格式；\n   - 小模型 / NER：人名、地址、病历等；\n   - 命中 → 按策略：**拒绝**（返回明确错误）、**脱敏后放行**（替换成占位符，响应回来再还原；占位符要在一次调用内一致）、或者**强制路由到自建集群**；\n   - 速度：规则检测 < 1ms，小模型检测几十 ms —— 只对**目标是外部 provider** 的请求做（自建集群的请求不用查），并且和其他步骤并行；\n   - **不完美**：检测会漏（正则漏、NER 有误差）。所以第一层的**默认级别**才是主防线，检测是补充。\n\n3. **路由层硬约束**：`restricted` 数据，路由器的**候选集合里根本没有**外部 deployment，不是「优先自建」。降级也不会降到外部（自建挂了就明确失败，宁可不可用，不可泄露）。这是**fail closed**：任何不确定（级别缺失、分类器超时）都按**更严格**处理。\n\n4. **出口控制**：网络层面，只有网关的出口 IP / 代理能访问外部 provider 的域名，业务应用不能绕过网关直连。否则前面的所有控制都可以被绕过。API key 只存在网关里，调用方拿不到 provider 的 key。\n\n5. **审计**：每个外发请求记录：租户、feature、数据级别、目标 provider、是否脱敏、**请求内容的哈希**（不存原文，除非合规要求并且加密）、时间。可以回答「上个月哪些数据发给了哪个 provider」。\n\n6. **缓存和日志也是数据**：\n   - 缓存范围必须带租户；`restricted` 请求的缓存只能放在自建的存储里；语义缓存的 embedding 也是派生数据，同样要分级（可以反演出原文，要当成和原文同级）；\n   - 网关自己的日志和 trace：默认**不记录 prompt / completion 原文**，只记录元数据（token 数、哈希、模型）；需要原文排障的，走单独的、加密的、短 TTL 的、有访问审计的通道（见 b7 的做法）。\n\n**怎么验证它是活的**（没失败 ≠ 没测到）\n- **金丝雀**：每天用带假身份证号 / 假手机号的**受限**测试请求打网关，期望：永远不会出现在外部 provider 的出站流量里（在出口代理上检查），**并且先证明测试是活的**：故意把一个测试租户的级别改成 `public`，这时它必须被检测层拦下 / 或者在出口检出，变红。\n- 出口代理的抽样检查：对发往外部的请求做 DLP 复检，命中次数期望 0；任何一次 P0。\n- 季度审计：对照审计日志和租户权限表。\n\n**转人工**：检测命中后被拦的请求，进入复核队列给数据安全团队（有的是误报，有的是业务方的流程问题）；某个租户反复触发 → 联系 owner 修数据流程。\n\n**合规和降级的冲突**：provider A 挂了，备用是 provider B —— 但 B 没有企业协议，不能用于 `internal`。所以**备用候选也要按数据级别过滤**，这就是为什么 Deployment 要带「允许的数据级别」属性，而不是在故障时临时决定。",
+   "en": "Why zero tolerance: sending customer personal data or internal financial data to an external provider can breach contracts, regulations or internal policy, and once sent it can't be recalled. Unlike cost and latency, a single occurrence is an incident.\n\nData classes need defining first, otherwise we can't discuss routing. Public may go to any provider. Internal may only go to providers with an enterprise agreement: no training on our data, retention commitments and data processing terms. Restricted, which contains sensitive personal or regulated data, may only go to the self-hosted cluster, or be scrubbed first and downgraded to internal.\n\nMultiple layers. One, caller declaration plus gateway validation. The caller declares with the data class header, but we can't trust it alone: a careless team declares public while the prompt carries a user's phone number. The gateway keeps a tenant permissions table: the highest class this tenant may use and which providers are allowed. A caller's declared class can't be lower than the tenant's default class: a support team defaults to restricted, and declaring public requires an approved allow-listed feature.\n\nTwo, content detection, DLP, as a second line. Rules for phone numbers, ID numbers, card numbers, emails and API key formats. A small model or NER for names, addresses, medical records. On a hit, by policy: reject with a clear error, scrub and allow, replacing with placeholders and restoring in the response, with placeholders consistent within a call, or force routing to the self-hosted cluster. Speed: rules under 1 millisecond, a small model tens of milliseconds, so only for requests targeting external providers, in parallel with other steps. It's imperfect: regexes miss things and NER has errors, so the first layer's default class is the main defense and detection is a supplement.\n\nThree, a hard constraint in routing: for restricted data, the router's candidate set contains no external deployment at all, not just a preference for self-hosted. Degradation never falls to external either: if self-hosted is down it fails explicitly, preferring unavailable over leaked. That's fail closed: any uncertainty, a missing class or a classifier timeout, is treated as stricter.\n\nFour, egress control. At the network level only the gateway's egress IP or proxy can reach external provider domains, and business applications can't bypass the gateway to call providers directly, otherwise every control above can be bypassed. Provider API keys live only in the gateway, so callers never hold them.\n\nFive, audit. Each external call records tenant, feature, data class, target provider, whether scrubbed, a hash of the content, not the raw text unless compliance requires it and it's encrypted, and time. We can answer which data went to which provider last month.\n\nSix, caches and logs are data too. Cache scope must include the tenant, restricted requests' cache can only live in self-hosted storage, and semantic-cache embeddings are derived data and need the same classification, since they can be inverted back to text. The gateway's own logs and traces by default don't record prompt or completion text, only metadata such as token counts, hashes and model, and where raw text is needed for debugging, it goes through a separate encrypted, short-TTL, access-audited channel, as in the observability design.\n\nHow to verify it's alive, since absence of failures isn't coverage. A daily canary sends restricted test requests with fake ID and phone numbers through the gateway and expects that they never appear in outbound traffic to external providers, checked at the egress proxy, after first proving the test can fail: deliberately set a test tenant's class to public, and it must be caught by detection or at egress, turning red. Sampled re-checks at the egress proxy run DLP on requests going out, expected hits zero, any hit a P0. And a quarterly audit compares audit logs to the tenant permissions table.\n\nHuman involvement: requests blocked by detection go to a review queue for the data security team, some false positives and some a business-process problem, and a tenant that triggers it repeatedly gets its owner contacted to fix the data flow.\n\nCompliance conflicts with degradation: provider A is down and the backup is provider B, but B has no enterprise agreement and can't be used for internal data. So backup candidates are also filtered by data class, which is why a deployment carries an allowed-data-class attribute instead of deciding at failure time.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_dlp"
+   ]
+  }
+ ],
+ "final": {
+  "zh": "**终版**：调用方 → 接入网关（认证、租户、预算预扣）→ 缓存（精确 → 受限语义）→ 合规层（数据分级、DLP、fail closed）→ 路由器（能力过滤 + 数据级别约束 + 分类器 / 级联 + 健康信号 + 前缀亲和）→ 出站调度（两级令牌桶、租户公平队列、首 token / chunk 间超时、重试预算 + 熔断 + 受限对冲、bulkhead）→ 外部 provider A / B 与自建集群。结算后发用量事件到 Kafka → ClickHouse 做按团队 / 功能出账；监控喂路由器做摘除，影子评估抽样检查路由和缓存的质量，质量恶化自动关掉对应规则。预算超了降级不报错，agent 有任务级预算和循环检测，错误以结构化形式喂回。",
+  "en": "Final design: callers go to the ingress gateway, which authenticates, resolves the tenant and reserves budget, then the cache, exact then restricted semantic, then the compliance layer with data classes, DLP and fail closed, then the router with capability filtering, data-class constraints, a classifier or cascade, health signals and prefix affinity, then outbound scheduling with two-level token buckets, tenant-fair queues, first-token and chunk-gap timeouts, retry budget plus circuit breaking, limited hedging and bulkheads, then external providers A and B and the self-hosted cluster. After settlement, usage events go to Kafka and ClickHouse for per-team and per-feature billing, monitoring feeds the router for ejection, and shadow evaluation samples routing and cache quality and automatically turns off a rule when quality degrades. Over-budget degrades instead of erroring, agents have task-level budgets and loop detection, and errors are fed back in structured form.",
+  "levels": [
+   {
+    "lvl": "Mid",
+    "t": "能把六步走完；统一 OpenAI 兼容接口；按租户预算和限流；简单请求走小模型；缓存；provider 挂了切备用；流式用 SSE 并支持取消。"
+   },
+   {
+    "lvl": "Senior",
+    "t": "预扣 + 结算、超预算降级；级联 vs 分类器及路由错的代价；语义缓存的误命中和不能缓存的请求；前缀稳定放前面吃 provider 缓存；重试预算 + 熔断防重试风暴；TPM / RPM 令牌桶 + 租户公平；受限数据路由硬约束；首 token 超时与出 token 后不重试。"
+   },
+   {
+    "lvl": "Staff",
+    "t": "算出 4 万条同时在线的流式连接决定网关形态；所有省钱手段都带「出错时的刹车」——影子评估 + 自动关闭；对冲和语义缓存都先问「真的需要吗」再设比例上限；合规 fail closed 且用金丝雀证明它是活的；任务级预算和循环检测、结构化错误喂回 agent；备用要预热、容灾要演练。"
+   }
+  ]
+ },
+ "choices": {
+  "c_iface": {
+   "q": "怎么给调用方提供统一接口？",
+   "bad": {
+    "t": "透传：各家 provider 的接口原样暴露",
+    "why": "调用方代码里到处是 provider 判断；换模型要改代码；每个团队各自处理错误码和流式差异，一个 provider 改接口所有团队一起改。"
+   },
+   "good": {
+    "t": "适配成 OpenAI 兼容格式，字段一一翻译",
+    "why": "换模型只改 model 字段，SDK 现成可用。但各家能力不对等：某模型不支持某种工具格式、max_tokens 上限不同，翻译后悄悄丢了能力，调用方不知道。"
+   },
+   "great": {
+    "t": "适配层 + 每个 Deployment 的能力声明，路由按能力过滤，请求了不支持的能力就明确报错",
+    "why": "错误码、流式分片、usage 字段统一映射；能力声明含工具格式、上下文窗口、最大输出、JSON schema；过滤后无候选 → 明确失败，不乱试。"
+   },
+   "pick": "统一接口不是抹平差异，是让差异可见、可被路由器处理。"
+  },
+  "c_stream": {
+   "q": "流式响应在网关这一层怎么处理？",
+   "bad": {
+    "t": "网关收完整段响应再转给调用方",
+    "why": "TTFT 变成总时长（300 token × 40ms = 12 秒）；网关要缓冲整段，4 万条连接 × 几 KB 内存；超时更容易先到。"
+   },
+   "good": {
+    "t": "边收边转发（透传 SSE）",
+    "why": "TTFT 不被拖慢。但调用方断开后没有取消 provider 请求，白白生成白白付费；最后的 usage 帧要特殊处理才能结算。"
+   },
+   "great": {
+    "t": "透传 + 断开即取消 + 最后 usage 帧结算 + 两种超时（首 token / chunk 间）+ 已出 token 后不透明重试",
+    "why": "关闭代理缓冲；连接用 HTTP/2 长连接池复用；40,000 条流按每实例 5,000 条估 12–16 个实例；出过 token 的失败返回明确的错误帧。"
+   },
+   "pick": "流式不是体验问题：取消语义和重试边界直接决定钱和正确性。"
+  },
+  "c_budget": {
+   "q": "租户的预算怎么扣、超了怎么办？",
+   "bad": {
+    "t": "事后统计，超了直接返回错误",
+    "why": "高峰期同时在途的请求都看到「还剩 1 亿」，一起放行，超支几千万；超了之后线上业务直接 500。"
+   },
+   "good": {
+    "t": "预扣 + 结算，超了拒绝",
+    "why": "不会超支了。但一刀切：到 100% 线上客服也被拒，业务事故比多花一点钱严重得多。"
+   },
+   "great": {
+    "t": "预扣 + 结算 + 梯度降级（告警 → 换便宜模型 / 缩 max_tokens → 低优先级排队 → 高优先级透支入账）+ X-Degraded 头",
+    "why": "Redis Lua 原子预扣；max_tokens 设上限避免占额度；多 region 最终一致、允许小幅超支（< 1%）；降级不静默。"
+   },
+   "pick": "超预算是一个业务决策，不是一个错误码：谁该先被降级，要事先定好。"
+  },
+  "c_attr": {
+   "q": "成本怎么按团队和功能出账？",
+   "bad": {
+    "t": "只按 API key（租户）统计",
+    "why": "只知道「A 团队花了 100 万」，不知道是线上机器人还是实验脚本；无法优化，也无法问责。"
+   },
+   "good": {
+    "t": "要求调用方传 feature 头，按头统计",
+    "why": "能到功能粒度。但没有强制，大量请求没带头；provider 调价后历史账单被改；缓存命中的节省看不出来。"
+   },
+   "great": {
+    "t": "强制 X-Feature，缺失归 unknown 并周报；每条记录写 price_at_call 和 cached_tokens；Kafka → ClickHouse 预聚合",
+    "why": "出账 = 一个查询；调价不改历史；能看到每个 feature 的缓存命中率和降级占比，知道优化对不对；先按成本排序，只优化占 70% 的那几个。"
+   },
+   "pick": "不能归因的成本是无法优化的成本。"
+  },
+  "c_route": {
+   "q": "怎么决定一个请求走大模型还是小模型？",
+   "bad": {
+    "t": "全部走大模型 / 固定映射",
+    "why": "成本最高；或者每个 feature 写死用哪个模型，调用方不知道哪个够用，也不会随模型更新调整。"
+   },
+   "good": {
+    "t": "按规则或分类器判断难度，选模型",
+    "why": "一次决定，延迟小。但分类器错了就整个请求用错模型；难度判断本身常常不准；省了钱却看不到质量损失。"
+   },
+   "great": {
+    "t": "规则优先 + 分类器 + 级联（小模型先答，不自信再升级），偏保守，配影子评估和自动关闭",
+    "why": "高风险租户 / feature 用规则固定大模型；分类器看「漏判难题」比例而非总准确率；不确定走大模型；质量差超阈值自动停用规则。"
+   },
+   "pick": "路由错的代价是不对称的：宁可多花钱，不要悄悄答错。"
+  },
+  "c_cache": {
+   "q": "缓存怎么做？语义缓存值得吗？",
+   "bad": {
+    "t": "所有请求按语义相似度缓存，阈值调低一点命中率更高",
+    "why": "「取消订单」和「取消订阅」被当成同一个问题；不同租户的内容可能互相命中，是数据泄露；个人数据和实时状态的请求被缓存。"
+   },
+   "good": {
+    "t": "精确缓存 + 语义缓存，按租户隔离，设较高阈值",
+    "why": "风险小了很多。但没有区分哪些请求不能缓存；阈值是拍的；没有人在持续测误命中率。"
+   },
+   "great": {
+    "t": "精确缓存 + 规范化 + provider 前缀缓存先上；语义缓存默认关，只对评估过误命中率 < 0.5% 的 feature 开，命中后做实体校验，带 TTL，持续抽样复核",
+    "why": "不缓存：含个人数据、实时状态、有工具调用或副作用的请求；缓存键带租户；先看规范化后精确命中率，< 3% 就不做语义缓存。"
+   },
+   "pick": "缓存的第一原则是不出错：先吃零风险的收益，有风险的收益要带着度量上。"
+  },
+  "c_hedge": {
+   "q": "延迟尾巴很长，要不要做对冲请求（hedging）？",
+   "bad": {
+    "t": "所有请求都发两份，谁快用谁",
+    "why": "成本翻倍，还把 provider 的 TPM 配额占掉一倍，更容易触发 429，反而让尾延迟更差。"
+   },
+   "good": {
+    "t": "超时后重试到另一个 provider",
+    "why": "只在超时后才动作，等待时间已经很长；已经出过 token 的流不能重试。"
+   },
+   "great": {
+    "t": "只对延迟敏感且 p99 ≫ p50 的 interactive 请求，在 p95 的 TTFT 后发第二份，谁先出字用谁并取消另一个；对冲量占比设上限（≤ 3%）；看获胜率",
+    "why": "借鉴 The Tail at Scale：很小的额外流量换来很大的尾延迟改善；但 LLM 请求不便宜，所以要按类型开、按比例封顶、用获胜率判断值不值。"
+   },
+   "pick": "对冲是用钱买尾延迟：先确认尾巴是偶发卡顿而不是请求本身就慢。"
+  },
+  "c_prefix": {
+   "q": "输入 token 占大头，怎么省？",
+   "bad": {
+    "t": "每一轮都把完整的系统提示 + 工具定义 + 历史发过去，变量放在最前面",
+    "why": "同一份 2k 的系统提示每轮重发；时间戳放开头，前缀每次都变，provider 的前缀缓存永远命不中。"
+   },
+   "good": {
+    "t": "把稳定内容放前面，让 provider 前缀缓存命中",
+    "why": "命中的输入按更低价格计费，首 token 也更快。但没人检查调用方是否真的放对了；相似前缀被打散到不同 provider，各家都冷启动。"
+   },
+   "great": {
+    "t": "前缀稳定性检查 + 同会话前缀亲和路由 + cached_tokens 归因 + 低频长前缀按 TTL 保温（算过账才做）+ 先优化占 70% 成本的 feature",
+    "why": "报告每个 feature 的前缀重复率；注意最小可缓存长度；统计命中才知道有没有效；不逐个优化 100 个 feature。"
+   },
+   "pick": "省输入 token 的最大杠杆是让重复的部分长得一模一样。"
+  },
+  "c_loop": {
+   "q": "agent 循环调用模型把预算烧光，怎么防？",
+   "bad": {
+    "t": "只有租户级月预算",
+    "why": "一个 agent 因为工具报错一小时调 3,000 次、6,000 万 tokens，月底才有人发现；预算耗尽后其他正常业务一起被降级。"
+   },
+   "good": {
+    "t": "给每个请求设 max_tokens 和调用频率上限",
+    "why": "挡住了单次失控。但一个任务里几十次合理的调用累加起来的总量没人管；循环里每次请求都很「正常」。"
+   },
+   "great": {
+    "t": "任务级预算（X-Task-Id）+ 循环检测（相同输入哈希重复）+ 结构化错误让 agent 收尾 + 异常消费告警 + 转人工",
+    "why": "超限返回 task_budget_exceeded（不是 500），带说明让模型总结进展而不是继续重试；相同请求 ≥ 3 次判疑似循环；feature 小时花费超过历史同期 5 倍自动降级。"
+   },
+   "pick": "agent 的成本单位是「一次任务」，不是「一次调用」。"
+  },
+  "c_guard": {
+   "q": "路由和缓存让答案变差，怎么发现？",
+   "bad": {
+    "t": "只看成本和延迟曲线",
+    "why": "成本曲线越来越好看，质量在悄悄掉；没有任何报错，要等用户投诉才知道。"
+   },
+   "good": {
+    "t": "上线前在评测集上测一次",
+    "why": "能挡住明显的问题。但线上流量分布会变；缓存误命中和路由误判是持续发生的，一次性评测覆盖不了。"
+   },
+   "great": {
+    "t": "影子评估（1–2% 流量并行跑基线）+ 缓存命中样本重新生成比对 + 按分组看用户信号 + 路由器漏判难题比例 + 恶化自动关闭规则",
+    "why": "把省钱手段当成被评测的模型；开关可按租户 / feature 关，热更新；差异最大的样本转人工；分类器每周用新标注复核。"
+   },
+   "pick": "每一个省钱的功能，都要自带一个检测它出错的功能。"
+  },
+  "c_fail": {
+   "q": "provider 出故障，怎么切走又不让情况更糟？",
+   "bad": {
+    "t": "失败就立刻重试，调用方和网关各重试 3 次",
+    "why": "一个失败放大成 9 次请求，3,000 req/s 的 30% 失败会再多出约 8,000 请求 / 秒打向挣扎的 provider，它无法恢复，而且所有租户一起变慢。"
+   },
+   "good": {
+    "t": "熔断 + 切备用 provider",
+    "why": "不再打故障的一方。但没有重试预算时，故障前后的瞬间仍可能放大；备用的配额没提前准备，切过去立刻被打爆。"
+   },
+   "great": {
+    "t": "重试预算（≤ 10%，单层重试）+ 按错误类型的熔断与半开探测 + 质量梯度降级 + 备用预热 + bulkhead + 准入控制 + 季度演练",
+    "why": "429 / 5xx / 慢分别处理；结构化错误（retryable、retry_after）喂回 agent；备用平时有流量；演练验证 30 秒内切换。"
+   },
+   "pick": "容灾最容易做错的地方是重试：保护 provider，也是保护你自己。"
+  },
+  "c_rate": {
+   "q": "provider 有 TPM / RPM 限制，怎么限流排队？",
+   "bad": {
+    "t": "不管，被 429 了再重试",
+    "why": "撞墙后一起重试，429 更多；一个大租户占满额度，其他人的请求全被拒；max_tokens 开太大时限额被预估占满。"
+   },
+   "good": {
+    "t": "全局令牌桶，按 TPM / RPM 限流，超了拒绝",
+    "why": "不撞 provider 了。但一个租户仍然能占满全局桶；超了直接拒绝没有利用排队平滑；估算不准。"
+   },
+   "great": {
+    "t": "两级令牌桶（容量 90%，批量领取）+ 预扣 / 退还 + 优先级队列平滑排队 + 租户保底加共享池的加权公平（按 token）+ 收到 429 用 AIMD 降速 + 多账号按剩余配额加权",
+    "why": "interactive 优先于 batch；排队有上限，等不到就降级；监控预扣 / 实际 > 1.3 提醒调小 max_tokens；使用率 > 80% 提前告警。"
+   },
+   "pick": "限流要在成本的单位（token）上算，并且要有保底，而不是平均分。"
+  },
+  "c_dlp": {
+   "q": "怎么保证受限数据不发给外部 provider？",
+   "bad": {
+    "t": "相信调用方声明的数据级别",
+    "why": "一个团队声明 public，prompt 里却有用户手机号；声明错了没有第二道防线，数据发出去就收不回来。"
+   },
+   "good": {
+    "t": "调用方声明 + 网关内容检测（正则 + NER）脱敏",
+    "why": "有了第二道。但检测会漏；检测超时 / 失败时怎么处理没有定；备用 provider 可能在故障时被临时选中，不满足合规。"
+   },
+   "great": {
+    "t": "租户默认级别为主防线 + DLP 为补充 + 路由候选集硬约束 + fail closed + 出口只走网关 + 审计 + 金丝雀证明检测是活的",
+    "why": "restricted 数据候选集里根本没有外部 deployment，降级也不会降到外部；备用按数据级别过滤；缓存、embedding、日志都按同级处理；任何命中 P0。"
+   },
+   "pick": "合规宁可不可用，也不可泄露：不确定就按更严的处理。"
+  }
+ },
+ "diagram": {
+  "w": 1040,
+  "h": 620,
+  "nodes": [
+   {
+    "id": "app",
+    "label": "调用方",
+    "sub": "应用 / agent",
+    "x": 80,
+    "y": 320,
+    "kind": "actor",
+    "info": "公司各团队的应用和 agent。拿一个团队 API key，用 OpenAI 兼容接口；通过 X-Feature、X-Data-Class、X-Task-Id 头声明功能、数据级别和任务；响应头里能看到 X-Gateway-Model、X-Cache、X-Degraded。"
+   },
+   {
+    "id": "gw",
+    "label": "接入网关",
+    "sub": "认证 · 预扣",
+    "x": 280,
+    "y": 320,
+    "kind": "svc",
+    "info": "无状态，约 12–16 个实例（每实例约 5,000 条流）。认证→租户；检查 max_tokens 上限；预扣预算；查缓存；流式边收边转，调用方断开立刻取消上游。"
+   },
+   {
+    "id": "bud",
+    "label": "预算服务",
+    "sub": "Redis · 原子",
+    "x": 280,
+    "y": 150,
+    "kind": "db",
+    "info": "字段: tenant, period, limit_tokens, reserved, settled, degrade_policy(阶梯), task_id→task_budget(tokens, calls)。Lua 原子预扣；多 region 各领额度块，最终一致。"
+   },
+   {
+    "id": "cache",
+    "label": "缓存",
+    "sub": "精确 · 语义",
+    "x": 280,
+    "y": 490,
+    "kind": "db",
+    "info": "key 含 tenant（绝不跨租户）。精确缓存: hash(请求规范化 + 参数)；语义缓存: embedding + 高阈值 + 实体校验，默认关，按 feature 开。字段: tenant, key, response, ttl, data_class。受限数据只放自建存储。"
+   },
+   {
+    "id": "dlp",
+    "label": "合规层",
+    "sub": "分级 · DLP",
+    "x": 490,
+    "y": 320,
+    "kind": "svc",
+    "info": "按租户默认级别 + 调用方声明确定数据级别（不低于默认）；对发往外部的请求做 DLP（规则 + NER），命中则拒绝 / 脱敏 / 强制自建；不确定按更严处理（fail closed）。"
+   },
+   {
+    "id": "rtr",
+    "label": "路由器",
+    "sub": "难度 · 健康",
+    "x": 730,
+    "y": 320,
+    "kind": "svc",
+    "info": "候选 = 能力过滤 ∩ 数据级别允许 ∩ 健康。规则优先，其次分类器 / 级联（小模型先答，不自信再升级），偏保守；同会话前缀亲和；读 mon 的健康信号摘除；影子评估抽样。"
+   },
+   {
+    "id": "cfg",
+    "label": "路由配置",
+    "sub": "热更新 · 灰度",
+    "x": 730,
+    "y": 150,
+    "kind": "db",
+    "info": "字段: logical_model, deployments[(provider, model, price, tpm, rpm, capabilities, allowed_data_class)], policy, switches(按租户 / feature 可关)。变更走灰度和回滚。"
+   },
+   {
+    "id": "pool",
+    "label": "出站调度",
+    "sub": "限流 · 熔断",
+    "x": 730,
+    "y": 490,
+    "kind": "svc",
+    "info": "每个 deployment: 两级令牌桶（TPM/RPM，容量 90%）、租户公平优先级队列、独立连接池（bulkhead）、首 token / chunk 间超时、重试预算 ≤10%、熔断 + 半开、受限对冲（≤3%）。"
+   },
+   {
+    "id": "pa",
+    "label": "外部 Provider A",
+    "sub": "多账号 · 多 key",
+    "x": 960,
+    "y": 330,
+    "kind": "gpu",
+    "info": "外部大模型 API。有 TPM / RPM 限额，返回 429 + Retry-After。只用于有企业协议且数据级别允许的请求。"
+   },
+   {
+    "id": "pb",
+    "label": "外部 Provider B",
+    "sub": "备用 · 预热",
+    "x": 960,
+    "y": 450,
+    "kind": "gpu",
+    "info": "备用 provider。平时有少量预热流量（验证配额和可用）。只允许 public / internal 中其企业协议覆盖的级别。"
+   },
+   {
+    "id": "self",
+    "label": "自建集群",
+    "sub": "vLLM · 开源模型",
+    "x": 960,
+    "y": 570,
+    "kind": "gpu",
+    "info": "自建开源模型，OpenAI 兼容接口。restricted 数据唯一可去处；也是外部都故障时的最后备用（仅限允许的数据级别）。推理侧细节见 a1。"
+   },
+   {
+    "id": "bus",
+    "label": "用量事件",
+    "sub": "Kafka",
+    "x": 490,
+    "y": 490,
+    "kind": "queue",
+    "info": "每次调用结束异步发一条 usage record: tenant, feature, task_id, deployment, input/output/cached_tokens, price_at_call, cache_outcome, latency, status, degraded。不在关键路径上。"
+   },
+   {
+    "id": "cost",
+    "label": "成本归因",
+    "sub": "ClickHouse",
+    "x": 490,
+    "y": 580,
+    "kind": "db",
+    "info": "按 team × feature × model × 天 预聚合。出账、异常消费检测（小时花费 > 同期 5 倍）、前缀缓存命中率、降级占比都从这里查。"
+   },
+   {
+    "id": "mon",
+    "label": "监控告警",
+    "sub": "健康 · 质量",
+    "x": 490,
+    "y": 150,
+    "kind": "svc",
+    "info": "每个 deployment 的成功率、TTFT、429 率、重试比例、熔断状态；影子评估的质量差；金丝雀（合规 / 缓存隔离）。喂路由器做摘除；质量恶化自动关闭对应路由 / 缓存规则。"
+   }
+  ]
+ },
+ "followups": [
+  {
+   "tag": "原理",
+   "q_zh": "流式响应里 TTFT 和总时长有什么区别？网关怎么处理流式、超时和取消？",
+   "q_en": "What is the difference between time to first token and total duration in streaming, and how does the gateway handle streaming, timeouts and cancellation?",
+   "zh": "**两个指标**\n- **TTFT**：从请求发出到第一个 token 出来。对话类用户盯着屏幕等第一个字，最敏感。主要由排队 + prefill 决定。\n- **总时长**：到整段输出结束。批处理和 agent 的中间步骤（代码要等完整 JSON）更关心。由输出长度 × 每 token 时间决定。\n\n假设：输出 300 token，每 token 40ms → 总时长 12 秒。流式的价值是用户 0.8 秒就看到第一个字，而不是 12 秒后才看到全部。\n\n**网关处理流式的规则**\n1. **边收边转**：收到 provider 的第一个 chunk 就转给调用方，不缓冲整段。关掉反向代理的缓冲（否则 TTFT 会变成总时长）。\n2. **连接数是主要成本**：峰值 5,000 req/s × 8 秒 = 约 40,000 条同时在线的流，每条两个 socket。网关几乎不做计算，瓶颈是连接和内存。\n3. **断开即取消**：调用方断开，网关立刻取消对 provider 的请求。否则这条生成会跑到 max_tokens，白花钱，还占 provider 的并发。\n4. **最后一帧 usage**：结算靠它；如果流中途断了没收到 usage，要用已转发的 token 数估算，或者向 provider 查用量，保证账不丢。\n\n**两种超时**，别只设一个\n- **首 token 超时**（比如 8 秒）：一直没出字，认为卡住，可以重试或切 provider；\n- **chunk 间超时**（比如 15 秒）：出过字之后中间停了，说明流死了；\n- 加一个总时长上限（按 max_tokens 估）。\n\n**重试的边界：有没有向调用方发出过 token**\n- 没发出过：透明重试到别的 deployment，调用方只觉得 TTFT 慢了一点；\n- 已发出：**不能透明重试**（换个 provider 重新生成，前半句和后半句可能对不上）。返回一个明确的错误帧，带已发送 token 数，让调用方决定：聊天可以让用户重发，agent 可以重跑这一步。\n\n**对比**：非流式 = 简单但用户等 12 秒；流式 = 体验好，但要管连接数、取消、超时、重试边界。",
+   "en": "Two metrics. Time to first token runs from request to the first token and matters most for chat, where users stare at the screen waiting for the first word, and it's mainly queueing plus prefill. Total duration is until the output ends, and matters for batch and agent intermediate steps where code waits for complete JSON, and it's output length times time per token. Say 300 tokens at 40 milliseconds each is 12 seconds total. The value of streaming is that the user sees the first word in 0.8 seconds, not everything after 12.\n\nRules for the gateway handling a stream. First, forward as it arrives: pass the first chunk on as soon as the provider sends it, don't buffer the whole response, and turn off reverse-proxy buffering, otherwise first-token time becomes total duration. Second, connection count is the main cost: 5,000 requests a second times 8 seconds is about 40,000 concurrent streams, two sockets each, and the gateway computes almost nothing, so the bottleneck is connections and memory. Third, cancel on disconnect: when the caller disconnects the gateway cancels the provider request immediately, otherwise generation runs to max tokens, wasting money and holding the provider's concurrency. Fourth, the final usage frame drives settlement, and if a stream breaks without usage, we estimate from tokens forwarded or query provider usage so the bill isn't lost.\n\nUse two timeouts, not one. A first-token timeout, say 8 seconds: if no text appears we assume it's stuck and can retry or switch provider. A chunk-gap timeout, say 15 seconds: after text started and then paused, the stream is dead. Plus a total cap estimated from max tokens.\n\nThe retry boundary is whether any token has been sent to the caller. If none has, retry transparently on another deployment and the caller only sees a slower first token. If some have, we can't retry transparently, since a fresh generation on another provider may not continue the earlier half sentence. We return an explicit error frame with the number of tokens sent, and the caller decides: a chat user can resend, an agent can rerun the step.\n\nIn short, non-streaming is simple but the user waits 12 seconds, and streaming gives a better experience but means managing connection counts, cancellation, timeouts and the retry boundary."
+  },
+  {
+   "tag": "设计",
+   "q_zh": "预扣预算具体怎么做？超预算时为什么要降级而不是报错？",
+   "q_en": "How does budget reservation work in detail, and why degrade instead of erroring when a tenant is over budget?",
+   "zh": "**为什么要预扣**\n假设：A 团队本月预算 10 亿 tokens，已用 9.9 亿，剩 1 亿。高峰期同时有 500 个在途请求，每个最多能用 4,000 + 2,000 = 6,000 tokens。\n- 事后统计：这 500 个请求都在开始时看到「还剩 1 亿」，全部放行。如果每个都用满，一共 300 万，没问题。但换个场景：剩 100 万，500 个请求一共可能用 300 万，超支 200 万。规模放大到全公司就是几千万。\n- 预扣：请求进来先冻结 `输入估算 + max_tokens`（Redis Lua 脚本原子地检查并扣减），冻结不成功就进入降级。结束后用真实 usage 结算，多冻结的退回。这样「已承诺的总量」永远不超过预算。\n\n**预扣的副作用和处理**\n- max_tokens 开大了，预算和 provider 的 TPM 配额被白白占着。网关：给每个租户设 max_tokens 上限；统计「实际输出 / max_tokens」，比例低于 10% 的提醒调小。\n- 估算输入：用 tokenizer 估；没有就按字符数 / 4 加余量；结算时按真实值纠正。\n- 请求失败 / 被取消：必须把冻结的退回（用超时兜底，防止泄漏：冻结记录带 TTL）。\n\n**超预算：为什么不是报错**\n线上客服机器人用了 100% 预算，直接 500，客户的会话失败了 —— 业务事故远大于多花一点钱。所以是**梯度**：\n1. 80%：告警给 owner；\n2. 100%：**降级**：`smart → fast`（换便宜的模型）、缩小 max_tokens、关闭低优先级的 feature（按 X-Feature 分级）；\n3. 超过硬上限：低优先级排队 / 拒绝；高优先级继续，但记入「透支」池，管理员事后处理。\n\n**降级要告诉调用方**：响应头 `X-Degraded: budget`。agent 框架看到之后可以选择：接受更便宜模型的答案，或者缩小任务。静默降级会让调用方困惑「为什么今天答得变差了」。\n\n**多 region 的一致性**：每个 region 先领一块额度（比如预算的 20%），用完再向中心补。允许小幅超支（目标 < 1%），换来不跨 region 同步。\n\n**对比**：事后统计 = 会超支；预扣 + 直接拒绝 = 不超支但线上事故；预扣 + 梯度降级 = 不超支，也不让关键业务停摆。",
+   "en": "Why reserve. Say team A has a monthly budget of 1 billion tokens, has used 990 million, and has 100 million left. At peak there are 500 in-flight requests, each able to use up to 4,000 plus 2,000, 6,000 tokens. With after-the-fact accounting all 500 see 100 million left on arrival and all pass. If each uses its full amount it's 3 million total, fine here, but in another scenario with only 1 million left, 500 requests could use 3 million, overspending by 2 million, and scaled to the whole company it's tens of millions. With reservation, a request first freezes input estimate plus max tokens, with a Redis Lua script checking and deducting atomically, and if the freeze fails it goes to degradation. After completion we settle against real usage and refund the excess. So committed totals never exceed the budget.\n\nSide effects and handling. An oversized max tokens ties up budget and provider TPM for nothing, so the gateway caps max tokens per tenant and tracks actual output over max tokens, nudging callers below 10 percent to lower it. Input estimation uses a tokenizer, or characters over four with margin, corrected at settlement. For failed or cancelled requests, the freeze must be refunded, with a timeout as a backstop against leaks, since freeze records carry a TTL.\n\nWhy not error when over budget. If the live support bot used up its budget and returns 500, customers' sessions fail, a business incident far worse than spending a bit more. So it's a ladder. At 80 percent, alert the owner. At 100 percent, degrade: switch smart to fast, a cheaper model, shrink max tokens, and turn off low-priority features by feature header. Beyond a hard cap, low priority queues or is rejected, while high priority continues but is booked to an overdraft pool for an admin to handle later.\n\nDegradation is visible: the response header says degraded due to budget, so an agent framework can accept the cheaper answer or shrink the task. Silent degradation leaves callers puzzled about why answers got worse today.\n\nFor multi-region consistency, each region first takes a slice, say 20 percent of the budget, and refills from the center when used. We allow small overspend, target under 1 percent, in exchange for no cross-region synchronization. To compare: after-the-fact accounting overspends, reserve plus hard reject doesn't overspend but causes production incidents, and reserve plus a graded ladder avoids overspend without stopping critical business."
+  },
+  {
+   "tag": "取舍",
+   "q_zh": "路由用分类器还是级联？路由错了代价是什么？",
+   "q_en": "Should routing use a classifier or a cascade, and what does a wrong routing decision cost?",
+   "zh": "**三种做法**\n\n**1. 规则**：按租户 / feature / 输入长度写死。简单、可解释、零额外延迟。适合高风险业务（法务、金融）直接固定大模型。缺点：粒度粗，不随请求难度变化。\n\n**2. 分类器（先判难度再选模型）**\n- 用一个小模型或轻量模型看请求，输出「简单 / 困难」，再选模型；\n- 优点：只调用一个答题模型，成本和延迟可预测；\n- 缺点：**判断发生在看到答案之前**，只能凭问题长相猜。难度不好判：问题很短但很难（「证明这个不等式」），问题很长但很简单（长文摘要）。\n- 评测它：不看总体准确率，看**漏判难题的比例**（难题判成简单）。要压得很低，宁可多把简单的判成困难。\n\n**3. 级联（cascade）**\n- 先用小模型答，再判断答案「够不够好」（小模型自己给置信度、或者一个验证器、或者规则校验输出格式）；不够好就升级到大模型。思路来自 FrugalGPT 一类的工作，论文报告在一些任务上大幅降本。\n- 优点：判断发生在**看到答案之后**，信息更多。\n- 缺点：升级的请求付了两次钱，延迟也是两段相加（小模型一次 + 大模型一次）；而且「够不够好」的判断依赖模型的置信度，模型常常**很自信地答错**。\n- 流式场景尤其难：小模型已经开始往外吐 token 了，怎么升级？通常要等小模型完整答完并校验，再决定要不要重答。所以级联更适合**非流式 / 后台 / agent 中间步骤**，不适合要流式的聊天。\n\n**怎么选**（我的做法）\n- 高风险 feature：规则固定大模型。\n- 流式聊天：**分类器**（只有一次调用，保住 TTFT）+ 偏保守。\n- 后台批处理、agent 内部的结构化步骤：**级联**，有格式校验 / 规则验证器，升级比例可观测。\n\n**路由错了的代价**（要用数字说）\n假设：小模型分流 60%，成本 0.1×；其中 8% 实际需要大模型。\n- 全体里 4.8% 的请求答案变差；\n- 如果用级联补救：这 8% 里能被验证器抓到的（假设 70%）会升级，多付一次小模型 + 大模型；抓不到的 30% 仍然是错的，约 1.4% 的总请求；\n- 把「答错一次」折成钱：客服场景一次错误可能带来重复咨询、转人工、投诉；每次的代价可能是节省成本的几十倍。所以路由的目标函数不是「省最多」，是**在质量损失 ≤ 阈值的前提下省**。\n\n**护栏**：影子评估对比大模型答案；质量恶化自动关闭规则；不确定时走大模型。\n\n**对比**：规则 = 稳但粗；分类器 = 一次调用、快，但事前猜；级联 = 事后验证、更准，但贵且难流式。",
+   "en": "Three approaches. Rules: hard-coded by tenant, feature or input length. Simple, explainable, zero extra latency, and fine for high-risk business like legal or finance, fixed on the big model. The downside is coarse granularity, it doesn't vary with request difficulty.\n\nA classifier decides difficulty first and then picks the model. A small or lightweight model looks at the request and outputs easy or hard, then we choose. The benefit is only one answering model is called, so cost and latency are predictable. The downside is that the judgment happens before seeing an answer, guessing from how the question looks. Difficulty is hard to judge: a short question can be very hard, prove this inequality, and a long one very easy, summarize this long text. Evaluate it not by overall accuracy but by the rate of missed hard problems, hard classified as easy, which must be very low, even at the cost of classifying more easy ones as hard.\n\nA cascade first answers with the small model, then judges whether the answer is good enough, through the small model's own confidence, a verifier, or rule checks on output format, and escalates to the big model if not. The idea comes from work like FrugalGPT, which reports large cost reductions on some tasks. The benefit is that the judgment comes after seeing the answer, with more information. The downsides: escalated requests pay twice and their latency is two stages added, and the good-enough judgment relies on model confidence, and models are often confidently wrong. Streaming is especially hard: the small model has already started emitting tokens, so how do we escalate? Usually we wait for the small model to finish and verify before deciding to redo, so cascades suit non-streaming, background, or agent intermediate steps, not streaming chat.\n\nHow I'd choose: high-risk features use rules fixed on the big model; streaming chat uses a classifier, one call, which protects first-token time, with a conservative bias; background batch and structured agent-internal steps use a cascade, with format validation or rule verifiers and an observable escalation ratio.\n\nThe cost of wrong routing, in numbers. Say the small model takes 60 percent of requests at 0.1 times the cost, and 8 percent of those actually need the big model. That's 4.8 percent of all requests with worse answers. With a cascade as a remedy, say a verifier catches 70 percent of that 8 percent, those escalate and pay for a small plus a big call, while the 30 percent not caught stay wrong, about 1.4 percent of total requests. Converting one wrong answer into money: in support, one error can mean repeat contacts, handoff to a human, a complaint, perhaps tens of times the savings. So the objective isn't saving the most, it's saving subject to quality loss under a threshold.\n\nGuardrails: shadow evaluation against big-model answers, automatic rule shutoff on quality degradation, and use the big model when unsure. In short: rules are stable but coarse, a classifier is one call and fast but guesses beforehand, and a cascade verifies afterward and is more accurate but costly and hard to stream."
+  },
+  {
+   "tag": "取舍",
+   "q_zh": "语义缓存的阈值怎么定？哪些请求绝对不能缓存？",
+   "q_en": "How do you set the semantic cache threshold, and which requests must never be cached?",
+   "zh": "**语义缓存的原理**：把请求变成 embedding，在历史请求里找最相似的；相似度超过阈值就直接返回当时的答案。\n\n**为什么阈值很难定**\n- embedding 的相似度反映的是**主题接近**，不是**答案相同**。\n- 「怎么取消订单」vs「怎么取消订阅」：相似度可能 0.9 以上，答案完全不同。\n- 「2024 年的退款政策」vs「2025 年的退款政策」：几乎一样，答案相反。\n- 不同 embedding 模型的相似度分布不一样，所以**别抄别人的阈值**（比如「0.85」）。\n\n**怎么定（用数据，不拍脑袋）**\n1. 从真实流量里抽一批**请求对**（比如 2,000 对，覆盖不同相似度区间）；\n2. 人工 / LLM judge 标注「这两个请求的**正确答案是否可以互换**」；\n3. 画「阈值 → 误命中率 / 命中率」曲线；\n4. 选**误命中率 < 0.5%** 的最低阈值（目标是业务能接受的误命中，比如 0.5%），那个阈值下的命中率就是收益上限；\n5. 如果这个阈值下命中率 < 3%，**就不值得做**。\n- 阈值要**按 feature 定**（FAQ 类可以宽，政策类要严），并且**持续监控**：线上抽样重新生成答案对比。\n\n**命中后的二次校验**（把误命中再压低）\n- **实体一致**：请求里的数字、人名、日期、ID 必须完全相同；\n- **轻量判断**：让一个小模型回答「这个缓存的答案是否直接回答了当前的问题」（成本比重新生成低得多）；\n- **范围**：key 里带租户、模型、系统提示的哈希，绝不跨租户命中。\n\n**绝对不能缓存的请求**\n1. **含个人数据**的（缓存里存了别人的信息，命中就泄露）；\n2. **依赖实时状态**的：今天天气、订单状态、库存、当前时间 —— 缓存的答案马上就过期；\n3. **有工具调用 / 有副作用**的：缓存的答案可能是「已退款成功」，下一个请求不该看到；\n4. **高 temperature、需要多样性**的（创作、头脑风暴）；\n5. **含用户相关变量的系统提示**（同样的问题，对不同用户答案本来就不同）；\n6. **多轮对话的后半段**（答案依赖前文，相似的最后一句话没有意义）；\n7. **`restricted` 数据级别**的，或者必须放到自建存储里。\n\n**适合的场景**：FAQ、客服高频问题、文档问答，问法有变化但答案稳定的**无状态问答**。\n\n**对比**：阈值低 = 命中率高、答案错；阈值高 = 安全、命中少；加实体校验 + 按 feature + 持续抽检 = 在可接受误命中下拿到收益。",
+   "en": "How it works: turn the request into an embedding, find the most similar historical request, and if similarity exceeds a threshold return that old answer directly.\n\nWhy the threshold is hard. Embedding similarity reflects topical closeness, not identical answers. How do I cancel an order versus how do I cancel a subscription may have similarity above 0.9 and completely different answers. The 2024 refund policy versus the 2025 refund policy are nearly identical and have opposite answers. Different embedding models have different similarity distributions, so don't copy someone else's threshold such as 0.85.\n\nHow to set it, with data rather than a guess. First, sample request pairs from real traffic, say 2,000 pairs across the similarity range. Second, have humans or an LLM judge label whether the correct answers for the two requests are interchangeable. Third, plot threshold against false-hit rate and hit rate. Fourth, pick the lowest threshold with a false-hit rate under 0.5 percent, or whatever the business tolerates, and the hit rate at that threshold is the ceiling of the benefit. Fifth, if the hit rate at that threshold is under 3 percent, it's not worth building. Thresholds are per feature, looser for FAQs and stricter for policy, and continuously monitored by sampling online and regenerating answers to compare.\n\nA second check after a hit, to push false hits down further: entity consistency, where numbers, names, dates and ids in the request must match exactly; a lightweight judgment, asking a small model whether the cached answer directly answers the current question, much cheaper than regenerating; and scope, where the key includes tenant, model and a hash of the system prompt, never hitting across tenants.\n\nRequests that must never be cached. One, those containing personal data, since a hit would leak someone else's information. Two, those depending on live state: today's weather, order status, inventory, current time, where the cached answer is stale immediately. Three, those with tool calls or side effects: the cached answer might say refund succeeded, which the next request shouldn't see. Four, high-temperature requests wanting variety, like creative writing and brainstorming. Five, those whose system prompt includes user-specific variables, where the same question rightly has different answers per user. Six, the later part of multi-turn conversations, where the answer depends on earlier context and a similar last sentence means nothing. Seven, restricted-class data, or anything that must stay in self-hosted storage.\n\nGood fits: FAQs, high-frequency support questions, document Q and A, stateless question answering where phrasing varies but the answer is stable. To compare: a low threshold gives high hit rate and wrong answers, a high threshold is safe with few hits, and adding entity verification, per-feature thresholds and ongoing sampling gets benefits at an acceptable false-hit rate."
+  },
+  {
+   "tag": "原理",
+   "q_zh": "provider 的 prompt caching 是怎么回事？网关怎么帮调用方吃到它？",
+   "q_en": "How does provider prompt caching work, and how does the gateway help callers benefit from it?",
+   "zh": "**原理**\n- 大模型处理输入时要对每个 token 做计算（prefill）。如果两个请求**开头一大段完全相同**（系统提示、工具定义、少样本示例、之前的对话），这一段的中间结果可以缓存起来，第二个请求直接复用，不用重算。\n- provider 把这件事做成产品功能：命中缓存的那部分输入**按更低的价格计费、而且更快（首 token 更快）**。\n- 公开资料（以各家官方文档和定价页为准）：Anthropic 的缓存读取价格约为基础输入价的 10%，缓存写入有加价，默认缓存时间 5 分钟（可选更长）；OpenAI 对足够长的提示（1,024 token 以上）自动缓存前缀，命中部分有折扣。各家还有最小可缓存长度、前缀必须**逐 token 完全一致**等规则。\n\n**所以关键是「前缀完全一致」**\n一个反例：调用方的 prompt 写成：\n`当前时间：2025-03-01 14:23:07\n你是客服助手……（2,000 token 的系统提示）\n用户问题：……`\n时间戳在最前面，**每个请求的开头都不同**，前缀缓存永远命不中。把时间戳挪到最后（或者放进用户消息里），2,000 token 的前缀就能被缓存。\n\n**网关能做的**\n1. **检查前缀稳定性**：对每个 feature，统计请求前 N 个 token 的哈希重复率；重复率低的，报告给 owner：「你们的前缀里有每次都变的内容（时间戳 / 请求 id / 用户名）」。\n2. **不重排调用方的 prompt**：网关不要擅自改 messages 顺序；但可以提供**模板化的工具**，把「稳定部分 + 变量部分」分开传。\n3. **前缀亲和路由**：缓存通常按组织 / 项目 / 区域隔离，不跨账号共享。同一个 feature 的请求要尽量落到**同一个 provider 账号 / 区域**，打散就每处都冷启动。\n4. **标记缓存断点**：对支持显式标记的 provider（需要调用方在请求里标出哪些块可以缓存），网关可以按 feature 配置自动加标记，调用方不用每个都改。\n5. **保温**：缓存有 TTL（几分钟）。低频但前缀很长的 feature，在 TTL 快到期前发一个极短的请求保温 —— **先算账**：保温的成本是否低于「过期后重新写缓存」的加价，低频到根本没有第二次请求时，保温就是浪费。\n6. **统计 cached_tokens**：provider 的 usage 里会返回缓存命中的 token 数。网关按 feature 记录 `cached_tokens / input_tokens`，写进成本归因。这是衡量优化是否生效的**唯一依据**。\n\n**一个算例**（假设，价格比用「读取约 10%」的量级）\n某 feature：每次 4,000 token 输入，其中 3,000 是稳定前缀；每天 100 万次。命中率 90% 时，3,000 × 90% = 2,700 token 按约 10% 计价 → 输入成本约降到 `1,000 + 2,700 × 0.1 = 1,270` 个 token 当量，约**降 68%**。（写入加价、TTL 过期的次数要另算。）\n\n**注意**：缓存只影响**价格和速度**，不影响答案（和语义缓存不同，没有误命中的质量风险）。所以它是**零风险的优先级最高的省钱手段**。\n\n**对比**：语义缓存 = 省整次调用，有误命中风险；provider 前缀缓存 = 省输入部分的钱和时间，输出照常生成，零质量风险。",
+   "en": "The principle: a large model computes over every input token, the prefill. If two requests share a long identical beginning, such as the system prompt, tool definitions, few-shot examples and earlier conversation, the intermediate results for that part can be cached and reused by the second request without recomputation. Providers productize this: the cached part of input is billed at a lower price and is faster, with a quicker first token. Public information, per each vendor's docs and pricing page: Anthropic bills cache reads at about 10 percent of the base input price, charges extra on cache writes, and defaults to a 5 minute cache life with longer options; OpenAI automatically caches the prefix of sufficiently long prompts, 1,024 tokens and up, with a discount on the hit part. Each also has a minimum cacheable length and a rule that the prefix must match token for token.\n\nSo what matters is an identical prefix. A counter-example: the caller's prompt starts with the current time, then a 2,000 token system prompt, then the user's question. The timestamp is at the very front, so every request begins differently and the prefix cache never hits. Move the timestamp to the end, or into the user message, and the 2,000 token prefix can be cached.\n\nWhat the gateway can do. One, check prefix stability: per feature, measure the repeat rate of a hash of the first N tokens, and for those with a low rate tell the owner that their prefix contains something that changes each time, like a timestamp, a request id or a username. Two, don't reorder the caller's prompt, the gateway shouldn't rearrange messages on its own, but it can offer a templated helper that separates stable and variable parts. Three, prefix-affinity routing: caches are usually scoped by organization, project or region and not shared across accounts, so one feature's requests should land on the same provider account or region, and scattering them makes every place start cold. Four, mark cache breakpoints: for providers that need explicit marks from the caller, the gateway can add them per feature configuration so callers don't each change code. Five, keep-warm: caches have a TTL of minutes, so for low-frequency features with very long prefixes we send a tiny request before expiry, but do the math first: the keep-warm cost must be below the surcharge to rewrite the cache, and for features so infrequent that a second request never comes, keeping warm is waste. Six, track cached tokens: the provider returns cache-hit tokens in usage, and the gateway records cached over input tokens per feature into cost attribution. That's the only evidence the optimization works.\n\nAn example, with assumptions, pricing at the order of reads about 10 percent. A feature has 4,000 input tokens per call, 3,000 of them a stable prefix, a million calls a day. At a 90 percent hit rate, 3,000 times 90 percent is 2,700 tokens billed at about 10 percent, so input cost falls to roughly 1,000 plus 270, 1,270 token equivalents, about 68 percent lower, not counting write surcharges and TTL expiries.\n\nNote that caching only affects price and speed, not the answer, unlike a semantic cache there is no false-hit quality risk. So it's the highest-priority, zero-risk way to save money. To compare: a semantic cache saves whole calls with false-hit risk, and provider prefix caching saves the money and time of the input part, with output generated as usual and no quality risk."
+  },
+  {
+   "tag": "设计",
+   "q_zh": "重试怎么设计才不会形成重试风暴？重试预算是什么？",
+   "q_en": "How do you design retries so they do not cause a retry storm, and what is a retry budget?",
+   "zh": "**重试风暴是怎么发生的**\n假设：网关对 provider A 的流量 3,000 req/s。A 变慢，30% 请求超时。\n- 网关对失败请求重试 3 次；调用方 SDK 默认又重试 3 次。一个失败最多变成 **3 × 3 = 9** 次到 A 的请求。\n- 额外流量 ≈ 3,000 × 30% × 9 ≈ **8,100 req/s**，比正常流量的两倍还多，打向一个已经在挣扎的 provider。\n- A 更慢、失败更多，重试更多 —— **正反馈**，永远恢复不了。\n\n**重试预算（retry budget）**\n- 思路来自 Google SRE 的做法：**每个请求最多重试 3 次**，并且每个客户端（这里是每个 deployment）有**重试比例预算：重试请求 ≤ 总请求的 10%**。\n- 实现：滑动窗口里统计「重试数 / 总请求数」，超过 10% 就**不再重试**，失败直接走降级路径。\n- 效果：最坏情况下放大到 1.1 倍，而不是 9 倍。故障时正常的 90% 流量仍然能被服务，只有小部分被重试。\n\n**配套规则**\n1. **只在一层重试**：要么网关重试、要么调用方重试。约定：网关重试了就在响应里告诉调用方「`X-Gateway-Retried`」，SDK 看到就不再重试；或者网关不重试，把 429 / 超时原样给调用方带 `Retry-After`。**不能两层都重试。**\n2. **只重试可重试的**：429（带退避）、5xx、超时、连接重置可以；400（参数错）、401、内容过滤拒绝 **不重试**。\n3. **指数退避 + 抖动**：第 n 次等待 `random(0, base × 2^n)`，避免所有实例同时重试；尊重 provider 的 `Retry-After`。\n4. **重试换地方**：第二次尽量换一个 deployment / 账号 / region，而不是原地再打同一个已经失败的。\n5. **超时要分级**：给每次尝试设首 token 超时，**整个请求**设总截止时间（deadline）；截止时间随请求传下去，快到了就别再重试（重试也来不及）。\n6. **已出过 token 的流不重试**（见流式那题）。\n7. **幂等性**：LLM 调用本身没有副作用（工具执行由调用方做），重试安全，代价只是多花 token。\n\n**对冲和重试的区别**：重试是「失败后再来」，对冲是「慢了就同时发第二份」。两者都吃同一个预算，所以要共用一个**总额外流量上限**。\n\n**熔断是预算的另一半**：错误率高到阈值，直接打开熔断，不再发往 A（连第一次都不发），切到备用；半开时只放少量探测。重试预算限制**放大系数**，熔断限制**目标本身**。\n\n**监控**：每个 deployment 的重试比例（贴近 10% 就是预警）、重试成功率（成功率低说明重试没用，该熔断）、被预算拒绝的重试数、熔断状态。\n\n**对比**：固定重试 3 次 = 故障时放大 3–9 倍；重试预算 = 放大有上限；预算 + 熔断 + 备用 = 不放大，还能切走。",
+   "en": "How a retry storm happens. Say the gateway sends 3,000 requests a second to provider A. A slows and 30 percent time out. The gateway retries failures 3 times, and caller SDKs retry 3 more by default, so one failure becomes up to 3 times 3, 9 requests to A. Extra traffic is about 3,000 times 30 percent times 9, about 8,100 requests a second, more than double normal load, aimed at a provider that's already struggling. A gets slower and fails more, causing more retries, a positive feedback loop that never recovers.\n\nThe retry budget. The idea comes from Google SRE practice: at most 3 retries per request, and a per-client retry ratio budget, here per deployment, where retries are at most 10 percent of total requests. Implementation: in a sliding window count retries over total requests, and once over 10 percent stop retrying and send failures down the degradation path. The effect is a worst-case amplification of 1.1 times instead of 9. During an outage the healthy 90 percent of traffic is still served and only a small share is retried.\n\nSupporting rules. One, retry at only one layer: either the gateway retries or the caller does. By convention, if the gateway retried it says so in a response header and the SDK then doesn't retry, or the gateway doesn't retry and passes the 429 or timeout through with Retry-After. Never both. Two, retry only what's retryable: 429 with backoff, 5xx, timeouts and connection resets yes, but 400 for bad parameters, 401 and content-filter refusals no. Three, exponential backoff with jitter, wait a random amount up to base times 2 to the n, so instances don't retry in sync, and respect Retry-After. Four, retry elsewhere: on the second attempt prefer a different deployment, account or region instead of hitting the same failing one. Five, layered timeouts: each attempt has a first-token timeout, the whole request has an overall deadline that propagates, and near the deadline we stop retrying since it can't finish. Six, no retry of a stream that already emitted tokens. Seven, idempotency: an LLM call has no side effects of its own, tool execution is the caller's, so retry is safe and the only cost is tokens.\n\nHedging versus retry: retry is trying again after failure, hedging is sending a second copy when it's slow. Both consume the same budget, so they share one total extra-traffic cap.\n\nThe circuit breaker is the other half. When the error rate hits the threshold, the breaker opens and we stop sending to A entirely, not even a first attempt, switching to the backup, with half-open probes letting a few through. The retry budget limits the amplification factor, and the breaker limits the target itself.\n\nMonitoring: each deployment's retry ratio, where nearing 10 percent is a warning, retry success rate, where a low rate means retries are useless and it's time to break, retries rejected by the budget, and breaker state. In short: fixed three retries amplifies 3 to 9 times in an outage, a retry budget caps amplification, and a budget plus a breaker plus a backup means no amplification and the ability to move away."
+  },
+  {
+   "tag": "痛点",
+   "q_zh": "面试官：「下午 3 点高峰，外部 provider 返回大量 429，重试之后更糟，用户看到超时，上周还出过一次。」你怎么接？",
+   "q_en": "Interviewer: \"Every afternoon around 3, our external provider returns lots of 429s, retries make it worse, users see timeouts, and it happened again last week.\" How do you respond?",
+   "zh": "**原则：先给判断顺序和方案，最后才反问。**\n\n**先给判断顺序**（30 秒说完）：\n1. **先分清是谁在撞限额**：看 429 是 RPM 还是 TPM 触发的（provider 的响应里通常有说明），再**按租户拆**那个时间段的 token 用量。常见原因：3 点有一个批处理任务和线上流量撞在一起；或者某个 feature 把 max_tokens 开到 4,096，限额被预估占满，实际输出只有 200。\n2. **再看重试是不是在放大**：比较「首次请求数」和「总请求数」：重试占比是多少？如果超过 10–20%，就是重试风暴，而不是单纯的容量不足。检查是不是网关和调用方**两层都在重试**。\n3. **最后看额度本身够不够**：峰值需求（req/s × 平均 token）对比 provider 配额。如果峰值本来就超配额，那是容量问题，不是调度问题。\n\n**方案，按成本从低到高**：\n- **立刻、免费**：加**重试预算**（重试 ≤ 总请求 10%、单层重试、指数退避 + 抖动、遵守 Retry-After）。这一条能马上止住「越重试越糟」。\n- **调度**：令牌桶按配额的 90% 本地限流，**排队而不是直接撞 429**；interactive 优先于 batch；批处理任务错峰（夜里跑）或者限制在配额的固定比例。\n- **公平**：租户保底 + 共享池，防止一个租户占满。\n- **降低预占**：给 max_tokens 设上限，统计实际输出 / max_tokens，调小那些浪费额度的 feature。\n- **分流**：provider 额度不够就接第二个账号 / 另一家 / 小模型分担，按剩余配额加权路由；对可降级的 feature 在高峰期自动降级到更便宜的模型。\n- **最后才是申请更高额度**：这个要时间、要钱，但如果上面都做了还不够，数据（利用率曲线）会让申请更有说服力。\n\n**监控补上**：TPM / RPM 利用率 > 80% 提前告警；重试比例；排队时间 p95；429 来源（provider 的 vs 我们自己限流的）。\n\n**最后两个反问**：\n「这些 429 是 RPM 还是 TPM 触发的？3 点那个时段的用量是线上流量涨了，还是有批处理任务一起跑？」\n「重试现在是在网关层、调用方 SDK 层，还是两层都有？有没有重试比例的指标？」",
+   "en": "The rule: give the order of investigation and a plan first, and ask questions last.\n\nMy order of investigation. First, find out who is hitting the limit: check whether the 429s are triggered by RPM or TPM, which the provider's response usually says, then split token usage in that time window by tenant. Common causes: at 3 a batch job collides with live traffic, or one feature sets max tokens to 4,096 so the limit is filled by estimates while actual output is 200. Second, check whether retries are amplifying: compare first-attempt requests to total requests and look at the retry share. If it's above 10 to 20 percent, it's a retry storm rather than plain lack of capacity, and check whether both the gateway and the caller are retrying, two layers. Third, check whether the quota itself is enough: compare peak demand, requests a second times average tokens, with the provider quota. If peak demand exceeds the quota, that's a capacity problem, not a scheduling problem.\n\nThen a plan, cheapest first. Immediate and free: add a retry budget, retries at most 10 percent of total requests, a single retry layer, exponential backoff with jitter and honoring Retry-After. That alone stops the more it retries the worse it gets. Scheduling: a local token bucket at 90 percent of quota, queueing rather than hitting a 429, interactive ahead of batch, and batch jobs shifted off-peak to night or capped at a fixed share of quota. Fairness: tenant guarantees plus a shared pool so one tenant can't take it all. Reduce over-reservation: cap max tokens, track actual output over max tokens and have wasteful features lower theirs. Spread load: if the provider's quota isn't enough, add a second account, another provider or a smaller model, routed weighted by remaining quota, and for degradable features automatically fall to a cheaper model at peak. Only last, request a higher quota: it takes time and money, but if everything above wasn't enough, utilization curves make the request more convincing.\n\nAdd monitoring: TPM and RPM utilization alerting above 80 percent, retry ratio, queue time at p95, and the source of 429s, the provider's versus our own limiting.\n\nThen two questions back: \"Are those 429s triggered by RPM or TPM, and at that time did live traffic go up or is a batch job running alongside it?\" and \"Are retries today at the gateway, in the caller SDK, or both, and do you have a retry ratio metric?\""
+  },
+  {
+   "tag": "多问合一",
+   "q_zh": "面试官一口气问：「网关要多少台机器？成本怎么降？某个 provider 挂了怎么办？」",
+   "q_en": "Interviewer, all at once: \"How many gateway machines do you need, how would you cut cost, and what happens when a provider goes down?\"",
+   "zh": "**原则：先复述成编号，再逐条答，其中一条要算数，最后问对方想展开哪个。**\n\n「好，三个问题：一是网关要多少台机器；二是成本怎么降；三是某个 provider 挂了怎么办。我按顺序说。」\n\n**一、多少机器**（假设都写出来）\n- 每天 1.2 亿次 → 平均 1,400 次 / 秒，峰值约 5,000 次 / 秒。\n- 平均一次流式调用 8 秒 → 同时在线约 5,000 × 8 = **40,000 条流**，每条 2 个 socket = 80,000 个 socket。\n- 网关几乎不做计算（鉴权、预扣一次 Redis 往返、转发），瓶颈是**连接数和内存**。每个实例按 5,000 条流估算 → 8 个实例；加 N+2 冗余和峰值余量，约 **12–16 个实例**，每个中等规格就够。\n- 外加：Redis（预算和缓存，主从 + 分片）、Kafka（用量事件，峰值 5,000 条 / 秒很轻）、ClickHouse（几台）。\n- 每天 2,160 亿 tokens 的是 provider 和自建集群要扛的，不是网关。\n\n**二、降成本**（按杠杆排序）\n1. 先看成本归因：找出占 70% 的几个 feature，只优化它们。\n2. **provider 前缀缓存**：稳定前缀放前面，输入占大头（5 比 1），零质量风险。假设前缀占输入的 75%、命中率 90%，输入成本可降到约三分之一。\n3. **小模型路由**：假设 60% 的请求小模型够用、价格 1/10 → `0.4 + 0.6 × 0.1 = 0.46`，上限省 54%，再扣掉路由错的代价；带影子评估和自动关闭。\n4. 精确缓存 + 规范化；语义缓存只对评估过的 FAQ 类开。\n5. 限制 max_tokens、任务级预算防 agent 循环。\n\n**三、provider 挂了**\n- 熔断（按错误类型）+ 半开探测，30 秒内切到备用；\n- **重试预算 ≤ 10%、单层重试**，防重试风暴；\n- 备用要预热、有配额；按质量梯度降级（同模型另一家 → 同档另一个模型 → 小模型 → 自建），标 `X-Degraded`；\n- 受限数据只能切到自建，不能切到外部（fail closed）；\n- 已出 token 的流返回错误帧；每季度演练。\n\n最后补一句：「这三个里，你最想让我展开哪一个？」",
+   "en": "Restate first: \"Three questions: how many gateway machines, how to cut cost, and what happens when a provider goes down. I'll take them in order.\"\n\nOne, machines, with assumptions. 120 million calls a day is 1,400 a second on average and about 5,000 at peak. A streamed call lasts about 8 seconds on average, so concurrent streams are about 5,000 times 8, 40,000, each with two sockets, 80,000 sockets. The gateway barely computes: auth, a Redis round trip for reservation, and forwarding. So the bottleneck is connections and memory. At 5,000 streams per instance that's 8 instances, and with N plus two redundancy and peak headroom about 12 to 16 instances, each a medium size. Plus Redis for budgets and cache with replicas and sharding, Kafka for usage events, 5,000 a second at peak being light, and a few ClickHouse nodes. The 216 billion tokens a day are carried by the providers and the self-hosted cluster, not the gateway.\n\nTwo, cost, by leverage. First look at cost attribution and find the few features that are 70 percent of spend, and optimize only those. Provider prefix caching: stable prefix first, since input dominates at five to one, with zero quality risk, and assuming the prefix is 75 percent of input at a 90 percent hit rate, input cost falls to about a third. Small-model routing: assuming 60 percent of requests are fine on a model at a tenth of the price, 0.4 plus 0.6 times 0.1 is 0.46, a ceiling of 54 percent savings, before subtracting the cost of wrong routes, with shadow evaluation and automatic shutoff. Exact cache with normalization, and semantic cache only for evaluated FAQ-type features. And cap max tokens and use task-level budgets to stop agent loops.\n\nThree, a provider goes down. Circuit breaking by error type with half-open probes, switching to the backup within 30 seconds. A retry budget of at most 10 percent and single-layer retry against retry storms. A backup that's warmed and has quota, with a quality-ladder fallback, same model at another provider, another model of the same tier, a smaller model, then self-hosted, flagged degraded. Restricted data can only fail over to self-hosted, never to external, failing closed. Streams that already emitted tokens return an error frame. And a drill each quarter.\n\nThen: \"Which of the three would you like me to go deeper on?\""
+  },
+  {
+   "tag": "取舍",
+   "q_zh": "对冲请求能降尾延迟，但 LLM 请求很贵，什么时候值得做？",
+   "q_en": "Hedged requests cut tail latency, but LLM calls are expensive. When are they worth it?",
+   "zh": "**原理**：对同一个请求，等一小段时间（比如这类请求 TTFT 的 p95）还没出第一个 token，就向另一个 deployment 再发一份，谁先出字用谁，取消另一个。\n\n**公开依据**：Google 的《The Tail at Scale》里，对冲请求只在 p95 延迟之后才发，额外只多约 2% 的请求量，就把某个读取负载的 p99.9 延迟从秒级降到几十毫秒。关键点：**延迟的尾巴往往来自偶发的卡顿，换一个后端大概率不卡**。\n\n**LLM 和普通 RPC 的区别：请求不便宜**\n- 对冲 = 多付一份输入 token；取消之后，provider 可能仍然按已经处理的部分计费（以各家规则为准）；\n- 占用另一家的 TPM / RPM 配额，在配额紧张的时候会让别人更容易 429；\n- 如果两家**同时**变慢（比如网络问题或你们共同的依赖），对冲只是翻倍流量，没有任何收益，还可能加重拥塞。\n\n**什么时候值得**（三个条件同时满足）\n1. **延迟敏感**：interactive 聊天、有明确的 TTFT SLO；批处理不需要。\n2. **尾巴是偶发卡顿**：p99 远大于 p50（比如 p50 是 1 秒、p99 是 12 秒），并且慢请求**换个后端就快**。如果 p99 慢是因为输入很长、输出很长，换谁都慢，对冲没用，要靠路由把长请求分到合适的 deployment。\n3. **成本可承受**：额外流量能被量化。假设对冲触发率 5%（超过 p95 的那部分），每次多付一份输入 token，总成本约增加 `5% × 输入占比`，可以算出来。\n\n**怎么控制风险**\n- **比例上限**：对冲请求占总量 ≤ 3%，超了就自动关闭。否则 provider 变慢时，对冲反过来制造更多流量，把它压得更慢 —— 这是重试风暴的变种。\n- **和重试预算共用一个额外流量上限**。\n- **只对冲首 token**：出过 token 就不再对冲（流已经开始，不能切换）。\n- **对冲目标要不同**：同一个 provider 的另一个账号或另一个 region，而不是同一个后端。\n- **看获胜率**：第二份请求赢的比例。如果只有 5%，说明大部分对冲都白花钱，要调高触发延迟。\n\n**监控**：对冲触发率、获胜率、额外 token 占比、对冲后 TTFT p99 的改善。没有改善就关掉。\n\n**对比**：不对冲 = 尾延迟差、成本低；全量对冲 = 成本翻倍；选择性对冲 + 比例上限 + 看获胜率 = 用最小的额外成本买尾延迟。",
+   "en": "The idea: for one request, if no first token has arrived after a short wait, say the p95 of time to first token for that type, send a copy to another deployment, use whichever produces text first, and cancel the other.\n\nThe public evidence: in Google's paper The Tail at Scale, hedged requests sent only after the 95th percentile delay added only about 2 percent more requests and cut one read workload's 99.9th percentile latency from seconds to tens of milliseconds. The key point is that tail latency often comes from intermittent stalls, and a different backend is likely not stalled.\n\nHow LLMs differ from ordinary RPCs: requests aren't cheap. Hedging pays input tokens twice, and after cancellation the provider may still bill the part already processed, per each vendor's rules. It consumes another provider's TPM and RPM quota, which makes others more likely to hit 429 when quota is tight. And if both providers slow down together, because of a network issue or a shared dependency, hedging just doubles traffic with no benefit and may worsen congestion.\n\nWhen it's worth it, with three conditions together. First, it's latency-sensitive: interactive chat with an explicit first-token SLO, and batch doesn't need it. Second, the tail is intermittent stalls: p99 far above p50, say p50 of one second and p99 of twelve, and slow requests are fast on another backend. If p99 is slow because of long inputs or long outputs, every backend is slow, hedging doesn't help, and we should route long requests to suitable deployments instead. Third, the extra cost is quantifiable: assume a 5 percent hedge rate, the part over p95, each paying input tokens again, so total cost rises about 5 percent times the input share, and we can compute it.\n\nManaging the risk. A ratio cap: hedged requests at most 3 percent of volume, turning off automatically beyond that, otherwise when a provider slows down hedging generates more traffic that pushes it slower, a variant of a retry storm. Share one extra-traffic cap with the retry budget. Hedge only on first token: once any token has been emitted we don't hedge, since the stream has started and can't be switched. Hedge to a different target, another account or region of the provider, not the same backend. And watch the win rate, the fraction of times the second copy wins: if it's only 5 percent, most hedges are wasted money and the trigger delay should be higher.\n\nMonitoring: hedge trigger rate, win rate, extra token share, and the improvement in p99 first-token time after hedging. If there's no improvement, turn it off. To compare: no hedging has poor tails and low cost, hedging everything doubles cost, and selective hedging with a ratio cap and win rate monitoring buys tail latency for minimal extra cost."
+  },
+  {
+   "tag": "设计",
+   "q_zh": "租户之间怎么公平地分 provider 的 TPM？令牌桶的容量和预估具体怎么设？",
+   "q_en": "How do you share a provider's TPM fairly across tenants, and how do you size the token bucket and estimates?",
+   "zh": "**一个具体场景**\n假设：provider A 的 TPM 配额是 2,000 万 / 分钟，网关内部按 90% 建桶 = 1,800 万 / 分钟。线上客服（租户 S）平时用 600 万，数据团队（租户 D）夜里的批处理能一下子要 3,000 万。如果先到先得，D 一启动就把桶抢光，S 的请求全部排队甚至超时。\n\n**怎么设计**\n\n**1. 两级令牌桶**\n- 桶按 deployment（provider 账号 × 模型）建，容量 = 配额 × 90%，补充速率 = 配额 / 60 秒；留 10% 给估算误差。\n- 全局状态在 Redis；每个网关实例一次领一小块令牌（比如桶容量的 1%）放在本地用，用完再领。好处：不是每个请求都访问 Redis，延迟低；代价：实例之间有少量不均匀，可接受。\n\n**2. 预估 token**\n- 输入：用 tokenizer 估，没有就字符数 / 4 加 10–20% 余量；\n- 输出：`min(max_tokens, 这个 feature 历史平均输出 × 1.5)`，**不是直接用 max_tokens**（否则额度被大量浪费）；但 provider 如果按 `max_tokens` 计入限额，本地桶还是要按 provider 的口径估；\n- 结束后按真实 usage 把差额退还给桶。监控「预估 / 实际」的比值：长期 > 1.3 → 估得太保守，浪费额度。\n\n**3. 租户公平：保底 + 共享**\n- 每个租户有保底份额：按预算比例分，比如 S 保底 40%、D 保底 20%，其余 40% 是共享池；\n- 租户先用自己的保底，用完再去抢共享池，但**单个租户最多占共享池的 50%**；\n- 拿不到令牌的请求，在**该租户自己的队列**里等，不堵别人。调度时在租户队列之间用加权公平（按 token 记账，不是请求数）；\n- 不是硬隔离：如果 S 夜里没用，它的保底可以被 D **临时借用**（抢占式：S 一回来立刻收回）。硬隔离会浪费。\n\n**4. 优先级和排队上限**\n- 队列按优先级：interactive > batch；interactive 最多排 2 秒，超了就降级到备用或 429（带 `Retry-After`）；batch 可以排很久；\n- D 的批处理被限速而不是失败：它的 24 小时窗口里慢慢跑完就行。这和推理服务里「离线批量填谷」是同一个思想。\n\n**5. 对 provider 的反馈做自适应**\n- 收到 429 → 降低该 deployment 桶的补充速率（AIMD：乘性降、加性升）；读 `Retry-After`；\n- 响应头里有剩余额度的话，用来校准本地估算。\n\n**监控**：每个租户的用量 / 保底 / 共享池占用；队列等待 p95（按租户）；租户被限速的次数；deployment 的 TPM 利用率 > 80% 告警。\n\n**对比**：先到先得 = 大租户饿死小租户；平均分 = 浪费；保底 + 共享池 + 按 token 记账 = 有保证、不浪费。",
+   "en": "A concrete scenario. Say provider A's TPM quota is 20 million a minute and the gateway builds the bucket at 90 percent, 18 million a minute. The live support tenant S normally uses 6 million, while the data team's tenant D can suddenly want 30 million from a batch job at night. With first come first served, D grabs the whole bucket on start and S's requests all queue or time out.\n\nThe design. One, a two-level token bucket. A bucket per deployment, a provider account and model, with capacity at 90 percent of quota and a refill rate of quota over 60 seconds, leaving 10 percent for estimation error. Global state is in Redis, and each gateway instance takes a small slice of tokens at once, say one percent of bucket capacity, and uses it locally, refilling when exhausted. The benefit is that not every request hits Redis, so latency is low, and the cost is slight imbalance between instances, which is acceptable.\n\nTwo, estimating tokens. Input via a tokenizer, or characters over four with 10 to 20 percent margin. Output as the smaller of max tokens and the feature's historical average output times 1.5, not max tokens directly, otherwise a lot of quota is wasted, though if a provider counts max tokens against its limit the local bucket must follow the provider's accounting. After completion we refund the difference against real usage, and monitor the estimated over actual ratio, where above 1.3 for long means estimates are too conservative and waste quota.\n\nThree, tenant fairness with a guarantee plus sharing. Each tenant has a guaranteed share by budget proportion, say S 40 percent and D 20 percent, and the remaining 40 percent is a shared pool. A tenant first uses its own guarantee and then competes for the shared pool, but any single tenant can take at most 50 percent of the shared pool. Requests that can't get tokens wait in that tenant's own queue and don't block others, with weighted fair scheduling across tenant queues accounted in tokens, not requests. It's not hard isolation: if S isn't using its share at night, D can borrow it temporarily, preemptively, and S gets it back the moment it returns. Hard isolation would waste capacity.\n\nFour, priority and queue limits. Queues by priority, interactive ahead of batch. Interactive waits at most 2 seconds, then degrades to a backup or gets a 429 with Retry-After, while batch can wait long. D's batch is throttled, not failed, since it only needs to finish within its 24 hour window, the same idea as offline batch filling valleys in inference serving.\n\nFive, adapt to provider feedback. On a 429, reduce that bucket's refill rate, additive increase and multiplicative decrease, and read Retry-After. If response headers show remaining quota, use them to calibrate local estimates.\n\nMonitoring: per-tenant usage against guarantee and shared-pool use, queue wait at p95 by tenant, how often tenants are throttled, and an alert when a deployment's TPM utilization exceeds 80 percent. To compare: first come first served lets a big tenant starve small ones, equal split wastes capacity, and guarantee plus shared pool plus token accounting gives assurance without waste."
+  }
+ ],
+ "skeleton": "**一句话主线**：每个请求先问「能不能[[不调]]、能不能调[[便宜的]]、调不通[[怎么办]]」，每个答案都有[[数字]]和出错时的[[刹车]]。\n\n**需求**\n- 功能：统一 [[OpenAI 兼容]]接口 / 租户预算，超了[[降级]]不报错，按团队和功能[[出账]] / 路由 + 缓存 + 容灾，调用方[[无感]]\n- 非功能：网关自身 p99 < [[10ms]]；成本降 ≥ [[40%]] 且质量降 ≤ [[1 个点]]；99.95%，故障 [[30 秒]]内切走；受限数据外发 = [[0]]；语义缓存误命中 < [[0.5%]]\n\n**实体**：Tenant · [[Logical Model]] · [[Deployment]] · Route Policy · Budget · Call · Cache Entry · Usage Record\n\n**API**：租户从 [[API key]] 取；头里有 X-Feature、X-Data-Class、[[X-Task-Id]]；响应头 [[X-Degraded]] 说明降级\n\n**HLD 三条**\n1. 接入网关 → [[合规层]] → 路由器 → 出站调度 → provider；峰值约 [[40,000]] 条流；[[边收边转]]、[[断开即取消]]\n2. [[预扣 + 结算]]（Redis Lua）；超预算[[梯度降级]]；成本归因记 [[price_at_call]] 和 cached_tokens\n3. 路由：规则 / 分类器 / [[级联]]；缓存：精确 → 语义（默认关）+ [[provider 前缀缓存]]\n\n**深挖六个**\n- 延迟：首 token 超时 + [[chunk 间超时]]；hedging 在 [[p95]] 后发、占比 ≤ [[3%]]；反问「真的需要吗」\n- 成本：稳定前缀放[[最前面]]；任务级预算 + [[循环检测]]，错误结构化喂回\n- 正确性：[[影子评估]]；语义缓存阈值用[[误命中率]]反推；不能缓存[[个人数据 / 实时状态 / 有副作用]]\n- 可用性：[[重试预算 ≤ 10%]]、单层重试；熔断[[半开]]；备用[[预热]]；每季度[[演练]]\n- 公平：两级[[令牌桶]]（容量 90%）、预扣退还、租户保底 + [[共享池]]、429 用 [[AIMD]]\n- 合规：[[租户默认级别]]为主防线；候选集[[硬约束]]；[[fail closed]]；金丝雀\n\n**数字**：每天 [[1.2 亿]]次、峰值 [[5,000]]/s；2,160 亿 tokens；路由上限省 [[54%]]（0.4 + 0.6×0.1）；网关约 [[12–16]] 个实例",
+ "numbers": [
+  {
+   "k": "对冲请求的公开效果",
+   "v": "只在 p95 延迟后才发第二份，额外约 2% 请求量，就把某读取负载的 p99.9 从秒级降到几十毫秒",
+   "src": "Dean & Barroso 2013, The Tail at Scale"
+  },
+  {
+   "k": "重试预算",
+   "v": "每个请求最多重试 3 次，客户端重试比例预算约 10%",
+   "src": "Google SRE Book, Handling Overload"
+  },
+  {
+   "k": "级联路由的思路",
+   "v": "先便宜模型，不够好再升级；论文报告在部分任务上大幅降本",
+   "src": "Chen, Zaharia, Zou 2023, FrugalGPT"
+  },
+  {
+   "k": "学习式路由",
+   "v": "用偏好数据训练强弱模型路由器",
+   "src": "Ong et al. 2024, RouteLLM"
+  },
+  {
+   "k": "provider 前缀缓存（Anthropic）",
+   "v": "缓存读取约为基础输入价的 10%，写入有加价，默认缓存 5 分钟",
+   "src": "Anthropic 官方文档与定价页（以官方为准）"
+  },
+  {
+   "k": "provider 前缀缓存（OpenAI）",
+   "v": "1,024 token 以上的提示自动缓存前缀，命中部分有折扣",
+   "src": "OpenAI 官方文档（以官方为准）"
+  },
+  {
+   "k": "provider 限流维度",
+   "v": "RPM（每分钟请求）和 TPM（每分钟 token），超了返回 429 + Retry-After",
+   "src": "各 provider 官方文档"
+  },
+  {
+   "k": "英文 token 粗估",
+   "v": "约 4 个字符 ≈ 1 个 token",
+   "src": "OpenAI 对 token 的经验说明"
+  },
+  {
+   "k": "本题估算：峰值与同时在线流",
+   "v": "5,000 req/s × 8 秒 ≈ 40,000 条流",
+   "src": "假设 1.2 亿次/天、峰值 3.5 倍、平均 8 秒"
+  },
+  {
+   "k": "本题估算：每日 token",
+   "v": "约 2,160 亿 tokens/天",
+   "src": "假设 1.2 亿 × (1,500 + 300)"
+  },
+  {
+   "k": "本题估算：小模型路由的成本上限",
+   "v": "0.4 × 1 + 0.6 × 0.1 = 0.46，省 54%",
+   "src": "假设 60% 请求小模型够用、单价 1/10"
+  },
+  {
+   "k": "本题估算：重试放大",
+   "v": "网关 3 次 × 调用方 3 次 = 最多 9 倍；预算 10% 时最多 1.1 倍",
+   "src": "假设两层各重试 3 次"
+  }
+ ],
+ "defs": [
+  {
+   "term": "LLM 网关",
+   "zh": "公司内所有应用调用大模型的统一入口，做鉴权、预算、路由、缓存、限流、容灾、合规和计量。",
+   "en": "The single entry point for all LLM calls in a company, handling auth, budgets, routing, caching, rate limits, failover, compliance and metering."
+  },
+  {
+   "term": "预扣（reserve）",
+   "zh": "请求开始时按输入估算加 max_tokens 先冻结预算，结束后按真实用量结算退还。",
+   "en": "Freeze budget at request start for estimated input plus max tokens, then settle against real usage and refund the rest."
+  },
+  {
+   "term": "级联（cascade）",
+   "zh": "先让便宜的小模型答，判断不够好再升级到大模型。",
+   "en": "Try the cheap small model first and escalate to the big model if the answer isn't good enough."
+  },
+  {
+   "term": "语义缓存",
+   "zh": "用 embedding 找意思相近的历史请求并复用答案，命中快但有误命中风险。",
+   "en": "Reuse answers for requests with similar embeddings; fast on a hit but with false-hit risk."
+  },
+  {
+   "term": "Prompt / 前缀缓存",
+   "zh": "provider 缓存请求开头一段完全相同的 token 的计算结果，命中部分更便宜更快。",
+   "en": "The provider caches computation for an identical request prefix, making the hit part cheaper and faster."
+  },
+  {
+   "term": "TTFT",
+   "zh": "从请求到第一个 token 返回的时间，流式体验的核心指标。",
+   "en": "Time to first token, the key metric for streaming experience."
+  },
+  {
+   "term": "对冲请求（hedging）",
+   "zh": "慢了就向另一个后端再发一份，谁先返回用谁并取消另一个，用额外流量换尾延迟。",
+   "en": "Send a second copy to another backend when slow and use whichever returns first, trading extra load for tail latency."
+  },
+  {
+   "term": "重试预算",
+   "zh": "限制重试请求占总请求的比例（如 10%），防止故障时重试放大流量。",
+   "en": "A cap on retries as a share of total requests, such as 10 percent, so retries can't amplify an outage."
+  },
+  {
+   "term": "熔断器",
+   "zh": "错误率超阈值就停止向某后端发请求，隔一段时间半开探测再恢复。",
+   "en": "Stop sending to a backend when its error rate passes a threshold, then probe in a half-open state before recovering."
+  },
+  {
+   "term": "Bulkhead",
+   "zh": "给每个后端独立的连接池和并发上限，一个慢了不拖垮其他。",
+   "en": "Separate connection pools and concurrency limits per backend so one slow backend can't exhaust the rest."
+  },
+  {
+   "term": "影子评估",
+   "zh": "对一小部分流量并行跑基线方案并对比，用来检测路由和缓存有没有让质量变差。",
+   "en": "Run the baseline in parallel on a small share of traffic to detect whether routing or caching degraded quality."
+  },
+  {
+   "term": "Fail closed",
+   "zh": "不确定时按更严格的方向处理，宁可不可用也不放行。",
+   "en": "When uncertain, take the stricter path: prefer being unavailable over letting something through."
+  }
+ ],
+ "asks": [
+  {
+   "zh": "你们现在的 LLM 成本，主要集中在哪几个 feature？有没有按功能归因，还是只按团队？",
+   "en": "Where is your LLM spend concentrated today, and is it attributed by feature or only by team?"
+  },
+  {
+   "zh": "provider 限流（429）和重试现在是在哪一层处理的？有没有重试比例的上限和故障切换的演练？",
+   "en": "At which layer are provider 429s and retries handled today, and do you have a retry ratio cap and failover drills?"
+  }
+ ]
+}

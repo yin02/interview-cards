@@ -1,0 +1,138 @@
+[
+ {
+  "id": "a1",
+  "track": "ai",
+  "title": "LLM 推理服务",
+  "tradeoffs": "continuous batching · paged KV · prefix cache · PD 分离 · 按 token 限流 · 冷启动",
+  "ready": true,
+  "fu": 10
+ },
+ {
+  "id": "a2",
+  "track": "ai",
+  "title": "分布式训练平台",
+  "tradeoffs": "DP / FSDP / TP / PP 怎么切 · checkpoint 频率 · 坏卡续跑",
+  "ready": true,
+  "fu": 10
+ },
+ {
+  "id": "a3",
+  "track": "ai",
+  "title": "GPU 集群调度器",
+  "tradeoffs": "gang scheduling · 碎片 vs 利用率 · 抢占 · 配额 · 拓扑感知",
+  "ready": true,
+  "fu": 10
+ },
+ {
+  "id": "a4",
+  "track": "ai",
+  "title": "向量检索服务",
+  "tradeoffs": "HNSW vs IVF-PQ · 实时写入 · 带过滤的 ANN · 分片与召回",
+  "ready": true,
+  "fu": 10
+ },
+ {
+  "id": "a5",
+  "track": "ai",
+  "title": "特征存储 + embedding 服务",
+  "tradeoffs": "在线离线一致 · point-in-time join · embedding 换版本回填",
+  "ready": true,
+  "fu": 10
+ },
+ {
+  "id": "a6",
+  "track": "ai",
+  "title": "模型评测平台",
+  "tradeoffs": "benchmark 污染 · LLM judge 校准 · 回归门禁 · 评测成本",
+  "ready": true,
+  "fu": 10
+ },
+ {
+  "id": "a7",
+  "track": "ai",
+  "title": "模型注册与发布",
+  "tradeoffs": "shadow vs canary · 回滚判据 · 权重分发",
+  "ready": true,
+  "fu": 10
+ },
+ {
+  "id": "a8",
+  "track": "ai",
+  "title": "离线批量推理（十亿条回填）",
+  "tradeoffs": "worker 数怎么算 · OOM · 倾斜 / 拖尾 · 幂等续跑",
+  "ready": true,
+  "fu": 10
+ },
+ {
+  "id": "b1",
+  "track": "agent",
+  "title": "Agent 运行时与编排",
+  "tradeoffs": "durable execution · 步骤粒度 · 断点续跑 · 人工审批",
+  "ready": true,
+  "fu": 10
+ },
+ {
+  "id": "b2",
+  "track": "agent",
+  "title": "工具调用网关",
+  "tradeoffs": "代表用户的身份 · MCP · 限流 · 超时后不知道成没成功",
+  "ready": true,
+  "fu": 10
+ },
+ {
+  "id": "b3",
+  "track": "agent",
+  "title": "代码执行沙箱",
+  "tradeoffs": "容器 vs gVisor vs microVM · 冷启动 vs 隔离 · 预热池",
+  "ready": true,
+  "fu": 10
+ },
+ {
+  "id": "b4",
+  "track": "agent",
+  "title": "Agent 记忆系统",
+  "tradeoffs": "摘要 vs 原文 · 写入时机 · 遗忘与冲突 · 隐私删除",
+  "ready": true,
+  "fu": 10
+ },
+ {
+  "id": "b5",
+  "track": "agent",
+  "title": "企业 RAG 管线",
+  "tradeoffs": "chunking · hybrid 检索 + rerank · 权限过滤 · 新鲜度",
+  "ready": true,
+  "fu": 10
+ },
+ {
+  "id": "b6",
+  "track": "agent",
+  "title": "多 agent 协作",
+  "tradeoffs": "中心编排 vs 去中心 · 上下文传递 · 成本爆炸 · 死循环",
+  "ready": true,
+  "fu": 10
+ },
+ {
+  "id": "b7",
+  "track": "agent",
+  "title": "Agent 观测与评估",
+  "tradeoffs": "trace 采样 · LLM judge · 轨迹评测 · 线上回流",
+  "ready": true,
+  "fu": 10
+ },
+ {
+  "id": "b8",
+  "track": "agent",
+  "title": "Prompt / Agent 配置版本管理",
+  "tradeoffs": "配置即代码 · A/B 分流 · 回滚",
+  "ready": true,
+  "fu": 10
+ },
+ {
+  "id": "b9",
+  "track": "agent",
+  "title": "LLM 网关：成本与延迟",
+  "tradeoffs": "大小模型路由 · 语义缓存 · 预算 · 多 provider 熔断",
+  "ready": true,
+  "fu": 10
+ }
+]

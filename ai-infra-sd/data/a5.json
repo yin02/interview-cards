@@ -1,0 +1,765 @@
+{
+ "id": "a5",
+ "track": "ai",
+ "title": "特征存储 + embedding 服务",
+ "subtitle": "离线在线一致 · point-in-time · 新鲜度 · 换模型回填",
+ "prompt_en": "Design a feature platform for recommendation and fraud models: offline feature retrieval for training, online point lookups for inference, plus a service that computes embeddings for LLM applications.",
+ "prompt_zh": "给推荐 / 风控模型做一个特征平台：离线训练取特征、在线推理点查特征；再加一个给 LLM 应用算 embedding 的服务。",
+ "hook": "这题考的不是「会不会用 Feast」。\n面试官想看三件事：\n\n1. 你知道这类系统真正的敌人是 **train/serve skew** —— 训练时看到的特征和线上看到的不是同一个数，模型离线 0.91、线上 0.83，没有任何报错。\n2. 你能把 **point-in-time 正确** 讲成一个具体例子 —— 训练只能用事件发生那一刻之前「线上拿得到」的值，否则就是泄漏。\n3. 你会按延迟和新鲜度做取舍 —— 一次请求上百个特征怎么在 10ms 里取回来；哪些特征值得做成流式，哪些批算就够。\n\n所以整场的主线是：**一份特征定义，两个存储，三种新鲜度；训练看过去的值，线上看现在的值，两边必须算出同一个数。**",
+ "steps": [
+  {
+   "key": "req",
+   "zh": "开场先报路线：「我先对需求，再列实体和接口，画一下数据怎么流，然后按功能一条条搭高层设计，最后挑几个点深挖。」\n\n### 功能需求（top 3）\n\n1. 训练作业给一批「实体 + 时间点 + 标签」，平台返回**每个时间点当时能看到的特征**，生成训练集（point-in-time 正确）。\n2. 在线推理服务按实体 id **点查最新特征**，一次请求取上百个，同时支持请求时才能算的特征。\n3. LLM 应用传文本，拿到 **embedding**（在线单条 / 批量），换模型版本不断服务。\n\n**Out of scope**：特征开发界面、模型训练和推理本身、权限合规审计、向量检索（a4 讲）、十亿条 embedding 回填的算力问题（a8 讲）。\n\n### 非功能需求（量化）\n\n1. **在线延迟**：一次推理取 ~200 个特征（3 个实体），特征服务 p99 < 10ms。\n2. **一致性**：训练和线上是同一份特征定义；抽样对比，同一特征在线值与离线重算值的不一致率 < 0.1%；训练集**零泄漏**。\n3. **新鲜度**：流式特征从事件发生到能被线上读到 p99 ≤ 5s；批特征每小时或每天更新，延迟可接受到「作业时长 + 一小时」。\n4. **成本 / 吞吐**：在线库存储控制在百 GB 级；离线能回填一年以上历史；embedding 在线 p99 < 100ms（单条 ≤ 512 tokens）。\n5. **质量与可用性**：特征缺失率、分布漂移要有人先发现；特征库慢或挂了，推理要能降级，不是整个 5xx。\n\n**Out of scope**：跨 region 强一致、特征级别的访问控制。\n\n### 规模（先问，再报假设）\n\n- 在线推理峰值 5,000 req/s，每次取 ~200 个特征，来自 3 个实体（用户、商品或商户、设备）。\n- 实体数：用户 1 亿、商品 / 商户 1,000 万；全库约 3,000 个特征，每个模型只用其中 ~300 个。\n- 事件流 20,000 events/s；离线保留 2 年特征历史，约几十 TB（压缩后，假设）。\n- embedding 在线 200 req/s，每条约 200 tokens。\n- 估算到「在线库多大」「一次请求几次 key 读」「embedding 要几张卡」这几个决策点再算。",
+   "en": "I'll start with the route: requirements, entities, API, a quick data flow, then build the high-level design one functional requirement at a time, and finish with deep dives.\n\n**Functional.** One, a training job gives us entities, timestamps and labels, and the platform returns the features as they were visible at each timestamp, so the training set is point-in-time correct. Two, an online inference service looks up the latest features by entity id, about two hundred per request, including features that can only be computed from the request itself. Three, LLM applications send text and get embeddings, single or batch, and we can change the model version without downtime. Out of scope: the feature authoring UI, model training and serving, access control, vector search, and the compute math of a billion-document embedding backfill, which is a separate problem.\n\n**Non-functional.** Latency: about 200 features across 3 entities in under 10 milliseconds p99 at the feature server. Consistency: one feature definition for training and serving, with a sampled mismatch rate under 0.1 percent between the online value and an offline recomputation, and zero leakage in training sets. Freshness: streaming features readable within 5 seconds p99 of the event; batch features hourly or daily. Cost: the online store in the hundreds of gigabytes, and offline able to backfill a year or more; embeddings under 100 milliseconds p99. Quality and availability: someone must notice missing rates and drift first, and if the store is slow or down, inference degrades instead of returning 5xx.\n\n**Scale.** I'll assume 5,000 inference requests a second, 200 features each from 3 entities. 100 million users, 10 million items or merchants, about 3,000 features overall, of which each model uses about 300. 20,000 events a second, two years of offline history. Embeddings at 200 requests a second, 200 tokens each. I'll do the math at the decision points."
+  },
+  {
+   "key": "ent",
+   "zh": "初版，只列名词，字段到 HLD 落库的时候再补：\n\n- **Entity**：特征描述的对象，比如 user、merchant、device，有一个 join key。\n- **Feature View**：一组一起算、一起更新的特征（比如 `user_txn_stats`），带数据源、转换、TTL、更新频率。\n- **Feature Value**：某个实体在某个时间点的某个特征值，**带两个时间**：`event_ts`（这个值描述的是什么时刻）和 `available_ts`（它什么时候真正可读）。\n- **Training Set**：一批（实体、时间点、标签）加上当时的特征值。\n- **Embedding Model Version**：算 embedding 用的模型和版本。换版本 = 整个向量空间换了。\n- **Served Feature Log**：线上预测时实际用到的特征值，回流用于训练和对账。\n\n最后两个时间戳是这题的灵魂：很多人只有一个 timestamp，于是 point-in-time 永远讲不圆。",
+   "en": "Nouns only. Entity is the thing a feature describes, like user, merchant or device, with a join key. Feature View is a group of features computed and refreshed together, with a source, a transformation, a TTL and an update frequency. Feature Value is one feature of one entity at one time, and it carries two timestamps: event time, which moment the value describes, and available time, when it actually became readable. Training Set is a batch of entity, timestamp and label rows with the feature values as of then. Embedding Model Version is the model and version used to compute embeddings; changing it changes the whole vector space. And Served Feature Log is the feature values actually used at prediction time, fed back for training and reconciliation. The two timestamps are the heart of this problem; with only one timestamp, point-in-time correctness never quite works."
+  },
+  {
+   "key": "api",
+   "zh": "这是个数据平台，三类接口：\n\n```\n# 训练侧（批，长任务）\nPOST /v1/training-sets   {labels_uri, features: [\"user_txn_stats:txn_count_7d\", ...], ttl_days, output_uri}\n                         -> 202 {job_id}\nGET  /v1/training-sets/{job_id}  -> {status, rows, leakage_check}\nInput : labels 表 (entity_id, event_ts, label)\nOutput: Parquet (entity_id, event_ts, label, f1..fn)  每行特征 = event_ts 当时线上能拿到的值\n\n# 在线侧\nPOST /v1/features:get    {entities: [{type:\"user\", id}, ...], features: [...], request_context: {amount, geo}}\n                         -> {values, missing: [...], freshness: {...}}\n\n# embedding\nPOST /v1/embeddings      {model, input: [...], truncate: true}\n                         -> {data: [{embedding}], model_version, usage}\n```\n\n几个要讲出来的点：\n\n- 训练接口是 **202 + 轮询**：几亿行的 PIT join 是长任务，输出是 Parquet，不是 API 响应。\n- 在线接口返回 **`missing`**：哪些特征没取到（超时 / 不存在），由模型服务决定怎么办，不静默补零。\n- `request_context` 是请求时特征的输入（当前交易金额、地理位置），在线才有。\n- embedding 返回里**带 `model_version`**：调用方存向量时必须一起存版本，不然换模型后没法区分。\n- 调用方身份从 token 取，不从 body 取。",
+   "en": "Three kinds of interface. Training is a batch long-running task: post labels plus a feature list, get 202 and a job id, poll, and the output is a Parquet table where each row's features are what was available online at that row's timestamp. Online is a POST with entities, the feature list and a request context, and it returns the values, a list of missing features, and freshness info. Embeddings is a POST with the model and the input texts, returning vectors plus the model version. A few points. The training call is 202 plus polling because a point-in-time join over hundreds of millions of rows is a long job and its output is Parquet, not an API response. The online response lists missing features, so the model server decides what to do instead of us silently filling zeros. The request context carries inputs for request-time features, like the current transaction amount. The embedding response includes the model version so callers store it with every vector, otherwise after a model change you can't tell them apart. And the caller identity comes from the token."
+  },
+  {
+   "key": "flow",
+   "zh": "这题的数据流要画清楚，因为所有一致性问题都藏在这几步里：\n\n1. **事件进来**：用户行为、交易等事件进 Kafka。\n2. **计算**：同一份特征定义，批作业（Spark）每小时 / 每天算一次，流作业（Flink）秒级算窗口聚合。结果写进**离线存储**（Parquet 数据湖，带 `event_ts` 和 `available_ts`）。\n3. **物化**：把每个实体的最新值写进**在线存储**（KV）。流特征直接写，批特征由物化作业回灌。\n4. **在线推理**：推理服务调特征服务 → 按实体批量 get → 合上请求时特征 → 返回；同时把用到的值写进日志。\n5. **训练**：训练作业带着（实体、时间点、标签）做 point-in-time join，从离线存储取当时的值。\n6. **对账和监控**：线上日志回流进离线，对比在线值和离线重算值；监控缺失率、漂移。",
+   "en": "The data flow matters because every consistency problem hides in these steps. Events from user behavior and transactions land in Kafka. Computation uses one feature definition: batch jobs on Spark run hourly or daily, streaming jobs on Flink compute windowed aggregates in seconds, and results go to the offline store, a Parquet data lake with event time and available time. Materialization writes each entity's latest value into the online store: streaming features go directly, batch features are loaded by a materialization job. At inference, the model service calls the feature server, which does a batched get by entity, adds request-time features, returns the values, and logs what it used. For training, the job does a point-in-time join from the offline store using entity, timestamp and label. For reconciliation, served logs flow back offline, where we compare online values with offline recomputation and monitor missing rates and drift."
+  }
+ ],
+ "hld": [
+  {
+   "fr": "1) 训练作业按「实体 + 时间点」取当时的特征（point-in-time 正确）",
+   "zh": "先搭离线这一半：\n\n事件流（Kafka）→ **批 / 流计算** → **离线存储**（数据湖，Parquet）← **PIT Join 作业** ← 训练作业。\n\n**离线表长什么样**（每个 feature view 一张）：\n`entity_id, event_ts, available_ts, f1, f2, ...`，按 `event_ts` 的日期分区，按 `entity_id` 排序或分桶。\n一个实体每次特征变化 / 每个快照点一行，**不是只保留最新值**。\n\n**为什么必须有 point-in-time join**：走一遍。\n\n假设：风控，标签事件是「用户 U 在 3 月 5 日 10:00 申请贷款」，后来证实违约。特征 `txn_count_7d`（过去 7 天交易数）每天凌晨批算一次：\n\n| event_ts（描述的时刻） | available_ts（可读时刻） | 值 |\n|---|---|---|\n| 3 月 4 日 00:00 | 3 月 4 日 03:00 | 5 |\n| 3 月 5 日 00:00 | 3 月 5 日 03:00 | 6 |\n| 3 月 6 日 00:00 | 3 月 6 日 03:00 | 9 |\n\n- **错误做法 A**：直接拿「最新值」join 标签 → 9。这个 9 里包含 3 月 5 日 10:00 **之后**的交易，模型训练时偷看了未来。离线 AUC 好看，上线掉。\n- **错误做法 B**：按 `event_ts` 取 ≤ 3 月 5 日 10:00 的最近一行 → 6。看起来对了，但如果凌晨的批作业这次晚了，3 月 5 日 03:00 的值其实 10:00 还没写好，线上当时用的是 3 月 4 日的 5。\n- **正确**：取 `available_ts ≤ event_ts(标签)` 的**最近一行**，也就是 3 月 5 日 03:00 可读的那行 → 6，而且是线上当时真能读到的值。再加 **TTL**：如果最近一行比 TTL 还老，就置为空，不用过期的值。\n\n**怎么在大表上做**：这是个 ASOF join。N 亿行标签 × 每个实体的特征版本。常见做法：按 `entity_id` 分区，标签和特征行按时间排序后做一次 merge，每个标签行取「时间不晚于它的最后一行」。有的引擎原生支持 ASOF JOIN（DuckDB、Snowflake），Spark 里常用「union + 窗口取最后一个非空值」模拟。Feast 的 `get_historical_features` 做的就是这件事。\n\n**怎么确认没泄漏**：抽样做 leakage 测试 —— 对一批实体，把原始事件截断到 `event_ts` 以前，重算一遍特征，和 PIT join 的结果比，不一致就是泄漏。这个检查结果挂在训练集产物上（API 里的 `leakage_check`）。",
+   "en": "Start with the offline half: events in Kafka, batch and stream compute, the offline store, a data lake in Parquet, the PIT join job, and the training job. Each feature view has a table with entity id, event time, available time and the features, partitioned by event date and sorted or bucketed by entity id. A row per change or snapshot, not just the latest value.\n\nWhy point-in-time matters, with a trace. Fraud: the label event is user U applying for a loan on March 5 at 10:00, who later defaulted. The feature is transaction count over 7 days, computed by a batch job each night. The rows are: event time March 4, available at 03:00 that day, value 5; March 5, available 03:00, value 6; March 6, available 03:00, value 9. Wrong approach A: join the latest value, 9. That 9 includes transactions after 10:00 on March 5, so the model peeks at the future, the offline AUC looks great and production falls off. Wrong approach B: take the latest row by event time up to 10:00, 6. It looks right, but if last night's batch ran late, the March 5 value wasn't actually written by 10:00 and production served the March 4 value, 5. Correct: the latest row whose available time is at or before the label timestamp, which is the 03:00 row, 6, and it's what production could really read. Add a TTL: if that row is older than the TTL, set it to null rather than use a stale value.\n\nAt scale this is an as-of join: hundreds of millions of label rows against each entity's feature versions. Partition by entity id, sort by time, and merge so each label takes the last row not later than itself. Some engines support ASOF JOIN natively, like DuckDB and Snowflake; in Spark people emulate it with a union and a window taking the last non-null value. Feast's get historical features does this. To verify no leakage, sample some entities, truncate raw events to before the timestamp, recompute the features and compare with the PIT join output; any difference is leakage, and the result is attached to the training set.",
+   "add": [
+    "trainer",
+    "pit",
+    "lake",
+    "etl",
+    "src"
+   ],
+   "edges": [
+    "trainer>pit:要点时间",
+    "pit>lake:PIT join",
+    "src>etl:事件",
+    "etl>lake:批/流落地"
+   ],
+   "choices": [
+    "c_pit"
+   ]
+  },
+  {
+   "fr": "2) 在线推理按实体 id 点查最新特征，一次请求上百个",
+   "zh": "加在线这一半：推理服务 → **特征服务**（无状态）→ **在线存储**（KV）。\n\n**在线存储里放什么**：每个实体、每个 feature view 一行**最新值**：\nkey = `{view}:{entity_id}`，value = 这一行所有特征的紧凑二进制（protobuf / Avro），再带 `event_ts` 和 `available_ts`。\n所有写入按 `event_ts` 做**条件写**：新值的 `event_ts` 比存的老就丢弃（流和批并发写、乱序到达时，不能让旧值盖掉新值）。\n\n**数据怎么进在线库**（取舍卡）：\n- **流式特征**：流作业算完，同时写离线（真值，可回放）和在线（快路径）。\n- **批特征**：批作业写进数据湖，**物化作业**把每个实体的最新值批量写进在线库。\n- 两条路用**同一份特征定义**（注册表里记转换、数据源、TTL、负责人），不是两套代码。\n\n**先算在线库多大**（这个估算会改设计）：\n- 全量物化：1 亿实体 × 3,000 个特征 × 8 B ≈ **2.4 TB**。这是错的方案，因为大多数特征没有任何模型在用。\n- 依赖驱动：只物化模型用到的 ~300 个特征，只物化近 30 天活跃的 2,000 万实体 → 2,000 万 × 300 × 8 B ≈ **48 GB**。一台大内存 Redis 集群就放得下。\n- 加上商品 / 商户 / 设备，整个在线库 **百 GB 级**，可以放内存。\n\n**一次请求要读几次**：200 个特征来自 3 个实体、按实体聚合存放 → **3 个 key**。5,000 req/s × 3 = 约 **15,000 key reads/s**，Redis 或托管 KV 都轻松。如果每个特征一个 key，就是 5,000 × 200 = **100 万 ops/s**，完全不同的量级 —— 这就是存储布局要按实体聚合的原因（深挖 1）。\n\n**请求时特征**：比如「当前金额 / 用户 30 天平均金额」，当前金额只在请求里有。特征服务读出 30 天平均后，用**同一份转换函数**算出比值，再一起返回。\n\n**特征服务每次请求还要做的**：把用到的特征值（连同它们的 `event_ts`）异步写日志，供训练和对账（深挖 2）。",
+   "en": "Add the online half: the inference service calls a stateless feature server, which reads from the online store, a KV. Each entity and feature view has one row with the latest values: key is view colon entity id, value is a compact binary of all features, with event time and available time. All writes are conditional on event time: a value with an older event time than what's stored is dropped, so concurrent streaming and batch writes, or out-of-order arrivals, can't overwrite new with old.\n\nHow data gets in: streaming features are written by the stream job to both offline, the replayable source of truth, and online, the fast path. Batch features go to the lake, and a materialization job writes each entity's latest value online. Both paths use the same feature definition in the registry, with transformation, source, TTL and owner, not two codebases.\n\nSize the online store, because it changes the design. Materializing everything is 100 million entities times 3,000 features times 8 bytes, 2.4 terabytes, which is the wrong answer because most features have no model using them. Dependency-driven: only the 300 features models use, only the 20 million entities active in the last 30 days, so 20 million times 300 times 8 bytes, about 48 gigabytes. With items, merchants and devices the whole online store is in the hundreds of gigabytes and fits in memory.\n\nHow many reads per request: 200 features from 3 entities stored aggregated by entity is 3 keys. 5,000 requests a second times 3 is about 15,000 key reads a second, easy. One key per feature would be 5,000 times 200, a million operations a second, a different order of magnitude, which is why the layout aggregates by entity. Request-time features, like current amount divided by the 30-day average, are computed by the feature server using the same transformation function after it reads the average. And every request logs the served values with their event times, asynchronously, for training and reconciliation.",
+   "add": [
+    "infer",
+    "fs",
+    "online",
+    "mat",
+    "reg"
+   ],
+   "edges": [
+    "infer>fs:点查",
+    "fs>online:批量 get",
+    "lake>mat:物化",
+    "mat>online:回灌",
+    "etl>online:流式写",
+    "reg>etl:同一份定义",
+    "reg>mat:TTL / 清单"
+   ],
+   "choices": [
+    "c_online",
+    "c_sync"
+   ]
+  },
+  {
+   "fr": "3) LLM 应用传文本，拿到 embedding，换模型版本不断服务",
+   "zh": "加 embedding 服务：LLM 应用 → **Embedding 服务**（GPU worker）→ **缓存**。\n\n**为什么这个服务有意思**：embedding 模型一般是 encoder（BERT 类），**一次前向就出结果**，没有 LLM 那种逐 token decode。所以它是纯 compute-bound，瓶颈是 GPU 每次前向吃的 token 数，不是 KV cache。\n\n**请求怎么走**：\n1. 网关鉴权，按租户限流（以 token 数为单位，不是请求数）。\n2. 先查**缓存**：key = `model_version + sha256(text)`，命中直接返回。很多场景有大量重复文本（同一个文档反复被重新索引、热门查询）。\n3. 没命中的进 **GPU worker 的动态 batching**（取舍卡）：收集请求，直到凑够一个 token 预算（比如 16k tokens）或等了 5ms，按长度相近的分桶一起做一次前向，减少 padding。\n4. 结果写缓存，返回，带 `model_version`。\n\n**算一下要几张卡**（这个会改设计）：\n- 200 req/s × 200 tokens = **40,000 tokens/s**。\n- 假设一张推理卡对这个模型能稳定做 2 万 tokens/s（**假设**，要对着自己的模型压测）→ 2 张卡跑满。\n- 留 50% 余量应对峰值和 p99 → **4 张**，再加 1 张冗余。\n- 对比：一次性回填 10 亿条文档（平均 500 tokens）是 5 × 10^11 tokens，算力是在线的**几千万秒**量级，必须走离线批处理（a8），不能占在线这几张卡。\n\n**超长文本**：模型有最大长度（比如 512 tokens）。API 里 `truncate` 参数明确选择「截断」或「报错」；需要全文的，由调用方先切块（chunk）再各自 embed。服务不要悄悄截断而不告知。\n\n**换版本**：embedding 返回里带 `model_version`，调用方存向量时存版本。同一个模型名可以同时挂 `v1` 和 `v2` 两套 worker（深挖 6）。",
+   "en": "Add the embedding service: LLM applications call an embedding service on GPU workers, with a cache. It's interesting because embedding models are usually encoders, BERT-like, and produce the result in one forward pass with no token-by-token decode. So the work is pure compute, and the bottleneck is how many tokens each forward pass takes, not a KV cache.\n\nThe request path: the gateway authenticates and rate limits in tokens, not requests. Then a cache lookup with key model version plus a hash of the text, because many workloads repeat texts, like re-indexing the same document or popular queries. Misses go to dynamic batching on the GPU worker: collect requests until a token budget, say 16 thousand tokens, or a 5 millisecond wait, bucket by similar length to reduce padding, run one forward pass, write the cache, and return with the model version.\n\nHow many GPUs? 200 requests a second times 200 tokens is 40,000 tokens a second. Assume, and I'd load test it, that one GPU sustains 20 thousand tokens a second on this model, so 2 GPUs at full load; with 50 percent headroom for peaks and p99, 4, plus one spare. Compare a one-time backfill of a billion documents at 500 tokens: that's 5 times 10 to the 11 tokens, millions of seconds of online capacity, so it must go through offline batch processing, not these online GPUs.\n\nLong texts: the model has a maximum length, say 512 tokens, and a truncate parameter makes the choice explicit, truncate or error; callers who need the whole document chunk it first. The service must not silently truncate. And the response carries the model version so callers store it with the vector, and v1 and v2 workers can run side by side.",
+   "add": [
+    "llm",
+    "emb",
+    "ecache"
+   ],
+   "edges": [
+    "llm>emb:文本",
+    "emb>ecache:查 / 写缓存"
+   ],
+   "choices": [
+    "c_embbatch"
+   ]
+  }
+ ],
+ "dives": [
+  {
+   "nfr": "在线延迟（p99 < 10ms）",
+   "focus": [
+    "fs",
+    "online"
+   ],
+   "q": "一次请求取 200 个特征，怎么做到 p99 < 10ms？",
+   "zh": "**先拆预算**（假设）：特征服务到存储 1ms，存储里 3 个 key 并行读 ≤ 5ms（p99），反序列化 + 请求时特征 1ms，余量 3ms。\n\n**1. 存储布局：按实体聚合，不是一个特征一个 key**\n- 每个特征一个 key：200 次 get，5,000 req/s → 100 万 ops/s，网络往返和 CPU 都会爆。\n- 按实体 + feature view 聚合成一行：一次请求 3 个 key（用户、商品、设备）。\n- 聚合的代价：读一个特征也要读整行，行大了浪费带宽。所以一行控制在**几 KB**；更新频率差别大的特征分到不同 view（流式的一个 view、日更的另一个 view），不要为了一个特征去重写整行。\n- 序列化用 protobuf / Avro 这种紧凑二进制，不是 JSON。\n\n**2. 批量读，并行读**\n- 3 个实体的读**并行**发，不是串行。\n- Redis Cluster：key 分散在 16384 个 hash slot 上，MGET 要求所有 key 在同一个 slot，否则报 CROSSSLOT。所以客户端按 slot / 节点拆分，用 pipeline 并行发；或者用 hash tag 把同一个实体的 view 放进同一个 slot。\n- DynamoDB：`BatchGetItem` 一次最多 100 个 item、16 MB，单 item 最大 400 KB；超了要拆批。\n\n**3. 尾延迟**\n- 3 个并行读，整体等最慢的：1 − 0.99^3 ≈ 3% 的请求会被至少一个 p99 的读拖慢。\n- 对策：每个读一个硬超时（比如 8ms）；对读副本做 hedged request（超过 p95 再发一份）；超时的特征走默认值并写进 `missing`（降级见深挖 6）。\n\n**4. 热点 key**（取舍卡）：一个爆款商品 / 大商户的 key 被所有请求读，单个分片扛不住。\n\n**怎么知道它正常**：\n- 每个 view 的 get 延迟 p50 / p99，分「存储耗时」和「反序列化 / 变换耗时」。\n- 命中率（key 不存在的比例，实体是新的还是物化坏了）。\n- 每个存储分片的 QPS 和 CPU（热点最早体现在这里）。\n- `missing` 占比。\n\n**反问一句：每个模型都要 p99 < 10ms 吗？** 推荐排序可以先取候选再取特征，一次 50 个物品要读 50 个 key，这时要按物品分批、并行；而风控模型 3 个实体就够。预算要按模型调用方式定，不要一刀切。",
+   "en": "First the budget, as an assumption: feature server to store 1 millisecond, three parallel reads in the store up to 5 milliseconds at p99, deserialization and request-time features 1 millisecond, and 3 milliseconds of slack.\n\nOne, storage layout: aggregate by entity, not one key per feature. One key per feature is 200 gets, and at 5,000 requests a second that's a million operations a second, which breaks the network and the CPU. Aggregating by entity and view gives 3 keys per request. The cost is reading the whole row for one feature, so keep a row to a few kilobytes, and put features with very different update rates in different views, streaming in one, daily in another, so we don't rewrite a whole row for one feature. Use compact binary like protobuf or Avro, not JSON.\n\nTwo, batched and parallel reads. The three entity reads go out in parallel. Redis Cluster spreads keys over 16,384 hash slots, and MGET needs all keys in one slot or it returns CROSSSLOT, so the client splits by slot or node and pipelines in parallel, or uses hash tags to co-locate an entity's views. DynamoDB BatchGetItem takes up to 100 items and 16 megabytes, with an item limit of 400 kilobytes.\n\nThree, tail latency. Three parallel reads wait for the slowest, so about 3 percent of requests are slowed by at least one read at its p99. Give each read a hard timeout, say 8 milliseconds, hedge to a read replica after p95, and let timed-out features fall to defaults and be listed as missing.\n\nFour, hot keys, which I'll cover in the trade-off.\n\nTo monitor: read latency per view at p50 and p99 split between store time and decode time, hit rate, meaning how often a key doesn't exist, which tells new entities from broken materialization, per-shard QPS and CPU, where hot keys show up first, and the missing ratio.\n\nThe senior question: does every model need p99 under 10 milliseconds? A recommender that ranks 50 candidate items needs 50 item keys and must batch and parallelize by item, while a fraud model needs only 3 entities. Set the budget per calling pattern, not one number for everyone.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_layout",
+    "c_hotkey"
+   ]
+  },
+  {
+   "nfr": "一致性（train/serve skew、零泄漏）",
+   "focus": [
+    "fs",
+    "slog",
+    "lake"
+   ],
+   "q": "模型离线 AUC 0.91、上线 0.83，没有任何报错。怎么防 train/serve skew？",
+   "zh": "**先说 skew 从哪来**（面试官要听具体的）：\n\n1. **两套实现**：训练用 SQL 算，线上用 Java 重写。null 怎么处理、时区（UTC 还是本地）、取整、除零、字符串大小写，任何一个不一致都是 skew。\n2. **时间语义不同**：离线用的是「事后完整的数据」，线上算的时候**有些数据还没到**（迟到事件）。离线 `txn_count_1h` 比线上大。\n3. **新鲜度不同**：线上读到的是昨晚算的值，训练时却用了当天的完整值。\n4. **缺失处理不同**：线上超时就填 0，训练里这个特征从来不缺。\n5. **数据源不同**：训练读清洗过的表，线上读原始流。\n\n**三层防线**（取舍卡）：\n\n**第一层：一份定义、同一份转换代码**\n- 特征只在注册表里定义一次：数据源、转换、窗口、TTL、默认值。\n- 批、流、请求时三种路径跑**同一份转换逻辑**（同一个 SQL / UDF 库；Flink 和 Spark 都能跑同一段 SQL 表达式），而不是各写一遍。\n- 这解决 1、5，部分解决 4。\n\n**第二层：线上打日志回流（log-and-wait）**\n- 特征服务每次预测，把**实际用到的特征值和 `event_ts`**连同请求 id 写日志（Kafka → 数据湖）。\n- 等标签到了（比如还款表现 30 天后），**直接用日志里的值当训练特征** —— 按定义它们和线上一模一样，skew 为零。\n- 缺点：只有已经上线并打了日志的特征才有；新特征要等攒够时间。所以新特征先用 PIT 回填训练，上线后切到日志，两条一起用。\n\n**第三层：持续对账**\n- 抽样：同一个（实体、时间点），线上日志里的值 vs 用离线管道重算的值，按特征统计不一致率。\n- 目标 < 0.1%（假设阈值），超了告警，并指出是哪个特征。\n- 每次改特征定义、改作业、升级引擎版本后立即跑一次。\n\n**怎么定位「是不是 skew」**：拿一批线上预测，用日志里的特征值**喂给离线模型**重跑，如果得分和线上一致 → 模型没问题，问题在特征分布；再比较日志特征分布 vs 训练特征分布，逐特征看哪个分布变了。\n\n**对比**：A：两套实现 + 人工保持一致，早晚会漂；B：一份定义 + 日志回流 + 对账，**让不一致变成一个会报警的数字**。",
+   "en": "Where does skew come from? The interviewer wants concrete answers. One, two implementations: SQL in training, a Java rewrite online, and null handling, time zones, rounding, division by zero or string case can all differ. Two, time semantics: offline uses complete data after the fact, while online some events haven't arrived yet, so the offline one-hour count is larger. Three, freshness: online reads last night's value while training used the same day's complete one. Four, missing handling: online fills zero on timeout, while in training the feature is never missing. Five, different sources: training reads a cleaned table, online reads the raw stream.\n\nThree layers of defense. First, one definition and the same transformation code: features are defined once in the registry with source, transformation, window, TTL and default; batch, stream and request-time paths run the same logic, not three rewrites. That fixes one and five, and part of four. Second, log what was served: on every prediction, the feature server logs the actual feature values with event times and the request id. When labels arrive, say a repayment outcome 30 days later, we use the logged values as training features. By construction they match what production saw, so skew is zero. The limitation is that only features already live and logging exist, so new features are first backfilled with the PIT join, then switched to logs after launch, and we use both. Third, continuous reconciliation: sample the same entity and timestamp, compare the logged online value with an offline recomputation, and count mismatches per feature. The target is under 0.1 percent, as an assumed threshold, with an alert naming the feature, and a run after every change to a definition, a job or the engine version.\n\nTo diagnose whether it is skew: take a batch of production predictions, feed the logged feature values to the offline model, and if scores match production the model is fine and the features moved; then compare the logged feature distribution to the training distribution per feature. The contrast: two implementations kept in sync by people will drift; one definition plus logging plus reconciliation turns inconsistency into a number that pages someone.",
+   "add": [
+    "slog"
+   ],
+   "edges": [
+    "fs>slog:特征日志",
+    "slog>lake:回流训练集"
+   ],
+   "choices": [
+    "c_skew"
+   ]
+  },
+  {
+   "nfr": "新鲜度（批 / 流 / 请求时）",
+   "focus": [
+    "etl",
+    "src",
+    "online"
+   ],
+   "q": "特征要多新？为什么不全做成流式？迟到、乱序的事件怎么办？",
+   "zh": "**先看一个具体例子**：风控，用户的卡在 40 秒内刷了 3 笔。\n- 批特征（每天算一次）：这 3 笔要到明天才进 `txn_count`，决策时看到的是 0。**漏掉**。\n- 流特征（1 分钟窗口计数，流作业算完 ≤ 5s 写入在线库）：决策时看到 3，触发规则。\n\n**三种新鲜度**：\n- **批（hourly / daily）**：Spark 作业。适合慢变特征：90 天平均消费、注册时长、所在城市。便宜，好回填，好调试。\n- **流（秒级）**：Flink 之类消费 Kafka，做窗口聚合：近 1 分钟 / 1 小时的计数、求和、去重数。要维护状态，要处理迟到事件，回填要用批重算。\n- **请求时（on-demand）**：只有请求里才有的信息：当前金额、当前设备、当前地理位置，以及和已有特征组合的比值。在特征服务里算，必须是**同一份转换函数**，训练时对着标签事件的请求体再算一次。\n\n**为什么不全流式**：\n- 每个流特征要有状态（窗口、去重集合），存状态、做 checkpoint、扩缩容，运维成本比批作业高一个量级。\n- 回填：流特征要补三个月历史，只能用批作业按事件时间重算一遍，所以每个流特征**同时要写批实现或可重放**；两套逻辑 = skew 风险。\n- 大多数特征根本不需要秒级：90 天均值延迟 6 小时没有影响。\n**按特征的价值分档，每个特征在注册表里声明 SLA（新鲜度）**。\n\n**迟到和乱序**：\n- 用**事件时间**（event_ts）而不是处理时间做窗口；设 watermark（比如允许迟到 10 分钟），窗口在 watermark 过了之后才「关」；更晚的事件，要么丢弃并计数（指标），要么触发窗口的更新。\n- 写在线库时按 `event_ts` 条件写：旧的结果不能覆盖新的。\n- 迟到数据会让线上值（事件到时的快照）和事后重算值不同 → 这是 skew 的来源之一，所以对账要容许「窗口关闭后」的差异，对账的时间点要落在 watermark 之后。\n\n**怎么知道它正常**：每个流特征的**端到端延迟**（event_ts 到可读）p99、watermark 滞后、迟到事件丢弃率、流作业 checkpoint 时长、Kafka 消费滞后。",
+   "en": "A concrete example first. Fraud: a card is swiped three times within 40 seconds. A daily batch feature won't count those until tomorrow, so the decision sees zero: missed. A streaming feature, a one-minute windowed count written to the online store within 5 seconds, sees 3 and triggers the rule.\n\nThree freshness tiers. Batch, hourly or daily, on Spark: good for slow features like 90-day average spend, tenure or home city; cheap, easy to backfill and debug. Streaming, in seconds, with something like Flink consuming Kafka for windowed counts, sums and distincts over the last minute or hour; it needs state, late-event handling, and backfills by batch recomputation. Request-time, on-demand: things only the request has, like the current amount, device or location, or ratios between those and stored features. It runs in the feature server, must use the same transformation function, and in training it's recomputed from the labeled event's request payload.\n\nWhy not make everything streaming? Each streaming feature needs state, checkpoints and scaling, an order of magnitude more to operate than a batch job. Backfilling three months of history can only be done by a batch recomputation by event time, so each streaming feature needs a batch or replayable implementation too, and two implementations is skew risk. Most features don't need seconds anyway: a 90-day average delayed by 6 hours changes nothing. So tier by value, and each feature declares its freshness SLA in the registry.\n\nLate and out-of-order events: window by event time, not processing time, with a watermark that allows, say, 10 minutes of lateness; windows close after the watermark, and later events are dropped and counted or trigger a window update. Writes to the online store are conditional on event time. Late data makes the online snapshot differ from a later recomputation, a source of skew, so reconciliation should compare at times after the watermark. To monitor: end-to-end latency from event time to readable at p99 per streaming feature, watermark lag, late-drop rate, checkpoint duration and Kafka consumer lag.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_fresh"
+   ]
+  },
+  {
+   "nfr": "成本 / 吞吐",
+   "focus": [
+    "mat",
+    "online",
+    "lake"
+   ],
+   "q": "3,000 个特征、1 亿实体，在线库要放什么、怎么写才不把它写爆？",
+   "zh": "**先算账**：\n- 全量：1 亿实体 × 3,000 特征 × 8 B = **2.4 TB**，还不算副本。放内存就是 2.4 TB × 2 副本，非常贵。\n- 事实：每个模型只用约 300 个，且大量实体几个月没出现。\n- 依赖驱动 + 活跃实体：2,000 万 × 300 × 8 B ≈ **48 GB**。差了 50 倍。\n\n**怎么做**：\n1. **依赖驱动**：注册表记录「模型 → 它依赖的特征」。只有至少被一个线上模型依赖的特征才物化到在线库。模型下线、特征没人依赖 → 自动停物化、回收空间。\n2. **活跃实体 + TTL**：在线行带 TTL（比如 30 天没有更新就过期）。冷实体（很久没出现）读不到 → 返回默认值并标 `missing`；确实需要时可以回退「从数据湖按需补」（只给低频场景用）。\n3. **增量物化**：物化作业不是每次把 2,000 万行全写一遍，而是和上次比 diff，只写变化的行。每小时可能只有 5% 的行变了。\n4. **限速**：物化作业给在线库的写入带宽设上限（比如在线库写入余量的 30%），而且按分片错开，不要整点同时写 —— 否则物化一跑，在线读延迟就抖。\n5. **流式写入的合并**：同一个 key 在 1 秒内多次更新，可以在流作业里合并后再写。\n\n**在线库选型的成本视角**：\n- Redis：延迟低，但内存贵，百 GB 级可以接受。\n- DynamoDB / Bigtable 这类托管 KV：按读写量付费，容量弹性，延迟一般比 Redis 高一点；适合大而冷、读不极端的 view。\n- 常见做法是分层：延迟最敏感的 view 放 Redis，其它放托管 KV。\n\n**离线侧的成本**：\n- Parquet 列式 + 压缩，按日期分区，按 `entity_id` 分桶。PIT join 只读被用到的列和需要的分区，不全表扫。\n- 特征历史保留 2 年，更久的降到冷存储；训练集产物按版本保留，过期清理。\n\n**反问一句：这个特征真的需要在线吗？** 很多特征只被离线分析用，或者模型只在 T+1 的批预测里用 —— 它们不用进在线库，读离线表就行。每个特征声明「要不要上线」是最便宜的优化。",
+   "en": "The math first. Full materialization is 100 million entities times 3,000 features times 8 bytes, 2.4 terabytes, before replicas, and in memory with two replicas that's very expensive. The fact is each model uses about 300 features, and many entities haven't appeared in months. Dependency-driven plus active entities only: 20 million times 300 times 8 bytes, about 48 gigabytes. A 50 times difference.\n\nHow. One, dependency-driven: the registry records which models depend on which features, and only features with at least one online model get materialized; when a model is retired and nobody depends on a feature, materialization stops and space is reclaimed. Two, active entities plus TTL: online rows expire after, say, 30 days without updates; a cold entity returns a default with the missing flag, and for rare cases can fall back to an on-demand fetch from the lake. Three, incremental materialization: compare with the last run and write only changed rows, maybe 5 percent per hour. Four, rate limiting: cap the materialization write bandwidth, say at 30 percent of the store's spare write capacity, and stagger by shard rather than writing everything on the hour, otherwise read latency jitters whenever materialization runs. Five, coalesce multiple updates of one key within a second in the stream job.\n\nOn store choice by cost: Redis has low latency but memory is expensive, acceptable at the hundred-gigabyte level; managed KV like DynamoDB or Bigtable charge by read and write volume and scale elastically, with somewhat higher latency, good for large, cold views. A common setup is tiered: the most latency-sensitive views in Redis, the rest in managed KV.\n\nOffline cost: Parquet columnar and compressed, partitioned by date, bucketed by entity id, so the PIT join reads only the needed columns and partitions. Keep two years of history, move older data to cold storage, and expire old training-set outputs.\n\nThe senior question: does this feature need to be online at all? Many are used only for offline analysis or in T plus one batch predictions, and they can be read from the offline table. Having each feature declare whether it goes online is the cheapest optimization.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_materialize"
+   ]
+  },
+  {
+   "nfr": "质量与可用性（数据质量）",
+   "focus": [
+    "dq",
+    "slog",
+    "online"
+   ],
+   "q": "上游改了个字段，特征全变成了 null，没有任何作业失败。怎么发现？",
+   "zh": "**为什么难发现**：管道没挂，作业是绿的，行数也对，只是值错了。模型会悄悄变差，指标掉一周后才有人问。\n\n**特征级监控（不只是作业级）**，每个特征每天（或每小时）算：\n1. **缺失率**（null rate）：特征为空的比例。假设昨天 0.3%，今天 38% → 立刻告警。\n2. **分布漂移**：对比训练时的分布和线上最近 24 小时的分布。常用 PSI（Population Stability Index），行业里常用经验阈值 0.1（轻微）/ 0.25（显著），连续特征分箱后算，类别特征按类别占比算；也可以用 KS 检验。\n3. **范围 / 枚举校验**：金额不该是负的、国家码在白名单里、枚举值不出现新取值。\n4. **新鲜度**：`event_ts` 距现在多久，超过 SLA 告警（物化挂了、流停了）。\n5. **skew 不一致率**：上面深挖 2 的对账结果。\n\n**数据从哪来**：服务日志（线上实际值）→ 监控作业；训练集的特征分布作为基线，存在注册表里。\n\n**告警要指到「哪个特征、哪个上游数据集、哪个模型在用」**。注册表里有依赖关系，才能一步找到责任人。\n\n**阈值怎么定**：按特征重要性分级。模型里排前 20 的特征，缺失率变化 > 2 个百分点就报警；长尾特征阈值放宽，不然告警疲劳。\n\n**发现之后做什么**：\n- 自动：缺失率超线的特征，特征服务改用**默认值 / 上次值**并标记，避免用 null 乱打分（见深挖 6 的降级）。\n- 上游改了 schema → 在**数据源接入时做契约检查**（schema + 非空约束），不通过直接让作业失败，而不是悄悄通过。这样比事后监控早一步。\n\n**反问一句：所有特征都要监控吗？** 不是。模型实际依赖的 300 个特征需要，没人依赖的 2,700 个不需要。依赖关系再次说明了注册表的价值。\n\n**怎么验证监控本身是活的**：定期做注入测试 —— 在预发把一个特征的值人为置空，确认 N 分钟内告警触发。没出过告警不等于监控有效。",
+   "en": "Why is it hard to notice? The pipeline is up, jobs are green, row counts are right, only the values are wrong. The model quietly gets worse, and someone asks a week later.\n\nSo monitor at the feature level, not just the job level, daily or hourly for each feature. Missing rate: say yesterday 0.3 percent, today 38 percent, alert immediately. Distribution drift: compare the training distribution with the last 24 hours online. PSI, the population stability index, is common, with rule-of-thumb thresholds of 0.1 for slight and 0.25 for significant, computed on binned continuous features or on category shares; a KS test is another option. Range and enum checks: amounts shouldn't be negative, country codes must be in the allowed list, no new enum values. Freshness: how old the event time is, against the SLA, which catches a dead materialization or a stopped stream. And the skew mismatch rate from the previous dive.\n\nThe data comes from served logs, the real online values, feeding a monitoring job, and the training distribution is the baseline stored in the registry. Alerts must say which feature, which upstream dataset and which models use it, which needs the dependency graph in the registry. Thresholds are tiered by importance: for the top 20 features of a model, a missing-rate change over 2 percentage points pages; long-tail features get looser thresholds to avoid alert fatigue.\n\nAfter detection: automatically, for a feature over its missing threshold, the feature server falls back to a default or the last value and flags it, rather than scoring on nulls. And add contract checks at source ingestion, schema plus non-null constraints, so an upstream schema change fails the job instead of passing silently, which is a step earlier than monitoring.\n\nThe senior question: do we monitor every feature? No: the 300 that models use, not the 2,700 nobody depends on. And how do we know monitoring itself is alive? Run injection tests: null out a feature in staging and confirm the alert fires within N minutes. No alerts so far doesn't mean the monitor works.",
+   "add": [
+    "dq"
+   ],
+   "edges": [
+    "slog>dq:线上值",
+    "dq>online:缺失率"
+   ],
+   "choices": [
+    "c_dq"
+   ]
+  },
+  {
+   "nfr": "可用性（降级、换模型版本）",
+   "focus": [
+    "fs",
+    "emb",
+    "ecache"
+   ],
+   "q": "特征库慢了，或者 embedding 要换模型版本，线上怎么不挂、不乱？",
+   "zh": "## 一、特征库慢了或挂了怎么降级\n\n假设：在线库一个分片抖动，3 个实体里有 1 个读超时。\n- **不降级**：整个推理 5xx，业务看到的就是「模型挂了」。\n- **全部填默认值**：模型能打分，但缺失的特征模型训练时没见过大量缺失，分数失真。风控上就是**该拦的放过去了**。\n- **分级降级**（我的做法）：\n  1. 每个特征在注册表里有**重要度**和**降级策略**：默认值 / 上次已知值（本地缓存）/ 必须有（没有就不打分）。\n  2. 特征服务在超时预算内**取到什么返回什么**，`missing` 明确列出。\n  3. 模型服务看 `missing`：关键特征缺失 → 走**保守兜底**（风控转人工 / 走规则），不拿平均值瞎打分。\n  4. 训练时让模型见过缺失：对特征随机 dropout，使它对少量缺失鲁棒。\n- 在线库自己：副本跨可用区，读超时对副本 hedge。缺失率进监控（深挖 5）。\n\n## 二、embedding 换模型版本\n\n先说一个容易漏的点：**embedding 常常本身就是另一个模型的输入特征**（比如用户 embedding 喂给排序模型）。排序模型是在 v1 空间里训练的，直接把 v2 向量喂进去，输入分布突变，精度崩。\n\n**所以版本要进名字**：`user_emb_v1`、`user_emb_v2` 是两个不同的特征。\n\n流程（假设 v1 → v2）：\n1. **回填**：离线用新模型重算历史。注意历史 embedding 要 point-in-time：某个标签时间点用的 embedding，应该是用**当时的文本**算的，而不是现在的 —— 全量重算很贵（10 亿条是 a8 那一题），所以训练集常常只回填最近一段。\n2. **双写**：在线库同时存 v1 和 v2 两列；embedding 服务同时挂 v1、v2 两套 worker。\n3. **影子 / 双读**：推理时读 v1 给线上模型用，同时读 v2 喂**新训练的候选模型**影子打分，比较。\n4. **新模型随 v2 重训**，灰度切流量。\n5. v1 保留一个回滚窗口，之后下线、回收存储。\n\n**如果是向量检索（RAG）用的 embedding**：新旧向量不能混在同一个索引里，要新建 index version 并行建、切 alias（a4）。服务侧的责任是**每个向量带 model_version**，索引侧拒绝版本不匹配的查询。\n\n**反问一句：为什么要换？** 新模型在自己的数据上提升多少、算一遍十亿条的成本多少、下游要重训多少个模型 —— 没有收益证据，别因为「新模型发布了」就迁。",
+   "en": "Part one, when the feature store is slow or down. Say a store shard jitters and one of three entity reads times out. No degradation: the whole inference returns 5xx and the business sees the model as down. Fill everything with defaults: the model scores, but it never saw so many missing values in training, so scores are distorted, and in fraud that means letting through what should be blocked. My approach is graded degradation. Each feature has an importance and a fallback policy in the registry: a default, the last known value from a local cache, or required, meaning don't score without it. The feature server returns whatever it got within the timeout budget and lists the missing ones explicitly. The model server looks at the missing list: if a critical feature is missing, take a conservative fallback, like sending fraud to manual review or to rules, instead of scoring on averages. In training, randomly drop features so the model is robust to small amounts of missing data. The store itself has replicas across zones and hedges reads, and the missing rate is monitored.\n\nPart two, changing the embedding model. An easily missed point: an embedding is often itself an input feature to another model, like a user embedding feeding a ranker. The ranker was trained in the v1 space, so feeding it v2 vectors shifts the input distribution and accuracy collapses. So the version goes into the name: user embedding v1 and v2 are different features. The process, v1 to v2: backfill history offline with the new model, remembering that historical embeddings must be point-in-time, computed from the text as it was then, which is expensive, so training sets often backfill only a recent window. Dual-write both columns in the online store, and run both v1 and v2 worker pools. Shadow or double-read: serve v1 to the production model while v2 feeds the newly trained candidate model for shadow scoring. Retrain the downstream model on v2 and roll out gradually. Keep v1 for a rollback window, then retire it.\n\nIf the embeddings are for vector search, old and new vectors can't share an index: build a new index version in parallel and flip an alias, which is the vector search problem. Our responsibility is that every vector carries its model version and the index rejects mismatched queries. And the senior question: why switch at all? Without evidence of the gain, the cost of recomputing a billion documents and retraining downstream models isn't justified just because a new model was released.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_embver",
+    "c_degrade"
+   ]
+  }
+ ],
+ "final": {
+  "zh": "**终版**：事件 → Kafka → 批 / 流计算（同一份特征定义，来自注册表）→ 离线存储（Parquet，带 event_ts / available_ts）和在线存储（按实体聚合的 KV，event_ts 条件写）。\n训练走 PIT join（available_ts ≤ 标签时间 + TTL + leakage 检查）；在线走特征服务（并行批量 get + 请求时特征 + 分级降级 + 打日志）；日志回流做训练和对账；监控缺失率、漂移、skew。\nEmbedding 服务：缓存 + 按 token 预算的动态 batching；版本进名字，回填 + 双读 + 灰度切换。",
+  "en": "Final design: events flow through Kafka to batch and stream compute, all using one feature definition from the registry, into the offline store, Parquet with event time and available time, and the online store, an entity-aggregated KV with event-time conditional writes. Training uses the PIT join with available time at or before the label time, a TTL and a leakage check. Serving goes through the feature server with parallel batched gets, request-time features, graded degradation and logging. Logs flow back for training and reconciliation, and monitoring covers missing rate, drift and skew. The embedding service has a cache and dynamic batching by token budget, and versions live in the feature name, with backfill, double reads and a gradual cutover.",
+  "levels": [
+   {
+    "lvl": "Mid",
+    "t": "能把六步走完；知道离线 + 在线两个存储；说得出 train/serve skew 是什么；知道在线点查要用 KV；知道 embedding 换模型要重算。"
+   },
+   {
+    "lvl": "Senior",
+    "t": "把 point-in-time join 走成具体例子（available_ts、TTL、泄漏检查）；讲清 skew 的几个来源和三层防线；按实体聚合存储、批量并行读、Redis CROSSSLOT / DynamoDB 批量上限；批 / 流 / 请求时的取舍和迟到事件。"
+   },
+   {
+    "lvl": "Staff",
+    "t": "按依赖驱动 + 活跃实体控成本（2.4 TB 到 48 GB）；把 skew 变成会报警的指标，监控本身要注入测试；embedding 版本进特征名并联动下游模型重训；对「全流式」「全上线」「一定要换新模型」反问「真的需要吗」。"
+   }
+  ]
+ },
+ "choices": {
+  "c_pit": {
+   "q": "训练时怎么取「事件发生那一刻」的特征？",
+   "bad": {
+    "t": "拿特征表的最新值直接 join 标签",
+    "why": "最新值里包含了标签事件之后的信息：3 月 5 日 10:00 的申请，用了 3 月 6 日算出的 txn_count_7d = 9。离线 AUC 虚高，上线就掉，而且没有报错。"
+   },
+   "good": {
+    "t": "按日期 join 当天或前一天的快照",
+    "why": "能挡住大部分泄漏，容易实现。但粒度只有一天，流式特征（分钟级）做不到；快照每天存一份，存储乘以天数；批作业晚到时，快照里有线上当时没有的值。"
+   },
+   "great": {
+    "t": "按 (entity, 标签时间) 做 as-of join，用 available_ts ≤ 标签时间，带 TTL，并做 leakage 测试",
+    "why": "取线上当时真能读到的最近一行；太老的行置空；抽样把原始事件截断后重算，和 PIT 结果对比，不一致就是泄漏。引擎支持 ASOF JOIN 用原生的，否则 union + 窗口。"
+   },
+   "pick": "时间要有两个：值描述的时刻（event_ts）和值可读的时刻（available_ts）。"
+  },
+  "c_online": {
+   "q": "在线推理的特征放哪、怎么读？",
+   "bad": {
+    "t": "每次请求去数据湖 / OLAP 现算",
+    "why": "Parquet 扫描是百毫秒到秒级；5,000 req/s × 3 个实体，OLAP 并发和成本都扛不住；p99 < 10ms 根本不可能。"
+   },
+   "good": {
+    "t": "在线 KV，按实体存最新值",
+    "why": "点查毫秒级，Redis 或托管 KV 都行。但没有写入规则时，流和批并发写、乱序到达会让旧值盖掉新值。"
+   },
+   "great": {
+    "t": "按实体聚合的 KV + event_ts 条件写 + 按延迟分层（Redis / 托管 KV）",
+    "why": "一次请求 3 个 key；旧值不能覆盖新值；最敏感的 view 放 Redis，大而冷的放 DynamoDB / Bigtable 一类托管 KV。"
+   },
+   "pick": "在线存储只做一件事：按 key 点查，其它都不放在这条路径上。"
+  },
+  "c_sync": {
+   "q": "在线库的数据怎么来？",
+   "bad": {
+    "t": "应用 / 作业双写离线和在线两份",
+    "why": "两条代码路径，写一半失败就不一致；谁是真值说不清；回填历史时在线那份没有对应的路径。"
+   },
+   "good": {
+    "t": "离线算完，物化作业定期回灌在线库",
+    "why": "单一来源（数据湖），简单可靠，可重放。但新鲜度是物化周期（小时 / 天），做不了秒级特征。"
+   },
+   "great": {
+    "t": "批物化 + 流式特征同一份定义同时写在线和离线，event_ts 条件写",
+    "why": "流是在线的快路径，数据湖是真值和回放来源；批物化补齐和纠错；都按 event_ts 条件写，谁晚到都不会覆盖新值。"
+   },
+   "pick": "真值只有一个（数据湖），在线库是它的物化视图。"
+  },
+  "c_embbatch": {
+   "q": "embedding 服务怎么把 GPU 用满？",
+   "bad": {
+    "t": "一个请求一次前向（batch = 1）",
+    "why": "encoder 一次前向算力够，但 batch = 1 的 GPU 大部分空闲；200 req/s 就要很多卡，成本几倍。"
+   },
+   "good": {
+    "t": "固定 batch size，凑够 N 条再跑",
+    "why": "吞吐上去了。但低峰时永远凑不满，请求干等；长短不一的文本补齐到最长（padding）浪费算力；批的单位是条数，一条 8k 的和一条 20 的一样。"
+   },
+   "great": {
+    "t": "动态 batching：按 token 预算 + 最大等待 + 长度分桶 + 内容哈希缓存",
+    "why": "凑到 16k tokens 或等 5ms 就跑；相近长度一组减少 padding；key = model_version + sha256(text) 的缓存吃掉重复文本；超长文本由 truncate 参数明确处理。"
+   },
+   "pick": "批的单位是 token 不是条数，等待要有上界。"
+  },
+  "c_layout": {
+   "q": "一次请求 200 个特征，在线库里怎么存？",
+   "bad": {
+    "t": "每个特征一个 key",
+    "why": "一次请求 200 次读，5,000 req/s = 100 万 ops/s；网络往返、CPU、连接数都爆；p99 随 200 个读里最慢的那个抖。"
+   },
+   "good": {
+    "t": "按实体聚合：一个 key 一行，行里是该实体的所有特征",
+    "why": "一次请求 3 个 key，简单。但读 1 个特征也读整行；行很大时浪费带宽；更新一个特征要重写整行。"
+   },
+   "great": {
+    "t": "按 feature view 聚合（几 KB 一行）+ 更新频率不同的分 view + 紧凑二进制 + 并行批量读",
+    "why": "流式特征和日更特征分开 view，不为一个特征重写整行；protobuf / Avro；3 个实体并行读，Redis Cluster 按 slot 拆分、DynamoDB 按 100 个一批。"
+   },
+   "pick": "聚合粒度要和读取模式、更新模式同时匹配。"
+  },
+  "c_hotkey": {
+   "q": "一个爆款商品的 key 被所有请求读，单个分片扛不住怎么办？",
+   "bad": {
+    "t": "扩容整个集群",
+    "why": "单个 key 只在一个分片上，加机器不分担它的读；热点还在。"
+   },
+   "good": {
+    "t": "给热点 key 加读副本",
+    "why": "能分散读，但副本是整个分片的，浪费；副本同步有延迟，读到旧值。"
+   },
+   "great": {
+    "t": "进程内本地缓存（TTL 1–5 秒）+ 热 key 检测 + 必要时把 key 复制成 N 份随机读",
+    "why": "只对能容忍轻微陈旧的 view 开本地缓存；热点检测按分片 QPS 找；复制成 key#0..N 让读分散；写入要同时更新 N 份。"
+   },
+   "pick": "热点要在请求进入存储之前就削掉。"
+  },
+  "c_skew": {
+   "q": "怎么防 train/serve skew？",
+   "bad": {
+    "t": "离线用 SQL、线上另写一套 Java，靠人保持一致",
+    "why": "null、时区、取整、除零，任何一处不同都是 skew；而且没有报错，只有模型悄悄变差。"
+   },
+   "good": {
+    "t": "一份特征定义 + 同一份转换代码（批、流、请求时跑同一个 SQL / UDF 库）",
+    "why": "消除了逻辑上的 skew。但时间语义（迟到数据）、新鲜度、缺失处理仍可能不同，没法发现。"
+   },
+   "great": {
+    "t": "一份定义 + 线上打日志回流训练 + 持续对账，把不一致变成会报警的数",
+    "why": "日志里的值按定义和线上一致；新特征先 PIT 回填、上线后切日志；抽样对比在线值和离线重算值，不一致率 < 0.1%（假设）告警，每次改定义后立即跑。"
+   },
+   "pick": "不要指望「人保持一致」，要让不一致被测量出来。"
+  },
+  "c_fresh": {
+   "q": "特征要做到多新？全部流式行不行？",
+   "bad": {
+    "t": "所有特征都做成流式",
+    "why": "每个流特征要状态、checkpoint、回填要另写批实现，运维成本高一个量级；大多数特征（90 天均值）根本不需要秒级。"
+   },
+   "good": {
+    "t": "全部批，每天算一次",
+    "why": "最便宜，好调试。但 40 秒内刷 3 笔这类速度特征完全看不到，风控会漏。"
+   },
+   "great": {
+    "t": "按价值分三档：批（慢变）、流（速度 / 计数）、请求时（依赖当前请求），每个特征声明新鲜度 SLA",
+    "why": "streaming 只给真正需要秒级的；请求时特征用同一份转换函数；流特征用事件时间 + watermark；写在线库按 event_ts 条件写。"
+   },
+   "pick": "新鲜度是要花钱买的，按特征的价值买。"
+  },
+  "c_materialize": {
+   "q": "3,000 个特征、1 亿实体，在线库放什么？",
+   "bad": {
+    "t": "全量物化所有特征和所有实体",
+    "why": "1 亿 × 3,000 × 8 B = 2.4 TB，两副本放内存；大多数特征没有模型在用，大多数实体几个月没出现。"
+   },
+   "good": {
+    "t": "按 feature view 物化，只物化被模型用到的",
+    "why": "依赖由注册表记录，能砍掉大部分。但仍然物化全部实体，冷实体占空间。"
+   },
+   "great": {
+    "t": "依赖驱动 + 活跃实体 + TTL + 增量物化 + 写入限速",
+    "why": "2,000 万活跃 × 300 特征 × 8 B ≈ 48 GB；只写变化的行；物化带宽设上限、按分片错开；冷实体读不到就返回默认值 + missing。"
+   },
+   "pick": "在线库是个缓存：只放会被读的。"
+  },
+  "c_dq": {
+   "q": "特征悄悄坏了怎么发现？",
+   "bad": {
+    "t": "等模型线上指标掉了才发现",
+    "why": "指标滞后几天，且分不出是特征问题、数据问题还是模型问题；这段时间决策一直在出错。"
+   },
+   "good": {
+    "t": "监控管道：作业成功率、行数、延迟",
+    "why": "能发现挂了的作业。发现不了「作业绿、行数对、值全是 null」这类静默错误。"
+   },
+   "great": {
+    "t": "特征级监控：缺失率、PSI 漂移、范围 / 枚举、新鲜度、skew 率 + 接入契约检查 + 注入测试验证告警",
+    "why": "告警指到具体特征 + 上游数据集 + 使用它的模型；按重要性分级阈值；自动降级到默认值；定期注入缺失确认监控是活的。"
+   },
+   "pick": "监控的对象是特征的值，不是作业的状态。"
+  },
+  "c_embver": {
+   "q": "embedding 模型换版本，下游怎么办？",
+   "bad": {
+    "t": "原地覆盖：同名特征 / 索引直接换成新向量",
+    "why": "下游模型在 v1 空间训练，输入分布突变，精度崩；索引里新旧混着，距离没意义；无法回滚。"
+   },
+   "good": {
+    "t": "新版本新名字，全量回填完再一刀切",
+    "why": "安全，能回滚。但回填期间没法验证，切的时候是一次性风险，下游模型没有同步重训。"
+   },
+   "great": {
+    "t": "版本进名字（user_emb_v2），回填 + 双写 + 影子双读，下游模型随 v2 重训、灰度切，v1 留回滚窗口",
+    "why": "历史 embedding 要 PIT（当时的文本），很贵，所以训练集常只回填最近一段；有收益证据才迁。"
+   },
+   "pick": "换 embedding 模型不是换一个文件，是换一个特征空间。"
+  },
+  "c_degrade": {
+   "q": "特征库慢了或挂了，推理怎么办？",
+   "bad": {
+    "t": "等超时，整个推理失败",
+    "why": "存储一个分片抖动就让业务看到 5xx；99.9% 的可用性做不到。"
+   },
+   "good": {
+    "t": "超时后全部用默认值继续打分",
+    "why": "可用，但模型没见过大量缺失，分数失真；风控上会把该拦的放过去，而且没人知道。"
+   },
+   "great": {
+    "t": "按特征分级降级：默认值 / 上次值 / 必须有；返回 missing；关键特征缺失走保守兜底；训练时做缺失 dropout",
+    "why": "特征服务在预算内取到什么返回什么；模型服务看 missing 决定转人工或规则；缺失率进监控。"
+   },
+   "pick": "降级可以，但要显式（missing），而且降级的策略要在训练时就考虑过。"
+  }
+ },
+ "diagram": {
+  "w": 1040,
+  "h": 620,
+  "nodes": [
+   {
+    "id": "trainer",
+    "label": "训练作业",
+    "sub": "要点时间的特征",
+    "x": 80,
+    "y": 100,
+    "kind": "actor",
+    "info": "离线训练 / 评估作业。给出 (entity_id, event_ts, label) 的标签表和特征清单，拿到每一行当时的特征值。"
+   },
+   {
+    "id": "pit",
+    "label": "PIT Join",
+    "sub": "as-of join · 查泄漏",
+    "x": 280,
+    "y": 100,
+    "kind": "gpu",
+    "info": "核心执行节点（大规模 Spark / 引擎作业）。按 entity 分区、按时间排序，每个标签行取 available_ts ≤ 标签时间的最近一行；超过 TTL 置空；抽样截断重算做 leakage 检查。输出 Parquet 训练集。"
+   },
+   {
+    "id": "lake",
+    "label": "离线存储",
+    "sub": "Parquet 数据湖",
+    "x": 490,
+    "y": 100,
+    "kind": "db",
+    "info": "每个 feature view 一张表\n字段: entity_id, event_ts, available_ts, f1..fn\n按 event_ts 日期分区、按 entity_id 分桶；保留 2 年历史，更久的降冷存储；训练集产物按版本保留。"
+   },
+   {
+    "id": "etl",
+    "label": "批 / 流计算",
+    "sub": "Spark · Flink",
+    "x": 730,
+    "y": 100,
+    "kind": "svc",
+    "info": "同一份特征定义：批作业每小时 / 每天（Spark），流作业秒级窗口聚合（Flink）。事件时间 + watermark；写离线（真值）和在线（流特征快路径），在线按 event_ts 条件写。"
+   },
+   {
+    "id": "src",
+    "label": "事件流",
+    "sub": "Kafka",
+    "x": 960,
+    "y": 100,
+    "kind": "queue",
+    "info": "用户行为、交易等事件，每条带 event_ts。流作业从这里消费，也可重放做回填。"
+   },
+   {
+    "id": "infer",
+    "label": "推理服务",
+    "sub": "风控 / 推荐模型",
+    "x": 80,
+    "y": 300,
+    "kind": "actor",
+    "info": "线上模型服务。调特征服务拿特征，看返回的 missing 决定正常打分还是走保守兜底。"
+   },
+   {
+    "id": "fs",
+    "label": "特征服务",
+    "sub": "点查 · 请求时特征",
+    "x": 280,
+    "y": 300,
+    "kind": "svc",
+    "info": "无状态。按实体并行批量 get；用同一份转换函数算请求时特征；超时预算内取到什么返回什么，missing 明确列出；本地缓存热点；异步写特征日志。"
+   },
+   {
+    "id": "online",
+    "label": "在线存储",
+    "sub": "Redis / 托管 KV",
+    "x": 490,
+    "y": 300,
+    "kind": "db",
+    "info": "key: {view}:{entity_id}\nvalue: 该实体该 view 全部特征（protobuf）, event_ts, available_ts\n按 event_ts 条件写；TTL；约 2000 万活跃实体 × 300 特征，百 GB 级。"
+   },
+   {
+    "id": "mat",
+    "label": "物化作业",
+    "sub": "离线 → 在线",
+    "x": 730,
+    "y": 300,
+    "kind": "svc",
+    "info": "把数据湖里每个实体的最新值写进在线库。依赖驱动（只物化被模型用到的特征）、增量（只写变化的行）、限速并按分片错开。"
+   },
+   {
+    "id": "reg",
+    "label": "特征注册表",
+    "sub": "定义 · 依赖 · TTL",
+    "x": 960,
+    "y": 300,
+    "kind": "db",
+    "info": "feature view: 数据源, 转换, 窗口, TTL, 默认值, 重要度, 新鲜度 SLA, 负责人\nmodel -> features 依赖\n训练分布基线（供漂移监控）。"
+   },
+   {
+    "id": "llm",
+    "label": "LLM 应用",
+    "sub": "RAG / 摘要 / 搜索",
+    "x": 80,
+    "y": 500,
+    "kind": "actor",
+    "info": "传文本拿 embedding（在线单条或小批量）；自己存向量时一并存 model_version。"
+   },
+   {
+    "id": "emb",
+    "label": "Embedding 服务",
+    "sub": "GPU · 动态 batching",
+    "x": 280,
+    "y": 500,
+    "kind": "gpu",
+    "info": "encoder 模型，一次前向出结果。按 token 预算（如 16k）或最长等 5ms 凑批，长度分桶；v1 / v2 可同时挂两套 worker。200 req/s × 200 tokens = 4 万 tokens/s，假设单卡 2 万 → 约 4 张 + 1 张冗余。"
+   },
+   {
+    "id": "ecache",
+    "label": "向量缓存",
+    "sub": "版本 + 内容哈希",
+    "x": 490,
+    "y": 500,
+    "kind": "db",
+    "info": "key: model_version + sha256(text)\nvalue: embedding\n重复文本直接命中；换版本天然不冲突。"
+   },
+   {
+    "id": "slog",
+    "label": "服务日志",
+    "sub": "实际用到的值",
+    "x": 730,
+    "y": 500,
+    "kind": "queue",
+    "info": "每次预测：request_id, entity, feature, value, event_ts。回流进数据湖当训练特征（log-and-wait），也喂监控和对账。"
+   },
+   {
+    "id": "dq",
+    "label": "质量监控",
+    "sub": "缺失 · 漂移 · skew",
+    "x": 960,
+    "y": 500,
+    "kind": "svc",
+    "info": "每特征每天 / 每小时：缺失率、PSI、范围 / 枚举、新鲜度、在线值 vs 离线重算的不一致率。告警指到特征 + 上游数据集 + 使用它的模型；定期注入缺失验证监控是活的。"
+   }
+  ]
+ },
+ "followups": [
+  {
+   "tag": "原理",
+   "q_zh": "什么是 train/serve skew？说几个真实来源，怎么定位是不是它？",
+   "q_en": "What is train/serve skew? Give some real sources, and how do you tell it's the cause?",
+   "zh": "**定义一句话**：训练时模型看到的特征，和线上推理时看到的特征，**不是同一个分布 / 同一个值**，于是线上效果比离线评估差，而且没有报错。\n\n**真实来源**（每个都有具体的例子）：\n1. **两套实现**：训练用 SQL，线上用 Java 重写。比如 SQL 里 `avg` 忽略 null，Java 里把 null 当 0。\n2. **时间语义**：训练用事后完整的数据；线上算的时候有些事件还没到。离线 `txn_count_1h` 比线上大。\n3. **新鲜度**：线上读到的是昨晚批作业算的值，训练时却对齐到了当天。\n4. **缺失处理**：线上读超时就填 0，训练时这个特征几乎不缺失。\n5. **数据源不同**：训练读清洗过的数据，线上读原始流。\n\n**怎么定位是不是它**（我会这样一步步做）：\n1. 取一批线上预测，从**服务日志**里拿到当时实际用的特征值。\n2. 把这些特征值喂给**离线模型**重新打分。如果得分和线上一致 → 模型和推理没问题，问题在特征值本身。\n3. 逐特征对比：线上日志里的分布 vs 训练集里的分布（PSI、缺失率）。哪个特征分布明显不同，就是嫌疑。\n4. 对嫌疑特征，拿同一个（实体、时间点），用离线管道重算一次，和日志里的值比。不一致 → 实现 skew；一致但分布不同 → 可能是真实的数据漂移，不是 skew。\n\n**区分 skew 和 drift**：skew 是**同一时刻**线上和离线的值不同（实现问题）；drift 是**随时间**真实世界变了（需要重训）。两者的修法完全不同，不要混。\n\n**对比**：A：只看模型指标掉了，去重训 —— 如果是 skew，重训没用；B：先用日志重放判断是 skew 还是 drift，再决定改管道还是重训。",
+   "en": "One-sentence definition: the features the model saw in training are not the same values or distribution as the features it sees in production, so online quality is worse than the offline evaluation, with no error.\n\nReal sources. One, two implementations: training in SQL, serving rewritten in Java; say avg in SQL ignores nulls while the Java treats null as zero. Two, time semantics: training uses complete data after the fact, while online some events haven't arrived, so the offline one-hour count is larger. Three, freshness: online reads last night's batch value, while training aligned to the same day. Four, missing handling: online fills zero on timeout, while in training the feature is almost never missing. Five, different data sources: cleaned data in training, the raw stream online.\n\nHow I'd tell whether it's the cause. Step one, take a batch of production predictions and get the feature values actually used from the served logs. Step two, feed those values to the offline model and re-score. If the scores match production, the model and serving are fine and the problem is in the feature values. Step three, compare per feature the logged distribution against the training distribution, with PSI and missing rate, and the features that differ are the suspects. Step four, for a suspect, take the same entity and timestamp, recompute with the offline pipeline and compare with the logged value. If they differ, it's an implementation skew; if they match but the distributions differ, it's probably real data drift, not skew.\n\nSkew versus drift: skew is the online and offline values differing at the same moment, an implementation problem; drift is the real world changing over time, which needs retraining. The fixes are totally different, so don't mix them. Contrast: just seeing the metric drop and retraining does nothing if it's skew; replay the logs first to decide whether to fix the pipeline or retrain."
+  },
+  {
+   "tag": "原理",
+   "q_zh": "point-in-time join 是什么？走一个具体例子，available_ts 为什么需要？",
+   "q_en": "What is a point-in-time join? Walk through an example, and explain why available time is needed.",
+   "zh": "**一句话**：训练集里每一行标签，只能用**那个时间点之前、线上当时真的读得到**的特征值，不能用之后的。否则是**数据泄漏**，模型偷看了未来。\n\n**例子**：风控，标签是「用户 U 在 3 月 5 日 10:00 申请贷款」，后来违约。特征 `txn_count_7d`，每天凌晨批算：\n- 3 月 4 日的值 = 5（3 月 4 日 03:00 可读）\n- 3 月 5 日的值 = 6（3 月 5 日 03:00 可读）\n- 3 月 6 日的值 = 9（3 月 6 日 03:00 可读）\n\n**join 的规则**：对每一行标签，在该实体的特征行里取 `available_ts ≤ 标签时间` 的**最近一行**。→ 3 月 5 日 10:00 用 3 月 5 日 03:00 那行，值 = 6。\n\n**错的做法**：\n- 取最新值 → 9。里面含 3 月 5 日 10:00 以后的交易，泄漏。\n- 按 `event_ts ≤ 标签时间` 取最近一行：看似对，但**忽略了「值什么时候真正可读」**。假设 3 月 5 日的批作业那天出了故障，延迟到 11:30 才写好。线上 10:00 实际用的是 3 月 4 日的 5。只用 `event_ts` 会得到 6，训练和线上又不一致了（这是**另一种** skew，不是泄漏）。\n\n**所以需要两个时间**：`event_ts` 是「值描述的是哪个时刻」，`available_ts` 是「值什么时候能被线上读到」。PIT 用 `available_ts` 判断可见性。\n\n**还有两个细节**：\n- **TTL**：找到的最近一行如果比 TTL（比如 2 天）还老，就置为空，对应线上「读不到」的情形。\n- **标签自己的延迟**：标签（比如是否违约）要 30 天后才知道，但**特征用的是事件发生时刻**，不是标签确定的时刻。\n\n**怎么验证**：leakage 测试 —— 抽样实体，把原始事件截断到标签时间前，重新算一遍特征，和 PIT 结果比。",
+   "en": "One sentence: for each label row in the training set, you may only use feature values from before that timestamp that were actually readable online at that time. Otherwise it's data leakage, the model peeking at the future.\n\nAn example. Fraud: the label is user U applying for a loan at 10:00 on March 5, and later defaulting. The feature is the 7-day transaction count, computed by a batch job each night. The March 4 value is 5, readable at 03:00 that day; March 5 is 6, readable at 03:00; March 6 is 9, readable at 03:00 on March 6. The rule: for each label row, take the latest row for that entity whose available time is at or before the label time. So 10:00 on March 5 uses the March 5 row, 6.\n\nWrong approaches. The latest value is 9, which contains transactions after 10:00 on March 5, so that's leakage. Taking the latest row by event time at or before the label looks right, but it ignores when the value became readable. Suppose the March 5 batch failed that day and wasn't written until 11:30. Production at 10:00 actually used the March 4 value, 5. Using event time alone gives 6, and training and serving disagree again, which is a different kind of skew, not leakage.\n\nSo we need two timestamps: event time is which moment the value describes, and available time is when online could read it, and the PIT join judges visibility by available time. Two more details. A TTL: if the latest row found is older than the TTL, say two days, set it to null, matching what happens online when nothing is readable. And label delay: the default label might be known 30 days later, but features are taken as of the event moment, not when the label was determined. To verify, run a leakage test: sample entities, truncate raw events to before the label time, recompute the features and compare with the PIT output."
+  },
+  {
+   "tag": "设计",
+   "q_zh": "在线库里流式写入和批物化同时写同一个 key，乱序到达怎么保证不被旧值覆盖？",
+   "q_en": "Streaming writes and batch materialization write the same key, possibly out of order. How do you prevent an old value overwriting a new one?",
+   "zh": "**场景**：用户 U 的 `txn_count_1h`。\n- 流作业 10:00:05 算出值 3，写进去。\n- 批物化作业从数据湖取了 09:59 的快照（值 2），在 10:00:20 才写进去。\n- 没有保护的话，最后在线库里是 2 —— **旧值覆盖了新值**。\n\n**做法：每次写带 `event_ts`，存储做条件写**\n- 每一行存 `event_ts`（这个值描述的时刻）。\n- 写入规则：**只有新值的 `event_ts` 大于已存的才更新**。\n- Redis：用 Lua 脚本把「读 ts、比较、写」做成一个原子操作（Redis 单线程执行脚本，保证原子）；或者用 Hash 字段存 ts，脚本里比较。\n- DynamoDB：`ConditionExpression`，比如 `attribute_not_exists(event_ts) OR event_ts < :new_ts`；条件不满足会返回 ConditionalCheckFailed，作业忽略即可。\n- 相同 `event_ts` 的重复写：幂等，写了也不变。\n\n**好处**：\n- 流和批可以并发写，不用协调谁先谁后。\n- 作业重试 / 重放（Kafka 重新消费）不会破坏数据 —— 幂等。\n- 批物化可以放心「补写」和「纠错」，不会盖掉流的新数据。\n\n**要小心的**：\n- **事件时间要可靠**。如果上游事件时钟偏了（设备时钟），会让「更新」被当成旧值丢掉。对策：用服务端接收时间，或者对偏差过大的事件时间做校正 / 隔离。\n- **删除**：想让一个实体的特征失效（比如用户注销），要写一个带更高 `event_ts` 的 tombstone，不能直接删 key，否则迟到的旧写入会把它「复活」。\n- **一行多个特征不同时间**：同一 view 里各特征 `event_ts` 不同怎么办？要么整行一个 `event_ts`（所有特征由同一作业一起算），要么每个特征单独存 ts（行变大）。我选前者：同一 view 里的特征由同一个作业产出，更新频率相同。\n\n**对比**：A：靠「先写批后写流」的调度顺序，一次作业晚了就出错；B：把顺序问题交给数据自己（`event_ts`），让写入变成可交换的操作。",
+   "en": "The scenario: user U's one-hour transaction count. The stream job computes 3 at 10:00:05 and writes it. The batch materialization job took a snapshot from the lake as of 09:59, value 2, and writes it at 10:00:20. With no protection the online store ends up with 2: the old value overwrote the new one.\n\nThe fix is that every write carries an event time and the store does a conditional write. Each row stores the event time of the value it holds. The rule: update only if the new event time is greater than the stored one. In Redis, use a Lua script to make read timestamp, compare and write atomic, since scripts run atomically in Redis. In DynamoDB, use a condition expression, like event time doesn't exist or is less than the new one; if the condition fails you get a conditional check failure and the job just ignores it. A repeated write with the same event time is idempotent.\n\nThe benefits: streaming and batch can write concurrently without coordinating order; job retries and Kafka replays don't corrupt data; and batch materialization can safely backfill and correct without overwriting newer streaming data.\n\nWatch-outs. Event time must be reliable: a skewed device clock can make an update look old and get dropped, so use server receive time or correct or quarantine events with big skew. Deletion: to invalidate an entity's features, write a tombstone with a higher event time instead of deleting the key, otherwise a late old write resurrects it. And features in one row with different event times: either one event time per row, with all features in a view produced by the same job, or per-feature timestamps and a bigger row. I choose the first: features in one view come from one job and share an update cadence.\n\nThe contrast: relying on job scheduling order, batch first and stream second, breaks the first time a job runs late; putting the ordering in the data itself, with event time, makes writes safe in any order."
+  },
+  {
+   "tag": "取舍",
+   "q_zh": "训练集用 point-in-time 回填，还是用线上日志回流（log-and-wait）？什么时候用哪个？",
+   "q_en": "Should a training set come from point-in-time backfill or from logging served features and waiting? When do you use which?",
+   "zh": "**两种方式**：\n- **PIT 回填**：用历史事件和特征定义，离线重算每个时间点的特征，再 as-of join。\n- **log-and-wait（日志回流）**：线上每次预测都把实际用到的特征值写日志，等标签到了，直接用日志里的值做训练特征。\n\n**比较**：\n\n| | PIT 回填 | 日志回流 |\n|---|---|---|\n| skew | 取决于离线重算是否和线上一致，需要对账 | **零**（用的就是线上的值） |\n| 新特征 | **可以**，现在定义、回填历史 | 不行，要先上线、再攒数据 |\n| 速度 | 立刻可以训练 | 要等标签 + 攒数据（风控可能几十天） |\n| 成本 | 重算历史，算力大 | 存日志，存储大 |\n| 样本偏差 | 可以覆盖没被打分的人群 | 只有被线上打分的样本（选择偏差） |\n\n**样本偏差要说清**：日志里只有「被线上模型打过分的请求」。风控被拒绝的人没有后续标签，训练集里就缺了这部分，模型在新策略下表现会偏。解法是**保留一小部分随机放行的探索流量**，或者用 PIT 回填覆盖全体。\n\n**我的做法：两条一起用**\n1. 新特征：先 PIT 回填，快速做离线实验、训练出第一版。\n2. 特征上线后打日志；累积够数据后，训练切到「日志为主 + PIT 补充」。\n3. 持续用**日志值 vs PIT 重算值**做对账：这个差异率**就是 skew 的度量**。差异大，说明离线管道和线上不一致，要修管道。\n\n**成本上的小技巧**：日志只记实际**用到的特征 + event_ts + 请求 id**，不记整行；按采样率记（对海量低价值请求采样 10%）；训练前才 join 标签，不在日志里存标签。\n\n**反问一句：** 你们的标签要多久才能确定？如果是 30 天以上，log-and-wait 的反馈很慢，更依赖 PIT 回填。",
+   "en": "Two ways. PIT backfill: use historical events and the feature definitions to recompute features at each timestamp offline, then do the as-of join. Log-and-wait: every online prediction logs the feature values it actually used, and when the label arrives we use those logged values as training features.\n\nCompare them. Skew: backfill depends on whether the offline recomputation matches online, so it needs reconciliation; logging is zero, since it's literally the online value. New features: backfill can do it, define it now and backfill history; logging can't, you have to launch and accumulate. Speed: backfill can train immediately; logging needs labels plus accumulation, which for fraud can be tens of days. Cost: backfill recomputes history, which is compute heavy; logging stores logs, which is storage heavy. Sample bias: backfill can cover populations that were never scored; logs only contain requests the live model scored, a selection bias.\n\nThe bias point matters. In fraud, applicants who were rejected have no later labels, so the training set misses them and the model behaves oddly under a new policy. The fix is to keep a small share of random exploration traffic that is let through, or to use backfill to cover everyone.\n\nMy approach is to use both. A new feature is first backfilled, so we can run offline experiments and train a first version. After launch it logs, and once there's enough data, training moves to logs as the main source with backfill as a supplement. And we continuously reconcile the logged value against the backfill recomputation, because that mismatch rate is the measure of skew; if it's large, the offline pipeline and the online path disagree and we fix the pipeline.\n\nCost tricks: log only the features actually used, with event time and request id, not whole rows; sample low-value requests, say 10 percent; and join labels at training time instead of storing them in logs. And a question back: how long until your labels are known? If it's 30 days or more, log-and-wait feedback is slow and you lean more on backfill."
+  },
+  {
+   "tag": "设计",
+   "q_zh": "embedding 服务怎么做动态 batching？怎么算要几张卡？缓存值得做吗？",
+   "q_en": "How does dynamic batching work in the embedding service, how do you size the GPUs, and is caching worth it?",
+   "zh": "**为什么要 batching**：encoder 一次前向，batch=1 时 GPU 的大部分算力闲着。多条请求拼成一个 batch，一次前向一起算，GPU 利用率和吞吐明显上升。\n\n**动态 batching 怎么做**：\n1. 请求进一个队列。\n2. 一个 batcher 线程收集请求，直到 **token 预算**满（比如 16,000 tokens）或**最长等待**到（比如 5ms），先到先停。\n3. 按长度排序、相近长度分桶，同一桶内 padding 到最长，浪费很少。\n4. 一次前向，结果拆回各请求。\n\n**为什么用 token 不用条数**：一条 8,000 tokens 的和一条 20 tokens 的，算力差 400 倍。按条数凑 batch，OOM 和延迟抖动都会来。\n\n**最大等待是延迟预算的一部分**：p99 < 100ms 的预算里，等待 5ms、前向 20ms、网络和队列 20ms，剩余是余量。低流量时等待上界保证不会干等。\n\n**算卡数**（假设都写出来）：\n- 200 req/s × 200 tokens = 40,000 tokens/s。\n- 假设一张卡稳定 20,000 tokens/s（**对着自己的模型压测得出**，不是公开数字）→ 2 张。\n- 利用率目标 50% 给峰值和尾延迟留余量 → 4 张，加 1 张冗余 → 5 张。\n- 峰值如果是平均的 3 倍，要么多留，要么靠队列 + 限流削峰。\n\n**缓存值得吗**：\n- 值得，如果有大量重复文本：同一个文档被反复重新索引、热门查询、模板化文本。\n- key = `model_version + sha256(text)`；换版本时不会冲突，不用主动失效。\n- 用命中率衡量：命中率 30% 就省了 30% 的 GPU。如果文本几乎全是唯一的（每条用户消息都不同），命中率接近 0，就不要建，省一份基础设施。\n- 注意隐私：缓存里存了和文本相关的向量，要按租户隔离 key（加租户前缀），否则 A 租户能通过命中时间推断 B 租户的内容。\n\n**超长文本**：模型有最大长度。`truncate: true` 明确截断并在响应里标记，或者调用方先切块再各自 embed。别悄悄截断。\n\n**批量（离线）**：几十万条以上的作业不走这个在线服务，走 a8 的离线批处理，低优先级填谷。",
+   "en": "Why batching: with an encoder forward pass at batch size 1, most of the GPU sits idle. Combining several requests into one batch and running one forward pass raises utilization and throughput a lot.\n\nHow dynamic batching works: requests go into a queue; a batcher collects them until the token budget is full, say 16,000 tokens, or the maximum wait expires, say 5 milliseconds, whichever comes first. It sorts by length into buckets so padding inside a batch is small, runs one forward pass, and splits results back to the requests. We use tokens, not count, because an 8,000-token text and a 20-token text differ by 400 times in compute, and batching by count causes OOM and latency jitter. The maximum wait is part of the latency budget: of a 100 millisecond p99, 5 for waiting, 20 for the forward pass, 20 for network and queue, with the rest as slack, and at low traffic the upper bound guarantees no idle waiting.\n\nSizing, with assumptions written down. 200 requests a second times 200 tokens is 40,000 tokens a second. Assume one GPU sustains 20,000 tokens a second on this model, a number I'd get by load testing our own model, not a public figure, so 2 GPUs. Target 50 percent utilization for peaks and the tail, so 4, plus one spare, 5. If peak is three times average, either keep more or absorb it with queueing and rate limits.\n\nIs caching worth it? Yes if there are many repeated texts: documents re-indexed repeatedly, popular queries, templated text. Key is model version plus a hash of the text, so a version change doesn't collide. Measure by hit rate: a 30 percent hit rate saves 30 percent of GPU. If texts are nearly all unique, the hit rate is near zero and we shouldn't build it. On privacy: prefix the key with the tenant, otherwise one tenant could infer another's content from hit timing.\n\nLong texts: the model has a max length; truncate true truncates explicitly and flags it, or the caller chunks first. Never silently truncate. And batch jobs of hundreds of thousands of items skip this online service and go through the offline batch pipeline at low priority."
+  },
+  {
+   "tag": "运维",
+   "q_zh": "怎么监控特征平台本身正常？线上线下一致性、新鲜度、缺失率分别看什么？",
+   "q_en": "How do you monitor the feature platform itself: consistency, freshness and missing rate?",
+   "zh": "**分四类指标**，每类回答一个问题。\n\n**1. 这个特征还新鲜吗（freshness）**\n- 每个特征（或每个 view）：`now − event_ts` 的 p99，对比它声明的 SLA。\n- 流特征：端到端延迟（事件发生 → 在线库可读）p99、watermark 滞后、Kafka 消费滞后、迟到事件丢弃率。\n- 批特征：作业完成时间 vs 期望时间；物化作业的完成时间。\n- 告警：超过 SLA 的 2 倍；并且把「这个 view 被哪些模型用」带上。\n\n**2. 特征值对不对（quality）**\n- 缺失率：每个特征的 null 比例，对比自己的 7 天基线。\n- 分布漂移：PSI（常用经验阈值 0.1 / 0.25）或 KS，线上最近 24 小时 vs 训练基线。\n- 范围 / 枚举校验、重复主键、行数突变。\n\n**3. 线上线下一致吗（skew）**\n- 抽样（实体、时间点），线上日志值 vs 离线重算值，不一致率按特征统计，目标 < 0.1%（假设阈值）。\n- 每次发布特征定义 / 作业 / 引擎版本后必须跑一次。\n- PIT 训练集的 leakage 检查结果挂在产物上，失败不允许用于训练。\n\n**4. 服务本身（serving）**\n- 在线库读延迟 p50 / p99（分 view），命中率（key 不存在比例），每分片 QPS / CPU。\n- `missing` 占比、降级触发次数、hedge 触发率。\n- embedding 服务：队列长度、batch 平均 token 数、GPU 利用率、缓存命中率、p99。\n\n**把「会报警的数」放在首位**：我最看重三个：新鲜度滞后、缺失率、skew 不一致率。其它是诊断用。\n\n**监控自己要有人监控**：\n- 注入测试：定期在预发置空一个特征、制造一次延迟，确认告警 N 分钟内触发。\n- 「没有数据」本身要告警：监控作业挂了，仪表盘全绿，是最糟的情况。\n\n**反问一句：** 你们现在的告警是发给特征的 owner，还是发给用这个特征的模型 owner？前者知道怎么修，后者知道影响多大，两边都要通知。",
+   "en": "Four categories of metrics, each answering one question.\n\nOne, is the feature fresh? Per feature or view, the p99 of now minus event time against its declared SLA. For streaming features: end-to-end latency from event to readable online at p99, watermark lag, Kafka consumer lag and late-event drop rate. For batch: job completion time against the expected time, plus materialization completion. Alert at twice the SLA and include which models use the view.\n\nTwo, are the values right? Missing rate per feature against its own 7-day baseline. Drift: PSI, with the common rule-of-thumb thresholds of 0.1 and 0.25, or a KS test, comparing the last 24 hours online with the training baseline. Range and enum checks, duplicate keys, sudden row-count changes.\n\nThree, do online and offline agree? Sample entity and timestamp pairs, compare the logged online value with an offline recomputation, mismatch rate per feature, target under 0.1 percent as an assumed threshold. Run it after every release of a definition, job or engine version. And the leakage check on PIT training sets is attached to the artifact, and a failed one can't be used for training.\n\nFour, the serving layer itself. Online store read latency at p50 and p99 per view, hit rate meaning how often a key doesn't exist, per-shard QPS and CPU. The missing ratio, degradation count, hedge rate. For the embedding service: queue length, average tokens per batch, GPU utilization, cache hit rate and p99.\n\nIf I had to pick the numbers that page someone: freshness lag, missing rate and the skew mismatch rate; the rest is for diagnosis. And the monitoring needs monitoring: injection tests that null out a feature or add delay in staging and confirm an alert in N minutes, and an alert on no data at all, because a dead monitoring job with an all-green dashboard is the worst case. A question back: do alerts go to the feature owner or to the owner of the model that uses it? The first knows how to fix it, the second knows the impact, and both need to hear."
+  },
+  {
+   "tag": "设计",
+   "q_zh": "离线特征表为什么用 Parquet？按什么分区？小文件和 PIT join 的读放大怎么处理？",
+   "q_en": "Why Parquet for offline feature tables, how do you partition, and how do you handle small files and read amplification in the PIT join?",
+   "zh": "**为什么 Parquet**：列式存储。特征表很宽（几百到几千列），一次训练只用其中几十列。列式让你**只读用到的列**，行式（CSV、JSON）必须读整行。\n- 同一列的值类型相同、相近，压缩率高（字典编码、run-length）。\n- 每个 row group 带每列的 min / max 统计，引擎可以用谓词下推跳过整块不相关的数据。\n\n**怎么分区**（我会同时回答「按什么」和「为什么」）：\n- 一级：按 `event_ts` 的**日期**分区。PIT join 和回填都是按时间范围读，分区裁剪能直接跳过不相关的日期；保留策略（2 年，更老的降冷存储）也按日期目录操作。\n- 二级：按 `entity_id` 的哈希**分桶**（比如 256 个桶），桶内按 `entity_id, event_ts` 排序。as-of join 是按实体对齐的，两边用同样的分桶，join 不需要全局 shuffle，桶内合并就行。\n- **不要**把 `entity_id` 直接当分区列：1 亿个实体 = 1 亿个目录，元数据直接爆。\n\n**小文件问题**：流作业每分钟落一批，一天几千个小文件；列式小文件读的时候打开文件的开销比读数据还大。\n- 流落地写到一个「近期」区，定期（每小时 / 每天）用合并作业把小文件合成 256 MB–1 GB 的大文件。\n- 这时要用支持原子提交的表格式（Delta Lake、Iceberg、Hudi 都是这个目的），让合并过程中读者看到的是一致的快照。\n\n**读放大**：PIT join 要读「标签时间之前的所有特征行」。如果一个实体几年有几千行，每个标签都要往回找 —— 做法：\n- 对每个标签，只需要 `available_ts` 不晚于它的**最近一行**，不是全部历史；sort-merge 一遍就行，复杂度和行数线性。\n- 加 **TTL 窗口**：只往回看 TTL 那么长（比如 7 天），分区裁剪能进一步少读。\n- 标签表按实体先 repartition，和特征表同样的分桶。\n\n**反问一句：** 你们的特征历史是 snapshot 型（每天一整份）还是 change-log 型（只有变化才有一行）？前者好理解但存储乘以天数，后者省但 as-of join 更依赖排序和合并。",
+   "en": "Why Parquet: it's columnar. Feature tables are wide, hundreds to thousands of columns, and one training run uses a few dozen of them. Columnar lets you read only the columns you need, while row formats like CSV or JSON must read whole rows. Values in a column share a type and are similar, so compression is good, with dictionary and run-length encoding. Each row group stores min and max statistics per column, so engines can push predicates down and skip whole blocks.\n\nPartitioning. First level, by the date of event time: the PIT join and backfills read time ranges, so partition pruning skips irrelevant dates, and retention, two years with older data moved to cold storage, also works on date directories. Second level, hash buckets on entity id, say 256, with files sorted by entity id and event time inside each bucket. The as-of join aligns by entity, so with both sides bucketed the same way there's no global shuffle, just a merge inside each bucket. Don't use entity id itself as a partition column: 100 million entities would be 100 million directories and the metadata would blow up.\n\nSmall files: a streaming job landing every minute creates thousands of small files a day, and with columnar files the open overhead can exceed the read time. Land into a recent area and run compaction hourly or daily to merge them into 256 megabyte to 1 gigabyte files, using a table format with atomic commits, like Delta Lake, Iceberg or Hudi, so readers see a consistent snapshot during compaction.\n\nRead amplification: the PIT join must find, for each label, the latest row not after it. If an entity has thousands of rows over years, we don't scan all history for each label: a sort-merge pass handles it linearly. Add a TTL window so we only look back, say, 7 days, which also lets partition pruning read less. And repartition the label table by entity with the same buckets as the feature table.\n\nA question back: is your feature history snapshot style, a full copy every day, or change-log style, a row only when something changes? The first is easy to reason about but multiplies storage by days; the second is compact but as-of joins depend more on sorting and merging."
+  },
+  {
+   "tag": "痛点",
+   "q_zh": "面试官：「我们的风控模型离线 AUC 0.91，上线一个月线上只有 0.83，没有报警，特征也都在。」你怎么接？",
+   "q_en": "Interviewer: \"Our fraud model has offline AUC 0.91, but a month after launch it's 0.83 online. No alerts, and all the features are present.\" How do you respond?",
+   "zh": "**先给判断顺序**（30 秒说完）：先分清是**泄漏**（离线虚高）、**skew**（离线和线上特征不一样）、还是**漂移 / 样本偏差**（世界变了或评估口径不同）。三者修法完全不同。\n\n1. **先怀疑离线评估是虚高的**：训练集是不是 point-in-time 的？有没有用最新特征值 join 标签？做 leakage 测试：抽样实体，截断事件到标签时间前重算特征，和训练集比。如果不一致 → 泄漏，0.91 本来就不可信。\n2. **再查 skew**：拿一批线上预测，从服务日志拿实际用的特征值，喂给离线模型重打分。分数一致 → 问题在特征值。逐特征比较线上分布 vs 训练分布（PSI、缺失率），找分布差得最多的几个特征，对这几个做「同一（实体、时间点）离线重算 vs 线上日志」的对账。\n3. **最后才看漂移和口径**：评估口径是否一致（线上只有被模型放行的样本才有标签，选择偏差；线上 AUC 是不是在不同人群上算的）；标签延迟（线上 AUC 是不是只用了还没成熟的标签）。\n\n**方案，按成本从低到高**：\n- 立刻（不花钱）：看服务日志里的 `missing` 占比和缺失率 —— 很多时候是某个特征线上大量取不到，被默认值悄悄顶替。\n- 当天：修定位到的特征（实现 skew、时间语义），修完用对账确认不一致率回到 < 0.1%。\n- 本周：把 skew 对账、缺失率、PSI 做成每日告警；训练集生成强制带 leakage 检查，不过不许训练。\n- 长期：训练切到「线上日志回流 + PIT 补充」，从根上消掉 skew；保留一小部分随机放行流量得到无偏标签。\n\n**最后两个反问**：\n「这 0.83 是在同一批人群、成熟标签上算的吗，还是只算了被放行的请求？」\n「你们现在有没有保存线上每次预测实际用到的特征值？没有的话先加这个，它能把后面所有判断从猜变成查。」",
+   "en": "My first thought: separate leakage, which makes offline too high, skew, where offline and online features differ, and drift or sampling bias, where the world changed or the evaluation populations differ. The three have completely different fixes.\n\nOrder of checks. One, suspect the offline number first: is the training set point-in-time? Did anyone join the latest feature values onto labels? Run the leakage test: sample entities, truncate events to before the label time, recompute the features and compare with the training set. If they differ, it's leakage and the 0.91 was never trustworthy. Two, check skew: take a batch of production predictions, get the actual feature values from the served logs, and re-score them with the offline model. If scores match, the problem is in the feature values. Compare per feature the online distribution with the training distribution, with PSI and missing rate, find the features that differ most, and reconcile those: same entity and timestamp, offline recomputation versus the online log. Three, only then drift and evaluation basis: is the evaluation consistent, since online only has labels for requests the model let through, a selection bias; is the online AUC computed on a different population; or on immature labels because of label delay?\n\nFixes, cheapest first. Immediately, free: look at the missing ratio in served logs and missing rates, because often a feature is unavailable online for many requests and quietly replaced by defaults. The same day: fix the features located, for implementation skew or time semantics, and confirm with reconciliation that the mismatch rate is back under 0.1 percent. This week: turn skew reconciliation, missing rate and PSI into daily alerts, and require a leakage check for every generated training set. Longer term: move training to logged features plus PIT backfill, which removes skew at the root, and keep a small share of random pass-through traffic for unbiased labels.\n\nTwo questions back: is the 0.83 computed on the same population and on mature labels, or only on requests that were let through? And do you store the feature values actually used at prediction time? If not, add that first, because it turns every later judgment from guessing into querying."
+  },
+  {
+   "tag": "多问合一",
+   "q_zh": "面试官一口气问：「在线库要多大、QPS 多少？一次请求读多少个 key？embedding 模型要换，怎么不出事？」",
+   "q_en": "Interviewer, all at once: \"How big is the online store and what's the QPS, how many key reads per request, and how do you change the embedding model safely?\"",
+   "zh": "**先复述成编号**：「好，三个问题：一是在线库多大、QPS 多少，二是一次请求读多少个 key，三是换 embedding 模型怎么不出事。我按顺序说。」\n\n**一、在线库多大、QPS 多少**（假设都写出来）\n- 全量物化是 1 亿实体 × 3,000 特征 × 8 B = **2.4 TB**，不可取。\n- 依赖驱动 + 活跃实体：2,000 万活跃用户 × 300 个被模型用到的特征 × 8 B ≈ **48 GB**。\n- 加上商品 / 商户（1,000 万）和设备，整个在线库 **百 GB 级**，可以放内存，两副本也就几百 GB。\n- 在线 QPS：峰值 5,000 推理 req/s，每次 3 个 key → **约 15,000 key reads/s**，一个小 Redis 集群或托管 KV 就够；热点 key 要另外看。\n- 写入：流式 20,000 events/s 聚合后写，合并后大约几千 writes/s；批物化是增量、限速的。\n\n**二、一次请求读多少个 key**\n- 200 个特征，按实体 + feature view 聚合存放：用户 1 个 view、商品 1 个、设备 1 个 → **3 个 key**，并行读。\n- 如果每个特征一个 key 就是 200 个，5,000 req/s × 200 = **100 万 ops/s**，所以必须聚合。\n- 一行控制在几 KB；Redis Cluster 的 MGET 要同 slot，所以按节点拆分 pipeline；DynamoDB 一批最多 100 个 item。\n\n**三、换 embedding 模型**\n- 新旧向量不在同一空间，embedding 常常是下游模型的输入，不能原地换。\n- 版本进名字（`user_emb_v2`）；回填、双写、影子双读；下游模型随 v2 重训，灰度切；v1 留回滚窗口。\n- 向量检索那一侧是新建 index version + alias 切换（a4）；每个向量带 `model_version`。\n- 先要有收益证据：新模型在我们的数据上提升多少，值不值得重算十亿条并重训下游。\n\n最后问：「这三个里，你最想让我展开哪一个？」",
+   "en": "Restate first: \"Three questions: how big the online store is and its QPS, how many keys one request reads, and how to change the embedding model safely. I'll take them in order.\"\n\nSize and QPS, with assumptions. Full materialization is 100 million entities times 3,000 features times 8 bytes, 2.4 terabytes, which I'd reject. Dependency-driven with active entities only: 20 million active users times 300 features that models use times 8 bytes, about 48 gigabytes. With 10 million items or merchants and devices, the whole online store is in the hundreds of gigabytes, fits in memory, and two replicas is still a few hundred gigabytes. QPS: peak 5,000 inference requests a second with 3 keys each is about 15,000 key reads a second, which a small Redis cluster or a managed KV handles; hot keys need separate attention. Writes: 20,000 streaming events a second, aggregated, are a few thousand writes a second after coalescing, and batch materialization is incremental and rate-limited.\n\nKeys per request: 200 features aggregated by entity and view, one view each for user, item and device, so 3 keys read in parallel. One key per feature would be 200, and 5,000 times 200 is a million operations a second, so we must aggregate. Keep a row to a few kilobytes; Redis Cluster MGET needs one slot so we split by node and pipeline; DynamoDB batches are at most 100 items.\n\nChanging the embedding model: old and new vectors are in different spaces, and embeddings are often inputs to downstream models, so no in-place swap. Put the version in the name, user embedding v2; backfill, dual-write, shadow double-read; retrain the downstream model on v2 and roll out gradually; keep v1 for a rollback window. On the vector search side it's a new index version and an alias flip, with every vector carrying its model version. And first, evidence of the gain: how much better is the new model on our data, and is that worth recomputing a billion documents and retraining downstream models?\n\nThen: \"Which of the three would you like me to go deeper on?\""
+  },
+  {
+   "tag": "取舍",
+   "q_zh": "为什么不直接买 Feast / Tecton / SageMaker Feature Store？什么时候自建？",
+   "q_en": "Why not just use Feast, Tecton or a managed feature store? When would you build?",
+   "zh": "**先说立场**：**能用现成的就用**。特征平台里最容易做错的是 point-in-time join、在线 / 离线一致、物化，这些现成产品已经踩过。\n\n**常见选择**（只说确定的）：\n- **Feast**：开源，提供特征定义、`get_historical_features`（PIT join）、物化到在线库、`get_online_features`。在线库可以接 Redis、DynamoDB 等。它做的是「注册 + 取用 + 物化」，**计算（流作业、批作业）要你自己提供**。\n- **Tecton / Hopsworks 等托管或商业产品**：把计算（流 / 批）、存储、监控也包进去，更省事，按产品计费。\n- **云厂商的 Feature Store**（SageMaker、Vertex AI 等）：和云里的数据、训练服务集成。\n\n**自建（或深度定制）的理由**：\n1. 规模或延迟特殊：5,000 req/s × 3 个实体 p99 < 10ms，现成产品的在线读路径可能不够快，要自己做布局和本地缓存。\n2. 已有统一的数据平台：Kafka、Flink、Spark、数据湖都在，特征平台只需要「注册表 + 物化 + 服务」，不想为此多引入一套计算框架。\n3. 合规：数据不能出自己的环境。\n4. 成本：托管产品按特征 / 按读写量计费，量大时自建更便宜。\n\n**不管买还是自建，都得自己负责的**：\n- **特征定义的纪律**：同一份转换代码，批、流、请求时共用。\n- **对账和监控**：skew 不一致率、缺失率、漂移，没有产品替你保证。\n- **PIT 的时间语义**：`available_ts` 记得对不对，取决于你的作业怎么写的。\n- **embedding 版本和下游模型的联动**。\n\n**判断标准**：先拿现成方案走通「PIT 训练集 + 在线点查 + 对账」这条链，**测出卡在哪**（延迟？成本？某类特征不支持？），再决定在哪一层自建。一上来就自建全套，最容易在 point-in-time 和 skew 上栽。",
+   "en": "My position: use what exists where you can. The easiest things to get wrong in a feature platform are point-in-time joins, online and offline consistency, and materialization, and the existing products have already been through those.\n\nThe common options, only what I'm sure of. Feast is open source and provides feature definitions, a historical retrieval call that does the PIT join, materialization into an online store, and an online retrieval call, with online stores like Redis and DynamoDB. It does registry, retrieval and materialization, but you provide the compute, the streaming and batch jobs. Managed or commercial products like Tecton or Hopsworks also package compute, storage and monitoring, more convenient and billed as a product. Cloud feature stores like SageMaker or Vertex AI integrate with the cloud's data and training services.\n\nReasons to build or deeply customize: unusual scale or latency, for example 5,000 requests a second with 3 entities at p99 under 10 milliseconds, where an off-the-shelf online read path may not be fast enough and you want your own layout and local cache; an existing data platform with Kafka, Flink, Spark and a lake, where you only need the registry, materialization and serving and don't want another compute framework; compliance, when data can't leave your environment; and cost, when managed pricing by feature or by read and write volume gets expensive at scale.\n\nWhether you buy or build, you still own: discipline in feature definitions, with one transformation code path for batch, stream and request-time; reconciliation and monitoring of skew, missing rate and drift, which no product guarantees; the time semantics of PIT, whether available time is recorded correctly depends on how your jobs write; and the coordination of embedding versions with downstream models.\n\nMy criterion: first get the existing option working end to end, a PIT training set, online lookups and reconciliation, and measure where it's stuck, latency, cost, or an unsupported feature type, then decide which layer to build. Building the whole stack up front is the quickest way to get point-in-time and skew wrong."
+  }
+ ],
+ "skeleton": "**一句话主线**：一份[[特征定义]]，两个存储，三种[[新鲜度]]；训练看过去的值，线上看现在的值，两边必须算出[[同一个数]]。\n\n**需求**\n- 功能：训练取[[当时的]]特征（PIT）/ 在线点查，一次请求上百个 / 算 [[embedding]]，换版本不断服务\n- 非功能：特征服务 p99 < [[10ms]] / 在线离线不一致率 < [[0.1%]]，零[[泄漏]] / 流特征 ≤ [[5s]] / 在线库[[百 GB]] / 缺失和漂移先被发现，能降级\n\n**实体**：Entity · Feature View · Feature Value（[[event_ts]] + [[available_ts]]）· Training Set · Embedding Model Version · Served Feature Log\n\n**API**：训练 202 + 轮询，输出 [[Parquet]] / 在线返回 [[missing]] / embedding 返回 [[model_version]]\n\n**HLD 三条**\n1. 离线：Kafka → 批 / 流计算 → Parquet 数据湖；PIT join = 取 [[available_ts ≤ 标签时间]] 最近一行 + [[TTL]] + [[leakage 检查]]\n2. 在线：特征服务 → KV，按[[实体聚合]]，[[event_ts 条件写]]；物化 + 流式写；2.4 TB → [[48 GB]]（依赖驱动 + 活跃实体）\n3. embedding：缓存 + 按 [[token 预算]]的动态 batching；约 [[4]] 张卡；版本[[进名字]]\n\n**深挖六个**\n- 延迟：3 个 key 而不是 [[200]] 个；Redis [[CROSSSLOT]]；DynamoDB 一批 [[100]] 个；热点本地缓存\n- 一致性：skew 来源 → 一份定义 + [[日志回流]] + 对账\n- 新鲜度：[[批 / 流 / 请求时]]；event time + [[watermark]]\n- 成本：依赖驱动 + 活跃实体 + [[增量物化]] + 限速\n- 数据质量：缺失率、[[PSI]]（0.1 / 0.25）、契约检查、注入测试\n- 可用性：[[分级降级]] + missing；embedding 版本进名字 + 双读\n\n**数字**：5,000 req/s × [[3]] key = 约 [[15,000]] reads/s；40,000 tokens/s ÷ 2 万 = [[2]] 张（留余量 4–5）",
+ "numbers": [
+  {
+   "k": "本题在线读 QPS",
+   "v": "5,000 req/s × 3 key ≈ 15,000 key reads/s",
+   "src": "假设：峰值 5,000 req/s，3 个实体，按实体聚合存放"
+  },
+  {
+   "k": "每特征一个 key 的 QPS",
+   "v": "5,000 × 200 = 100 万 ops/s",
+   "src": "纯算术，用来说明为什么要聚合"
+  },
+  {
+   "k": "全量物化 vs 依赖驱动",
+   "v": "2.4 TB vs 约 48 GB",
+   "src": "1 亿 × 3,000 × 8 B；2,000 万 × 300 × 8 B（假设）"
+  },
+  {
+   "k": "并行 3 个读的尾延迟",
+   "v": "1 − 0.99^3 ≈ 3% 的请求被至少一个 p99 的读拖慢",
+   "src": "纯算术"
+  },
+  {
+   "k": "本题 embedding 吞吐需求",
+   "v": "200 req/s × 200 tokens = 40,000 tokens/s",
+   "src": "假设"
+  },
+  {
+   "k": "本题 embedding 要几张卡",
+   "v": "约 2 张跑满，留余量 4 张 + 1 张冗余",
+   "src": "假设单卡 2 万 tokens/s，要对自己的模型压测"
+  },
+  {
+   "k": "十亿条回填的 token 量",
+   "v": "10^9 × 500 = 5 × 10^11 tokens",
+   "src": "假设平均 500 tokens（a8 的前提）"
+  },
+  {
+   "k": "Redis Cluster hash slot 数",
+   "v": "16,384；多 key 命令要求同一 slot，否则 CROSSSLOT",
+   "src": "Redis Cluster 规范"
+  },
+  {
+   "k": "DynamoDB BatchGetItem 上限",
+   "v": "一次最多 100 个 item、16 MB；单 item 最大 400 KB",
+   "src": "AWS DynamoDB 官方文档"
+  },
+  {
+   "k": "PSI 常用阈值",
+   "v": "< 0.1 稳定；0.1–0.25 轻微漂移；> 0.25 显著",
+   "src": "行业经验阈值（源自信用评分建模），不是标准"
+  },
+  {
+   "k": "skew 对账目标",
+   "v": "在线值与离线重算值不一致率 < 0.1%",
+   "src": "假设阈值"
+  },
+  {
+   "k": "一个 768 维 fp32 向量大小",
+   "v": "3,072 B（约 3 KB）",
+   "src": "768 × 4 B"
+  },
+  {
+   "k": "流特征端到端新鲜度目标",
+   "v": "事件到在线库可读 p99 ≤ 5s",
+   "src": "本题 SLO（假设）"
+  }
+ ],
+ "defs": [
+  {
+   "term": "Train/serve skew",
+   "zh": "训练时和线上推理时，同一个特征的值或分布不一致，导致线上效果比离线差。",
+   "en": "A mismatch between the feature values or distributions seen in training and in serving, making production worse than offline evaluation."
+  },
+  {
+   "term": "Point-in-time join",
+   "zh": "给每个标签行取「标签时间点之前、线上当时能读到」的最近一行特征值，防泄漏。",
+   "en": "Join each label row to the latest feature row that was available at that label's timestamp, preventing leakage."
+  },
+  {
+   "term": "Data leakage",
+   "zh": "训练特征里含有预测时刻之后才会知道的信息，离线虚高、线上掉。",
+   "en": "Training features containing information only known after prediction time, inflating offline metrics."
+  },
+  {
+   "term": "event_ts / available_ts",
+   "zh": "event_ts 是特征值描述的时刻，available_ts 是它真正可被线上读到的时刻。",
+   "en": "Event time is the moment a value describes; available time is when it could actually be read online."
+  },
+  {
+   "term": "Feature view",
+   "zh": "一组一起计算、一起更新的特征，带数据源、转换和 TTL。",
+   "en": "A group of features computed and refreshed together, with a source, transformation and TTL."
+  },
+  {
+   "term": "Materialization",
+   "zh": "把离线算好的最新特征值写进在线库的过程。",
+   "en": "Writing the latest computed feature values from the offline store into the online store."
+  },
+  {
+   "term": "Watermark",
+   "zh": "流处理里「这个时间之前的事件基本都到齐了」的进度线，用来决定何时关窗口。",
+   "en": "A streaming progress marker saying events before this time have mostly arrived, used to decide when to close windows."
+  },
+  {
+   "term": "On-demand feature",
+   "zh": "只能在请求时才算的特征，输入来自请求本身（如当前金额）。",
+   "en": "A feature computed at request time from the request itself, like the current amount."
+  },
+  {
+   "term": "PSI",
+   "zh": "Population Stability Index，衡量两个分布差异的指标，常用来监控特征漂移。",
+   "en": "Population Stability Index, a measure of difference between two distributions, commonly used for feature drift."
+  },
+  {
+   "term": "Log-and-wait",
+   "zh": "线上记录实际用到的特征值，等标签到了直接拿来当训练特征。",
+   "en": "Log the feature values actually served and use them as training features once labels arrive."
+  },
+  {
+   "term": "Dynamic batching",
+   "zh": "把到达的请求按 token 预算和最大等待时间动态拼成一批，一次前向算完。",
+   "en": "Dynamically combining incoming requests into a batch by token budget and maximum wait, for one forward pass."
+  }
+ ],
+ "asks": [
+  {
+   "zh": "你们现在线上预测时，实际用到的特征值有没有存下来？有没有每天对比线上值和离线重算值？",
+   "en": "Do you store the feature values actually used at prediction time, and do you compare them daily against offline recomputation?"
+  },
+  {
+   "zh": "你们的特征里，有多少是真正需要秒级新鲜度的？流式特征的回填现在是怎么做的？",
+   "en": "How many of your features really need second-level freshness, and how do you backfill the streaming ones today?"
+  }
+ ]
+}

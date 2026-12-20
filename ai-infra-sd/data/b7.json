@@ -1,0 +1,754 @@
+{
+ "id": "b7",
+ "track": "agent",
+ "title": "Agent 观测与评估",
+ "subtitle": "trace 采样 · LLM judge · 轨迹评测 · 线上回流",
+ "prompt_en": "Design an observability and evaluation platform used by a few dozen agent teams. It collects traces, shows live quality, and runs offline regression evals before each release.",
+ "prompt_zh": "给几十个 agent 团队做一个观测 + 评测平台：收 trace、看线上质量、上线前跑离线回归评测。",
+ "hook": "这题考的不是「会不会接 Langfuse / LangSmith」。\n面试官想看三件事：\n\n1. 你知道 agent 的观测和普通微服务不一样 —— 一次请求是一棵 LLM 调用 + 工具调用 + 检索的树，单个 span 有几 KB 的 prompt，错误常常不是异常，而是「答错了但返回 200」。\n2. 你知道「质量」怎么变成数字 —— 评测集、LLM judge、人工标注三者怎么互相校准，judge 自己也会错、也要花钱。\n3. 你会算账和取舍 —— 每天上亿 span 不可能全留全评：采样怎么选、payload 放哪、judge 怎么分层，才能花得起。\n\n所以整场的主线是：**线上少留但留对的，评测少跑但跑准的，差评变成下一版的回归用例。**",
+ "steps": [
+  {
+   "key": "req",
+   "zh": "开场先报路线：「我先对需求，再列实体和接口，画一下一条 trace 怎么走，然后按功能一条条搭高层设计，最后挑几个点深挖。」\n\n### 功能需求（top 3）\n\n1. agent 团队用 SDK 上报 trace，在 UI 里看一次 run 的完整调用树：LLM 调用、工具调用、检索，各自的输入输出、token、延迟、成本。\n2. 团队能看线上质量：自动打分 + 用户反馈 + 看板，质量掉了会告警。\n3. 团队改了 prompt / 模型 / 工具后，上线前在评测集上跑回归并和基线比，作为发布门禁；线上差评样本能回流成新的评测用例。\n\n**Out of scope**：agent 本身的运行和编排、prompt 版本管理（见 b8）、训练和微调、通用 APM（CPU / 内存这类基础设施指标）。\n\n### 非功能需求（量化）\n\n1. **摄入**：峰值 6,000 span/s 持续写入；从产生到能在 UI 里查到 p95 < 30 秒；**SDK 绝不能拖慢或搞挂业务 agent**（上报失败只丢数据，不报错）。\n2. **查询**：打开一条 trace p95 < 2 秒；按团队 / agent / 天聚合 30 天的看板 p95 < 3 秒。\n3. **成本**：存储和评测要花得起。线上 LLM judge 的 token 成本 ≤ 被评测 agent 自身成本的 5%（目标假设）；一次回归评测有总 token 上限和最长时间。\n4. **评测可信**：LLM judge 和人工标注一致率 ≥ 85%（假设的目标，先用人工标注集实测）；同一版本重复跑结果的波动要量化，门禁不能被噪声触发。目标是「判断可信、可复现」，而不是「模型永不出错」。\n5. **隐私与隔离**：PII 不以明文落盘；团队之间只能看自己的 trace；用户要求删除时能删。\n6. **可用性与时效**：平台挂了业务 agent 不受影响；质量指标掉了，5 分钟内告警。\n\n**Out of scope**：跨 region 强一致；trace 的实时流式回放。\n\n### 规模（先问，再报假设）\n\n- 每天 1 亿 span。平均每个 run 约 20 个 span → 约 500 万个 run / 天。平均 1,160 span/s，峰值按 5 倍约 6,000 span/s。\n- 约 40% 是 LLM span，平均 prompt + completion 共 8 KB；其它 span 的元数据约 1 KB。\n- 估算先不做，到「采样」和「存储」这两个决策点再算。",
+   "en": "I'll start with the route: requirements, core entities, the API, a quick walk through how one trace flows, then build the high-level design one functional requirement at a time, and finish with deep dives.\n\n**Functional.** One, agent teams report traces with an SDK and see a full call tree for a run in the UI: LLM calls, tool calls and retrievals, each with input, output, tokens, latency and cost. Two, teams see live quality: automatic scores, user feedback and dashboards, with alerts when quality drops. Three, before shipping a change to a prompt, model or tool, a team runs a regression on an eval set against a baseline as a release gate, and bad production samples can flow back into new eval cases. Out of scope: running the agents themselves, prompt version management, which is a separate design, training, and generic infrastructure APM.\n\n**Non-functional.** Ingestion: 6,000 spans a second sustained at peak, traces queryable within 30 seconds at p95, and the SDK must never slow down or break the business agent, so a failed upload only drops data. Query: opening a trace under 2 seconds at p95, and a 30-day dashboard by team, agent and day under 3 seconds. Cost: storage and evals must be affordable, with online LLM judge tokens at most 5 percent of the evaluated agent's own cost, a target I'd tune, and a regression run has a total token cap and a time limit. Eval trustworthiness: the LLM judge agrees with human labels at least 85 percent of the time, an assumed target I'd measure first, and run-to-run noise is quantified so the gate isn't tripped by noise. The goal is trustworthy, reproducible judgments, not a model that is never wrong. Privacy and isolation: no plaintext PII at rest, teams only see their own traces, and deletion is possible. Availability: if the platform is down the agents are unaffected, and a quality drop alerts within 5 minutes.\n\n**Scale.** I'll assume 100 million spans a day, about 20 spans per run so 5 million runs a day, 1,160 spans a second on average and about 6,000 at peak. About 40 percent are LLM spans with roughly 8 kilobytes of prompt plus completion, and other spans have about 1 kilobyte of metadata. I'll do the math at the sampling and storage decisions."
+  },
+  {
+   "key": "ent",
+   "zh": "初版，只列名词，字段到 HLD 落库的时候再补：\n\n- **Run（Trace）**：一次 agent 任务从头到尾，对应一个 trace id，带用户 / 会话 / agent 版本。\n- **Span**：run 里的一步：LLM 调用、工具调用、检索，或者一次子 agent 调用。有父子关系，所以 run 是一棵树。\n- **Payload**：span 的大内容（prompt、completion、工具参数和返回），放在 span 之外。\n- **Score**：对某个 run 或 span 的一次打分，来源可能是规则、LLM judge、用户反馈、人工。\n- **Dataset / Case**：评测集和里面的用例：输入 + 期望（参考答案、期望的工具调用、或判分标准）。\n- **Experiment**：一次评测运行：某个 agent 版本 × 某个评测集 → 一组结果和 score。\n- **Alert Rule**：对某个指标的规则，比如「agent X 的 judge 通过率 1 小时均值掉了 5 个点」。\n\nScore 来源要分清。后面「judge 可不可信」一半的讨论是在管这个字段。",
+   "en": "Nouns only. Run is one agent task end to end, with a trace id, user or session, and agent version. Span is one step in a run, an LLM call, tool call, retrieval or a sub-agent call, with parent-child links, so a run is a tree. Payload is the big content of a span, prompts, completions, tool arguments and results, stored outside the span. Score is one rating of a run or span, whose source can be a rule, an LLM judge, user feedback or a human. Dataset and Case are the eval set and its items: an input plus an expectation, such as a reference answer, expected tool calls, or grading criteria. Experiment is one eval run: an agent version against a dataset, giving results and scores. And Alert Rule watches a metric, like the judge pass rate for agent X dropping five points over an hour. The source of a score matters, because half of the discussion on whether a judge is trustworthy is about that field."
+  },
+  {
+   "key": "api",
+   "zh": "```\n# 上报（SDK → 采集器，OTLP 协议，批量、异步）\nPOST /v1/traces                      {resource_spans:[...]}      -> 202\n\n# 查询\nGET  /v1/runs?agent=&from=&to=&min_score=&error=true   -> {items, next_cursor}\nGET  /v1/runs/{trace_id}             -> {spans:[{id, parent_id, kind, model, tokens, latency_ms, cost, payload_ref}]}\nGET  /v1/spans/{span_id}/payload     -> 取对象存储里的原文（有权限和脱敏）\n\n# 反馈与评分\nPOST /v1/runs/{trace_id}/feedback    {rating: \"down\", comment?}\nPOST /v1/runs/{trace_id}/scores      {name, value, source: \"human\"}\n\n# 评测\nPOST /v1/datasets/{id}/cases         {input, expected}           （从差评 trace 一键加入）\nPOST /v1/experiments                 {agent_version, dataset_id, budget:{max_tokens, max_minutes}} -> 202 {experiment_id}\nGET  /v1/experiments/{id}            -> {status, metrics, diff_vs_baseline}\n```\n\n几个要讲出来的点：\n\n- **团队从 API key / token 取**，不从 body 取。每个团队只看自己的 trace。\n- 上报用 **OTLP**（OpenTelemetry 协议），SDK 里的字段尽量沿用 OpenTelemetry GenAI 语义约定（`gen_ai.request.model`、`gen_ai.usage.input_tokens` 这类），这个约定还在演进，所以内部再加一层适配。\n- 上报是 **202**，异步。拿不到确认也不重试到死，丢了可以接受。\n- **payload 单独取**，因为它大、敏感，列表和聚合永远不需要它。\n- 评测是 **202 + 轮询**，因为是长任务，并且创建时就带 **budget**。",
+   "en": "Reporting is OTLP from the SDK to the collector, batched and asynchronous, returning 202. Queries list runs with filters, fetch one run as a span tree, and fetch a payload separately. Feedback and scores are posted per run. Evaluation has dataset cases, which can be added from a bad trace in one click, and an experiment endpoint that returns 202 and is polled, created with a budget of tokens and minutes. A few points. The team comes from the API key, never the body. The upload format is OTLP, and fields follow the OpenTelemetry GenAI semantic conventions where possible, like the request model and input token usage attributes, but since that convention is still evolving we put an adapter layer in. Upload is asynchronous, and losing a batch is acceptable. Payloads are fetched separately because they're large and sensitive and lists and aggregations never need them. And experiments carry a budget from the start."
+  },
+  {
+   "key": "flow",
+   "zh": "一条 trace 从产生到被看见、被评测，要走这几步，后面所有取舍都挂在这上面：\n\n1. **SDK**：agent 每开始一个 LLM / 工具 / 检索调用就开一个 span，结束时记录 token、延迟、错误；**异步批量**发出，内存队列满了就丢。\n2. **采集器**（OpenTelemetry Collector 一类）：收 OTLP，做基本校验，写进 Kafka。\n3. **处理**：从 Kafka 消费 → **PII 脱敏** → **采样决策**（尾部采样要等整条 trace 到齐）→ payload 拆出去放对象存储，span 元数据写列式库。\n4. **在线评测**：从采样后的 run 里再抽一部分，丢给 judge 打分，分数写回。\n5. **查询 / 看板 / 告警**：UI 读列式库；告警规则定时查聚合指标。\n6. **离线评测与回流**：评测 runner 在数据集上跑 agent 版本，结果和基线比；线上差评 trace 经人工确认后进评测集。",
+   "en": "The path of one trace. The SDK opens a span for each LLM, tool or retrieval call, records tokens, latency and errors, and sends them asynchronously in batches, dropping if the in-memory queue is full. A collector receives OTLP, does basic validation and writes to Kafka. A processor consumes from Kafka, scrubs PII, makes the sampling decision, which for tail sampling has to wait for the whole trace, then splits payloads out to object storage and writes span metadata to a columnar store. Online evaluation takes a subset of retained runs and has a judge score them, writing scores back. The UI reads the columnar store for queries and dashboards, and alert rules query aggregates on a schedule. Offline, an eval runner runs agent versions over a dataset and compares with a baseline, and bad production traces go into the dataset after human confirmation."
+  }
+ ],
+ "hld": [
+  {
+   "fr": "1) 团队用 SDK 上报 trace，在 UI 里看完整调用树",
+   "zh": "先搭最少的组件：\n\n**Agent 应用（带 SDK）** → **采集器** → **Kafka** → **Trace 处理器** → 列式库 **ClickHouse** + 对象存储 **payload** → **查询 API / UI**。\n\n**数据模型：run → span 树**\n一个 run 一个 trace_id。每个 span 的核心字段：\n`trace_id`、`span_id`、`parent_id`、`team`、`agent`、`agent_version`、`kind`（llm / tool / retrieval / agent）、`name`、`model`、`start_ts`、`duration_ms`、`input_tokens`、`output_tokens`、`cost`、`status`、`error_type`、`payload_ref`（指向对象存储的 key）、`attrs`（其它键值）。\nagent 的一次任务可能是：规划（LLM）→ 搜索工具 → 检索 → LLM → 工具失败 → 重试 → LLM 出答案，十几到几十个 span。\n树结构才能回答「慢在哪一步」「哪个工具失败了」「这次成本是谁烧的」。\n\n**为什么不是一堆日志行**：日志行没有父子关系，也没有统一的 token / 成本字段，聚合要靠正则。\n\n**SDK 怎么不拖累业务**（面试官爱追的）\n- span 先写进**进程内有界队列**，后台线程批量发（比如每 1 秒或满 100 条）。\n- 队列满了就**丢最老的**，并给一个「丢了多少」的计数器；绝不阻塞业务线程。\n- 发送失败**不无限重试**，退避几次就放弃。\n- 对 agent 这种长任务，进程崩溃前要有 flush 机制（退出钩子），但有超时上限。",
+   "en": "Minimum setup: the agent app with an SDK sends to a collector, then Kafka, then a trace processor that writes span metadata to a columnar store like ClickHouse and payloads to object storage, with a query API and UI on top.\n\nThe data model is a run as a tree of spans. One trace id per run. Core span fields: trace id, span id, parent id, team, agent, agent version, kind, which is llm, tool, retrieval or agent, name, model, start time, duration, input and output tokens, cost, status, error type, a payload reference pointing to an object storage key, and a bag of other attributes. One agent task might be: plan with an LLM, call a search tool, retrieve, call the LLM, the tool fails, retry, final LLM answer, so ten to dozens of spans. The tree is what answers where the time went, which tool failed, and who burned the cost. Plain log lines have no parent-child structure and no uniform token or cost fields, so aggregation needs regexes.\n\nHow the SDK avoids hurting the business agent: spans go into a bounded in-process queue, a background thread sends batches every second or 100 spans, and when the queue is full we drop the oldest and increment a dropped counter, never blocking the business thread. Failed sends back off a few times and give up. For long-running agents there's a flush on exit, but with a hard timeout.",
+   "add": [
+    "sdk",
+    "col",
+    "kafka",
+    "proc",
+    "ch",
+    "obj",
+    "api"
+   ],
+   "edges": [
+    "sdk>col:OTLP 批量",
+    "col>kafka",
+    "kafka>proc",
+    "proc>ch:span 元数据",
+    "proc>obj:payload",
+    "api>ch"
+   ],
+   "choices": [
+    "c_model",
+    "c_ingest"
+   ]
+  },
+  {
+   "fr": "2) 团队看线上质量：自动打分 + 用户反馈 + 告警",
+   "zh": "质量不是报错数。agent 常常是「答错了但返回 200」，没有任何异常。所以要自己造信号。三类：\n\n**1. 确定性信号（便宜，全量）**\n- 步数、工具调用次数、有没有撞上步数上限（可能死循环）、工具错误率、延迟、token 和成本。\n- 这些直接从 span 聚合出来，全量算，不用 LLM。\n\n**2. 用户反馈（稀疏但真实）**\n- 点赞 / 点踩、重新生成、用户把答案复制走了、很快追问「不对」。\n- 只有一小部分用户会点，但它是最硬的线上信号；通过 `POST /feedback` 挂到 trace 上。\n\n**3. 在线 LLM judge（覆盖广，但有成本）**\n- **不是每条都评**：采样后的 run 里再抽一部分（比如 5%），加上所有踩过的、出错的、撞步数上限的，丢给 judge。\n- judge 看 `输入 + 输出 + 必要的轨迹摘要`，按这个 agent 的评分标准（rubric）给分：是否回答了问题、是否有依据、是否越权调用了工具……\n- judge 的分数以 `Score(source=llm_judge, rubric_version)` 写回，**带上 judge 模型和 rubric 的版本**，否则换了 judge 之后曲线断了没人知道。\n\n**看板和告警**\n- 看板按 agent × 版本 × 天：judge 通过率、点踩率、平均步数、p95 延迟、每任务成本。\n- 告警规则对**滚动窗口**比较基线，不是看单点（深挖 6）。\n\n怎么做 judge 是这一步的关键选择（见取舍卡）。",
+   "en": "Quality isn't the error rate. An agent often answers wrongly and still returns 200, with no exception. So we have to manufacture signals, of three kinds.\n\nFirst, deterministic signals, cheap and computed on everything: number of steps, tool calls, whether the run hit the step limit, which suggests a possible loop, tool error rate, latency, tokens and cost. These aggregate straight from spans with no LLM.\n\nSecond, user feedback, sparse but real: thumbs up and down, regenerate clicks, whether the user copied the answer, a quick follow-up saying it's wrong. Only a small share of users click, but it's the hardest online signal, attached to the trace through the feedback endpoint.\n\nThird, an online LLM judge, broad coverage with a cost. Not every run: from retained runs take a sample, say 5 percent, plus every thumbs-down, every errored run and every run that hit the step limit. The judge sees the input, the output and a summary of the trajectory where needed, and scores against that agent's rubric: did it answer, is it grounded, did it call a tool it shouldn't have. The score is written back as a score with source LLM judge, and crucially with the judge model and the rubric version, otherwise after a judge change the trend line breaks and nobody knows why.\n\nDashboards are by agent, version and day: judge pass rate, thumbs-down rate, average steps, p95 latency and cost per task. Alerts compare rolling windows with a baseline rather than single points, which I'll cover in a deep dive. How to run the judge is the key choice here.",
+   "add": [
+    "jdg",
+    "fb",
+    "alert"
+   ],
+   "edges": [
+    "proc>jdg:采样后的 run",
+    "jdg>ch:分数",
+    "fb>kafka:反馈事件",
+    "ch>alert:指标规则"
+   ],
+   "choices": [
+    "c_online"
+   ]
+  },
+  {
+   "fr": "3) 上线前离线回归当门禁；线上差评回流成评测用例",
+   "zh": "加四样东西：**评测集**、**评测 runner**、**回归门禁**、**人工标注队列**。\n\n**评测集（Dataset）**：每个 agent 一份，用例 = `{input, expected, tags}`。`expected` 可以是：参考答案、期望的工具调用序列、或者一组判分标准。按场景打 tag（退款、查订单、多轮、边界情况），方便分桶看结果。\n\n**评测 runner**：拿某个 agent 版本把数据集跑一遍。agent 的外部副作用要处理：\n- 工具调用走**沙箱或录制回放**（调用真实的下单接口会出事）。\n- 每次运行带 **budget**：总 token 上限、最长时间、单用例步数上限，超了就终止并记为失败，防止评测本身死循环烧钱。\n\n**回归门禁（Gate）**：新版本的结果和基线对比，三件事：\n1. 总体指标没有显著下降（要算统计显著，不是比大小）。\n2. **分桶**不能有明显退化（平均不变，退款这一桶掉 10 个点要拦住）。\n3. 之前修过的**已知失败用例**不能再挂。\n通过才允许合并 / 发布。接 CI，评测结果作为 PR 里的一个检查。\n\n**回流（auto-learning loop）**\n线上踩过 / judge 低分的 trace → 进**人工标注队列**（人确认「这确实是错的，正确应该是什么」）→ 确认后一键变成评测集里的新用例，并带上 `source_trace_id` 和日期。\n这样每一次线上事故都会变成下一次发布的回归用例。\n\n**注意不要自动回流**：judge 判的差评里有一部分是 judge 自己错了。直接进评测集，等于把 judge 的偏见固化成「标准答案」。所以要人确认（见取舍卡）。",
+   "en": "Add four things: the eval dataset, an eval runner, a regression gate, and a human labeling queue.\n\nEach agent has a dataset whose cases are input, expected and tags. Expected can be a reference answer, an expected sequence of tool calls, or grading criteria. Tags by scenario, like refunds, order lookup, multi-turn and edge cases, let us look at results by bucket.\n\nThe runner executes an agent version over the dataset, and external side effects need handling: tool calls go to a sandbox or recorded replay, because hitting a real order API would be a disaster. Each run has a budget: total tokens, a time limit, and a per-case step limit, and exceeding any of them stops the run and counts as a failure, so the evaluation itself can't loop and burn money.\n\nThe gate compares a new version with the baseline on three things. First, the overall metric hasn't dropped significantly, which means a statistical test, not just comparing numbers. Second, no bucket regresses visibly: the average can stay flat while the refund bucket drops 10 points, and that should block. Third, previously fixed known failures must not fail again. It plugs into CI as a check on the pull request.\n\nThe loop back: traces with thumbs-down or low judge scores go into a human labeling queue, where a person confirms it's really wrong and what the right answer is, and with one click it becomes a new case in the dataset, tagged with its source trace id and date. So every production incident becomes a regression case for the next release.\n\nI wouldn't make that automatic. Some judge-flagged failures are the judge's own mistakes, and feeding them straight into the dataset would harden the judge's bias into ground truth.",
+   "add": [
+    "ds",
+    "run",
+    "gate",
+    "lab"
+   ],
+   "edges": [
+    "fb>lab:踩的 trace",
+    "lab>ds:确认后回流",
+    "ds>run:用例",
+    "run>gate:对比基线"
+   ],
+   "choices": [
+    "c_gate",
+    "c_loop"
+   ]
+  }
+ ],
+ "dives": [
+  {
+   "nfr": "摄入（6,000 span/s，不拖累业务）",
+   "focus": [
+    "col",
+    "kafka",
+    "proc"
+   ],
+   "q": "每天上亿 span 不可能全留，采样怎么选？出错和慢的怎么保证一定在？",
+   "zh": "**先算一笔账**（假设）\n\n- 1 亿 span / 天。其中 40% 是 LLM span，每个 payload 约 8 KB → 4,000 万 × 8 KB = **320 GB / 天**原始 payload。\n- 其余 6,000 万 span 元数据约 1 KB，LLM span 元数据也约 1 KB → 约 **100 GB / 天**。\n- 保留 30 天：payload 约 10 TB，元数据约 3 TB。压缩后会小不少，但量级是 TB，不是 GB。\n- 这还不算「谁来看」：大部分 trace 永远没有人点开。\n\n**两种采样**\n\n**头部采样（head sampling）**：run 一开始就掷骰子，比如 10% 保留。\n- 优点：便宜、简单，SDK 里就能做，没保留的 span 根本不发。\n- 致命缺点：决定做在「还不知道这条 run 会不会出错」的时候。出错率 1% 的话，头部 10% 采样只留下 10% 的错误 trace —— **你最想看的恰恰丢了 90%**。\n\n**尾部采样（tail sampling）**：等整条 trace 到齐再决定。\n- 规则：出错的 100% 留、延迟 > p95 的 100% 留、被点踩的 100% 留、撞步数上限的 100% 留、其余按 5–10% 留。\n- 难点：同一条 trace 的所有 span 必须到**同一个**处理节点才能判断。做法：采集层按 `trace_id` 一致性哈希路由（OpenTelemetry Collector 的 tail sampling 处理器就是这个思路，要配合按 trace id 的负载均衡）；处理器里为每条 trace 缓存一个等待窗口（比如 60 秒，agent 长任务要更长）。\n- 代价：处理器要在内存里缓存窗口内的所有 span；节点挂了缓存丢失。内存量 = 峰值 6,000 span/s × 60 秒 × 约 1 KB = 约 360 MB 元数据（不含 payload），**payload 先落对象存储，处理器只持引用**，所以可行。\n- 反馈是**后到的**：用户点踩可能是几分钟后。所以保留一个**低成本的元数据全量层**（见深挖 2），点踩时再回头把这条 trace 的 payload 提升为「保留」，前提是 payload 还没过期。\n\n**我的组合**\n1. **元数据全量保留**（每个 span 一行，不含 payload）：1 亿行 / 天对列式库没问题，聚合指标（成本、延迟、错误率）才准，不被采样扭曲。\n2. **payload 尾部采样**：错误 / 慢 / 踩 / 超步数 100% 留；其余按 5% 留；短 TTL（比如 14 天），被标记的保留更久。\n3. 一个**每团队的配额**：避免一个团队的循环 bug 一小时产生 1 亿 span 把别人的挤掉。\n\n**背压和保护**\n- Kafka 做缓冲，处理器慢了 SDK 感觉不到。\n- 过载时**先降采样率**，不是先丢数据，并且保证「错误 100% 留」这条最后才让。\n- 监控：SDK 丢弃计数、Kafka 消费延迟 p95、尾部采样缓存的内存、各团队写入速率。",
+   "en": "First the math, with assumptions. 100 million spans a day. 40 percent are LLM spans with about 8 kilobytes of payload each, so 40 million times 8 kilobytes is about 320 gigabytes a day of raw payload. Metadata at about 1 kilobyte per span is about 100 gigabytes a day. Thirty days of retention is around 10 terabytes of payload and 3 of metadata. Compression helps, but we're in terabytes. And most traces are never opened.\n\nTwo kinds of sampling. Head sampling rolls the dice when the run starts, say keep 10 percent. It's cheap and simple, can be done in the SDK, and unsampled spans are never sent. But the fatal flaw is that the decision is made before we know whether the run will fail. With a 1 percent error rate, 10 percent head sampling keeps only 10 percent of the error traces, so we lose 90 percent of exactly what we most want to see.\n\nTail sampling decides after the whole trace is in. Keep 100 percent of runs with errors, 100 percent above the p95 latency, 100 percent with thumbs-down, 100 percent that hit the step limit, and 5 to 10 percent of the rest. The difficulty: all spans of a trace must reach the same processor node to judge it. So the collection layer routes by trace id with consistent hashing, which is the idea behind the OpenTelemetry Collector's tail sampling processor combined with trace-id load balancing, and the processor holds each trace for a wait window, say 60 seconds, longer for long-running agents. The cost is memory for the window: 6,000 spans a second times 60 seconds times about 1 kilobyte is about 360 megabytes of metadata. Payloads are already in object storage, and the processor holds only references, so it's feasible. Feedback arrives late, a thumbs-down may come minutes later, so we keep a cheap full metadata layer and promote that trace's payload to retained when the feedback arrives, provided the payload hasn't expired.\n\nMy combination: keep all metadata, one row per span without payload, which a columnar store handles at 100 million rows a day, and which keeps cost, latency and error aggregates accurate rather than distorted by sampling. Tail-sample payloads: errors, slow, thumbs-down and step-limit runs at 100 percent, the rest at 5 percent, with a short TTL such as 14 days and longer for flagged ones. And a per-team quota, so one team's loop bug producing 100 million spans in an hour can't crowd out everyone else.\n\nBackpressure: Kafka buffers so a slow processor is invisible to the SDK. Under overload we lower the sampling rate first rather than dropping data, and the keep-all-errors rule yields last. Monitor SDK drop counts, Kafka consumer lag at p95, tail sampling buffer memory and per-team write rates.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_sample"
+   ]
+  },
+  {
+   "nfr": "查询（trace 秒开、看板 3 秒）",
+   "focus": [
+    "ch",
+    "obj",
+    "api"
+   ],
+   "q": "聚合查询和打开单条 trace 都要快，存储怎么分？真的需要全文检索吗？",
+   "zh": "**两种完全不同的访问模式**\n\n1. **聚合分析**：「过去 7 天 agent X 各版本的 p95 延迟、平均成本、错误率」。扫很多行、只读几列。\n2. **点查**：「trace_id = abc 的所有 span」。读一小撮行，要全部列，还要 payload。\n\n**列式库（ClickHouse 这类）适合第 1 种**\n- 按列存、压缩好：聚合只读 `duration_ms`、`cost`、`agent_version` 几列，不碰别的。\n- 表按 `(team, agent, toDate(start_ts))` 分区，排序键 `(team, agent, start_ts, trace_id)`，按团队和时间过滤会跳过大部分数据。\n- 看板的常用聚合预先做成**物化视图**（按分钟 / 小时 / 天、agent、版本），30 天看板读的是汇总表，几百万行变成几万行，这才是 3 秒内的保证。\n- 写入要**批量**（一次写几万行）；MergeTree 类引擎怕小批量高频写。处理器里攒批。\n\n**点查怎么也快**\n- 排序键里放 `trace_id` 不够：它在 `(team, agent, start_ts)` 之后。所以单独加一张**索引表**：`trace_id → (team, agent, 时间)`，或者列上加跳数索引 / bloom filter，先定位再读。打开 trace 时 UI 一般还带着时间范围。\n- payload 在**对象存储**，按 `team/日期/trace_id/span_id` 命名，点开某个 span 才取，**不进列式库**。列式库里存 8 KB 的 prompt，会把压缩率、扫描量、备份都拖垮。\n\n**反过来问一句：真的需要全文检索吗？**\n- 用户很想「搜出所有 prompt 里含『退款』并且出错的 trace」。\n- 这会诱惑你把 payload 都建倒排索引。成本巨大（8 KB × 4,000 万 / 天），而大部分查询其实是**按结构化字段**：agent、版本、错误类型、工具名、分数区间。\n- 我的做法：默认**不对 payload 建全文索引**；只对「被保留的、有标记的」trace 的摘要或 judge 的错误归因建索引；真要全文搜的，限定团队 + 时间范围 + 有保留的 trace，在对象存储上做有限扫描，或者用一个小的搜索集群只存被保留的那一部分。\n\n**监控**：列式库的查询 p95（按查询类型分）、写入批大小、后台 merge 积压、分区数（太多会炸）、对象存储取 payload 延迟、物化视图和原表的行数对账（不一致就是写丢了）。",
+   "en": "Two very different access patterns. Aggregate analysis, like the p95 latency, average cost and error rate per version of agent X over seven days, scans many rows and reads few columns. Point lookups, like all spans of trace abc, read a handful of rows, all columns, plus payloads.\n\nA columnar store like ClickHouse fits the first. Data is stored by column and compresses well, so aggregation reads only duration, cost and version columns. Partition by team, agent and date, with a sort key of team, agent, start time and trace id, so filters by team and time skip most data. The dashboard aggregates are precomputed as materialized views by minute, hour or day, agent and version, so a 30-day dashboard reads a summary table where millions of rows become tens of thousands, and that is what guarantees 3 seconds. Writes must be batched, tens of thousands of rows at a time, because MergeTree-style engines dislike high-frequency small writes, so the processor accumulates batches.\n\nFor fast point lookups, the trace id comes after team, agent and start time in the sort key, which isn't enough alone. So add an index table from trace id to team, agent and time, or a skip index or bloom filter on the column, and the UI usually carries a time range anyway. Payloads live in object storage, keyed by team, date, trace id and span id, fetched only when a span is opened, and never in the columnar store. Putting 8 kilobyte prompts in there would wreck compression, scan volume and backups.\n\nNow the senior question: do we really need full-text search? Users want to find every errored trace whose prompt contains \"refund\". That tempts us to build an inverted index over payloads, which is very expensive at 40 million times 8 kilobytes a day, while most queries are really on structured fields: agent, version, error type, tool name, score range. So by default I don't build a full-text index on payloads. I index only summaries or judge failure explanations for retained, flagged traces, and for true full-text needs I restrict by team, time range and retained traces and do a bounded scan on object storage or use a small search cluster that holds only the retained subset.\n\nMonitoring: query p95 by query type, write batch size, background merge backlog, partition count since too many blow up, payload fetch latency from object storage, and a reconciliation of row counts between materialized views and base tables, where a mismatch means lost writes.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_store"
+   ]
+  },
+  {
+   "nfr": "成本（judge 和评测花得起）",
+   "focus": [
+    "jdg",
+    "run"
+   ],
+   "q": "judge 本身要花钱，线上和离线评测怎么控制成本？",
+   "zh": "**先算 judge 要花多少**（假设）\n\n- 500 万 run / 天。全量用大模型当 judge：每个 run 的 judge 输入约 3k tokens（输入 + 输出 + 轨迹摘要 + rubric）→ 150 亿 tokens / 天。大概率比很多 agent 自己的成本还高，目标是 ≤ 5%。\n- 所以**不可能全量、也不该全用大模型**。\n\n**分层评测（成本从低到高，每层过滤掉大部分）**\n1. **规则 / 确定性检查**（几乎免费，全量）：输出是不是合法 JSON、有没有命中 schema、是否调用了禁止的工具、有没有撞步数上限、有没有包含明确的拒答模板。能判的在这里就判。\n2. **小模型 judge**（便宜）：对采样的 5% 打分，只回答「通过 / 不通过 + 一句原因」。\n3. **大模型 judge**（贵，少量）：只用在：小 judge 不确定的、踩过的、规则层标出可疑的、以及用来**校准小 judge** 的抽样（每天几百条）。\n4. **人工**：最贵，最准：低置信度、分歧大的进标注队列；同时它是校准的锚点。\n\n**把 judge 做便宜的技巧**\n- judge 的输入**裁剪**：不是把整条 40 个 span 的轨迹塞进去，而是只给「用户问题、最终回答、关键工具结果的摘要」；轨迹问题用单独的轨迹评测（深挖 4）。\n- **rubric 放前面**，同一个 rubric 每次相同，吃 provider 的 prompt caching。\n- 输出限制**短**：打分 + 一句话，不让它长篇分析（除非是调试模式）。\n- **批量**：离线评测用 batch 接口（异步、价格更低的那种，如果 provider 提供，价格以官方为准）。\n\n**离线评测的预算**\n- 每次实验创建时就带 `budget`：`max_tokens`、`max_minutes`、每用例最大步数。超了就中止，并标成「预算耗尽」，不静默继续。\n- 对贵的评测集（几千条 × 多步 agent）：**PR 里跑一个小的冒烟集**（100 条，几分钟），**合并前或夜里再跑全量**。\n- 缓存：同一个 `(agent_version, case_id)` 在 agent 和 judge 都没变时，结果可以复用，不重跑。\n\n**agent 特有：失败怎么喂回**\n- judge 自己也会失败（超时、输出格式坏了）。**不要把 judge 失败当成 0 分**，也不要无限重试：格式错误重试 1 次，仍然失败就记为 `judge_error`，**单独统计**。`judge_error` 比例升高本身是个告警，说明 judge 或 rubric 出问题了，别让它悄悄把通过率拉低或拉高。\n\n**监控**：judge token / 被评测 agent token 的比例；各层命中比例（规则层拦了多少）；`judge_error` 比例；单次实验的实际花费 vs 预算。",
+   "en": "First the cost, with assumptions. 5 million runs a day. If every run goes to a big-model judge with about 3k tokens of input, the question, answer, trajectory summary and rubric, that's 15 billion tokens a day, likely more than many agents' own cost, when our target is at most 5 percent. So it can't be everything, and it shouldn't all be a big model.\n\nLayer the evaluation, cheapest first, each layer filtering most of the load. Layer one, rules and deterministic checks, nearly free, on everything: is the output valid JSON, does it match the schema, did it call a forbidden tool, did it hit the step limit, does it contain a refusal template. Whatever can be decided here is. Layer two, a small-model judge on a 5 percent sample, answering pass or fail plus one sentence. Layer three, a big-model judge, used sparingly: for cases the small judge is unsure about, thumbs-down runs, runs the rules flagged, and a daily sample of a few hundred to calibrate the small judge. Layer four, humans, the most expensive and most accurate: low-confidence or disagreeing cases go to the labeling queue, and they're also the calibration anchor.\n\nTricks to make the judge cheap. Trim the input: don't send a 40-span trajectory, send the user question, the final answer and summaries of key tool results, and handle trajectory problems with a separate trajectory eval. Put the rubric first, since it's identical across calls and benefits from prompt caching. Keep outputs short, a score and one sentence, unless in debug mode. And batch: use the provider's asynchronous batch interface for offline evals if available, with pricing per the provider's documentation.\n\nOffline budgets: each experiment is created with a budget of max tokens, max minutes and max steps per case, and exceeding it aborts and is marked budget exhausted, never silently continuing. For an expensive dataset, thousands of cases times a multi-step agent, run a smoke set of 100 cases in the pull request, a few minutes, and the full set before merge or overnight. And cache: the same agent version and case id with unchanged agent and judge can reuse the result.\n\nAgent-specific, how failures get fed back: judges fail too, with timeouts or broken output format. Don't count a judge failure as zero and don't retry forever: retry a format error once, and if it still fails record it as judge error and count it separately. A rising judge-error rate is itself an alert, because otherwise it silently pulls the pass rate up or down.\n\nMonitor judge tokens as a share of evaluated agent tokens, the share caught at each layer, the judge-error rate, and actual spend per experiment against budget.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_cost"
+   ]
+  },
+  {
+   "nfr": "评测可信（judge 校准、轨迹、噪声）",
+   "focus": [
+    "jdg",
+    "run",
+    "ds",
+    "lab"
+   ],
+   "q": "怎么知道 judge 的分数可信？只看最终答案够吗？结果每次跑都不一样怎么办？",
+   "zh": "**judge 会错，而且错得有规律**。LLM-as-a-judge 的研究（Zheng 等人 2023，MT-Bench 那篇）报告 GPT-4 当评委和人类的一致率超过 80%，和人类之间的一致率相当；同时也指出了系统性偏差：**位置偏差**（成对比较偏爱放在前面的）、**长度偏差**（偏爱啰嗦的）、**自我偏好**（偏爱和自己同一家模型的输出）。所以不能直接信分数。\n\n**校准 judge 的流程**\n1. 人工标注一个**校准集**（每个 agent 200–300 条，覆盖通过 / 不通过 / 边界），标注要有**两个人**，量出人和人的一致率（Cohen's kappa 这类）—— 这是 judge 能达到的上限，人和人都不一致的 rubric 不指望 judge 能一致。\n2. judge 在校准集上跑，算和人工的一致率，目标 ≥ 85%（假设）；**分桶**看：哪类用例 judge 总判错。\n3. 看偏差：把成对比较的顺序交换再判一次；故意把答案加长看分数是否上升。\n4. 改 rubric（加正反例）、换 judge 模型、或限制 judge 只判它擅长的维度，再来一轮。\n5. **上线后定期复校**：每周抽 50–100 条线上 judge 判过的，人工复核，一致率掉了就重新校准。rubric 版本和 judge 模型版本都写在 Score 里，换了就当新曲线。\n\n**只看最终答案不够：轨迹评测**\nagent 可能最终答对了，但过程是错的：多调了 15 次工具、调了不该调的（越权读了别人的订单）、靠运气蒙对、重试了 3 次才成功。只评结果，成本和安全问题都看不见。\n- **工具调用对不对**：期望的工具序列 vs 实际的（精确匹配太严，常用「必须调用的集合 + 禁止调用的集合 + 参数关键字段」）。\n- **步数 / token / 延迟**：和同类任务的基线比，超过 2 倍标记。\n- **有没有死循环**：同一工具同一参数重复调用 ≥ 3 次，或撞上步数上限。\n- **失败恢复**：工具报错后，agent 是改了参数重试、换了工具，还是原样再来一遍。\n- 这类判断很多可以用**规则**，不需要 LLM judge，便宜又稳定。\n\n**结果每次不一样（非确定性）**\n- 同一个用例、同一个版本，跑 5 次可能 3 次过 2 次不过。**单次结果不能当结论。**\n- 每个用例跑 **N 次**（比如 3–5 次）：用「通过率」而不是 0/1。对于要求稳定的任务，看「N 次**全部**通过」（τ-bench 提出的 pass^k 就是这个思路），比 pass@k（N 次里至少一次）严格得多。\n- 门禁比较新旧版本时用**统计检验**或置信区间，不是 `新 > 旧`。先测一次「同一版本跑两遍」的差别当噪声底线，差别小于噪声的不算退化。\n- temperature 能设 0 就设 0，但不要以为这就确定了（provider 端的批处理、浮点顺序都会引入差异），所以仍要 N 次。\n\n**什么时候转人工**：judge 和第二个 judge 分歧大、judge 置信度低、或 judge 打了「严重问题」（泄露隐私、越权）的，进人工标注队列；这条队列同时是校准集的来源。",
+   "en": "Judges are wrong, and wrong in patterned ways. The LLM-as-a-judge research, Zheng et al. 2023, the MT-Bench paper, reports GPT-4 as a judge agreeing with humans over 80 percent of the time, comparable to human-human agreement, and also documents systematic biases: position bias, preferring whichever answer is shown first in pairwise comparison, verbosity bias, preferring longer answers, and self-preference, favoring output from the same model family. So scores can't be taken at face value.\n\nTo calibrate a judge: first, humans label a calibration set, 200 to 300 cases per agent covering pass, fail and borderline, labeled by two people so we can measure human-human agreement with something like Cohen's kappa. That's the ceiling: a rubric humans disagree on won't get consistent judge results. Second, run the judge on it and measure agreement with humans, target at least 85 percent, an assumption, and look per bucket at which kinds of cases the judge keeps getting wrong. Third, check bias: swap the order in pairwise comparisons, or deliberately lengthen an answer and see if the score rises. Fourth, fix the rubric with positive and negative examples, change the judge model, or restrict the judge to dimensions it's good at, and repeat. Fifth, recalibrate regularly after launch: each week sample 50 to 100 judged production runs, have humans recheck them, and recalibrate if agreement falls. Rubric version and judge model version are recorded in the score, and a change starts a new trend line.\n\nFinal answer alone isn't enough, so evaluate the trajectory. An agent can get the right answer by a bad path: 15 extra tool calls, a call it shouldn't make, like reading someone else's order, a lucky guess, or three retries. Outcome-only evaluation hides cost and safety problems. Check the tool calls: exact sequence matching is too strict, so use a required set, a forbidden set and key argument fields. Check steps, tokens and latency against the baseline for similar tasks, flagging beyond twice. Check for loops: the same tool with the same arguments three or more times, or hitting the step limit. Check failure recovery: after a tool error, did it change arguments, switch tools, or just repeat. Much of this can be rules, no LLM judge needed, cheap and stable.\n\nNon-determinism: the same case on the same version can pass three times out of five, so one run is not a conclusion. Run each case N times, say 3 to 5, and use pass rate instead of 0 or 1. For tasks that must be reliable, look at all N passing, the pass-to-the-k idea from tau-bench, which is much stricter than pass at k, at least one success in N. When the gate compares versions, use a statistical test or confidence interval, not new greater than old, and first measure the same version run twice as the noise floor, so differences below the noise aren't regressions. Set temperature to zero where possible, but don't assume that makes it deterministic, since batching on the provider side and floating-point ordering add variation, so we still run N times.\n\nWhen to involve a human: when two judges disagree strongly, when judge confidence is low, or when the judge flags a severe issue like a privacy leak or overreach, the case goes to the labeling queue, which is also the source of the calibration set.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_judge",
+    "c_traj"
+   ]
+  },
+  {
+   "nfr": "隐私与隔离",
+   "focus": [
+    "proc",
+    "obj",
+    "api"
+   ],
+   "q": "trace 里全是用户的 prompt 和工具返回，PII 怎么处理？",
+   "zh": "**为什么这是 agent 观测特有的难题**\n普通 APM 记的是耗时和状态码；agent 的 trace 里 prompt、completion、**工具返回**（可能是订单详情、邮件内容、数据库行）都是原文。这些恰恰是调试最想看的东西，也是最敏感的东西。\n\n**分层处理**\n1. **源头少发**：SDK 提供 `capture_content` 开关，团队可以按 agent 配置「只记元数据（token、耗时、工具名）、不记内容」。高敏感场景（医疗、金融）默认只记元数据。\n2. **进平台前脱敏**：处理器在**写存储之前**做：规则（邮箱、手机号、身份证、卡号、API key 的格式）+ NER 小模型（人名、地址）。把值替换成类型占位符 `<EMAIL_1>`，**同一条 trace 里同一个值用同一个占位符**，这样调试时还能看出「这是同一个人」。\n   - 密钥和 token 单独处理：命中 API key 格式的直接丢弃，不留占位。\n   - 脱敏要在**采集层或处理器**，不能放在 UI 层：UI 层脱敏的话，数据已经明文落盘了。\n3. **脱敏不是万能的**：正则会漏，NER 有误差。所以不能只靠它。\n4. **存储层**：payload 在对象存储里**加密**（按团队的密钥），访问走带审计的接口：谁在什么时候看了哪条 trace 的哪个 payload，记下来。\n5. **保留期**：payload 短 TTL（14 天），被标记的才延长；元数据不含内容，保留更久。\n6. **团队隔离**：所有查询强制带 `team = <token 里的团队>`；对象存储的 key 以 team 开头，IAM 按前缀限制。\n7. **删除**：用户要求删除某人的数据时，要能按 `user_id` 找到相关 trace 并删：所以 trace 上要有（哈希后的）`user_id`；评测集里的用例如果来自这个用户，也要删或重新脱敏（回流进评测集时，再做一次脱敏）。\n\n**评测集是个隐私重灾区**：差评 trace 回流进评测集后，它会被长期保留、被很多人看、被送给 judge（可能是外部 provider）。所以**回流时二次脱敏 + 只存必要的字段**，judge 如果走外部 provider，要按数据合规规则（哪些团队的数据不能出公司）选路径。\n\n**怎么验证脱敏是活的**：\n- **金丝雀**：定期在测试 agent 里发一些带假邮箱、假卡号的请求，然后去存储里查，必须查不到明文。先证明它会响：把脱敏关掉，检查必须变红。\n- 抽样人工检查：每周抽 100 条保留的 payload 看有没有漏的；漏出率是一个指标。\n\n**监控**：脱敏命中计数（突降到 0 要怀疑脱敏坏了）、金丝雀结果、payload 访问审计里的异常（某人一小时看了几千条）。",
+   "en": "Why this is special to agent observability. Ordinary APM records timing and status codes. An agent trace contains the prompt, the completion and tool results, which may be order details, email content or database rows, all as raw text. That's exactly what's most useful for debugging and also the most sensitive.\n\nHandle it in layers. First, send less at the source: the SDK has a capture-content switch so a team can configure an agent to record metadata only, tokens, latency, tool names, with no content. High-sensitivity scenarios like health or finance default to metadata only. Second, scrub before it enters the platform: the processor does it before writing to storage, with rules for formats such as emails, phone numbers, ID numbers, card numbers and API keys, plus a small NER model for names and addresses. Values become typed placeholders like email one, with the same placeholder for the same value within a trace so debugging can still see it's the same person. Secrets and tokens that match key formats are dropped, no placeholder. Scrubbing must be at the collection or processor layer, not the UI, because UI-layer scrubbing means plaintext was already stored. Third, scrubbing isn't perfect: regexes miss things and NER has errors, so we don't rely on it alone. Fourth, in storage, payloads are encrypted with per-team keys and accessed through an audited interface that records who looked at which payload when. Fifth, retention: short TTL for payloads, 14 days, longer only for flagged ones, while metadata with no content can be kept longer. Sixth, isolation between teams: every query forcibly includes the team from the token, object keys start with the team, and IAM restricts by prefix. Seventh, deletion: to delete one person's data we need to find their traces by a hashed user id, and eval cases that came from that user must be deleted or rescrubbed, and scrubbed again when a trace flows into the dataset.\n\nThe eval dataset is a privacy hot spot: a bad trace that flows back is kept for a long time, seen by many people, and sent to judges that may be external providers. So scrub again on the way in, store only the necessary fields, and if the judge uses an external provider, choose the route according to data compliance rules on which teams' data may leave the company.\n\nTo verify scrubbing is alive, run canaries: periodically send test-agent requests with fake emails and card numbers, then query storage and expect no plaintext, after first proving it can fail by turning scrubbing off and checking it goes red. And sample 100 retained payloads weekly by hand, treating the leak rate as a metric. Monitor scrub hit counts, where a drop to zero suggests it broke, canary results, and anomalies in payload access audit, like one person opening thousands in an hour.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_pii"
+   ]
+  },
+  {
+   "nfr": "可用性与时效（5 分钟发现质量下降）",
+   "focus": [
+    "alert",
+    "ch",
+    "sdk"
+   ],
+   "q": "质量指标掉了怎么知道？平台自己挂了呢？",
+   "zh": "**质量告警和普通告警不一样**：没有「错误率 > 5%」这种明确阈值，质量是慢慢变的、有噪声的、有周期的。\n\n**一个具体 trace**\n假设：周二 10:00 团队改了一个工具的返回格式，agent 开始把一部分订单状态答错。没有任何异常，错误率不变，延迟不变，只有 judge 通过率从 92% 慢慢掉到 84%，点踩率翻倍。\n\n**告警怎么设计**\n1. **看比率，不看计数**：judge 通过率、点踩率、规则层失败率（schema 不合法、禁用工具）、平均步数、撞步数上限率、每任务成本。\n2. **对比基线，不用固定阈值**：滚动窗口（1 小时）和**同一时段的历史基线**（比如过去 4 个同星期同时段）比，掉超过 X 个标准差或 Y 个点才报。这样周末和夜里的低流量、周期性不会误报。\n3. **窗口要有最小样本量**：1 小时内只评了 12 条，通过率掉 20 个点没有意义。小样本用置信区间，下界掉到基线以下才报；样本不够就**合并更长窗口**，不是报警。\n4. **按维度切片告警**：整体 92% → 91% 看不出来，但「版本 v37 × 退款场景」掉到 60%。每个 agent × 版本 × tag 一个序列，所以要控制维度数，避免成千上万个序列导致告警风暴。\n5. **版本变更事件叠加到曲线上**：每次发布、改 prompt、换模型都是一个事件，告警里直接带上「最近一次变更是 X，10:03 发布」，大部分质量下降是某次变更引起的。\n\n**最快的信号 vs 最准的信号**\n- 规则层（schema 失败、工具错误）**秒级**，全量，用来 5 分钟内发现。\n- judge 通过率有采样和延迟，**分钟到十几分钟**。\n- 用户点踩最慢、最稀疏，但最硬。\n- 我会分层告警：规则层指标 → 页面告警；judge 指标 → 工单；点踩 → 日报。\n\n**告警之后**：告警里带「怎么复现」：这个时间窗口的失败 trace 样本链接、对应版本的 diff、一键用这些 trace 建评测集并跑基线对比；一键回滚是 b8 的能力。\n\n**平台自己挂了**\n- SDK 隔离：**业务不受影响**（有界队列、丢弃、不重试到死）。\n- 采集器 / Kafka 挂了：SDK 丢数据，丢的是观测数据，不是业务；Kafka 多副本。\n- 列式库挂了：Kafka 里还留着数据（保留 24–48 小时），恢复后重放；写入要**幂等**（按 `(trace_id, span_id)` 去重），重放不产生重复行。\n- judge 挂了：评测排队，不阻塞；告警走**规则层兜底**。\n- **监控平台自己的监控**：平台的健康由另一套独立的、更简单的监控看（采集延迟、Kafka lag、SDK 丢弃率、列式库写入成功率），而且要有**心跳 / 金丝雀 trace**：每分钟合成一个 trace 打进去，N 分钟后在 UI 查不到就告警。否则「平台挂了所以没有告警」会让你误以为一切正常。\n\n**转人工**：告警持续未确认、或者多个 agent 同时掉（可能是公共依赖：模型 provider 变差了、共用工具坏了）→ 升级到值班。",
+   "en": "Quality alerts differ from ordinary alerts. There's no clear threshold like error rate over 5 percent: quality drifts, is noisy and has cycles.\n\nA concrete trace. Say Tuesday at 10:00 a team changes a tool's return format and the agent starts getting some order statuses wrong. No exceptions, the error rate and latency are unchanged. Only the judge pass rate slowly falls from 92 to 84 percent and the thumbs-down rate doubles.\n\nAlert design. First, watch rates, not counts: judge pass rate, thumbs-down rate, rule-layer failure rate such as invalid schema or forbidden tools, average steps, step-limit rate and cost per task. Second, compare against a baseline rather than a fixed threshold: a rolling one-hour window against the same time slot in history, say the last four same weekdays, and alert on a drop of more than X standard deviations or Y points, so weekends, nights and cycles don't false alarm. Third, require a minimum sample: if only 12 runs were judged in an hour, a 20-point drop means little. For small samples use a confidence interval and alert when the lower bound falls below baseline, and if there aren't enough samples, widen the window instead of alerting. Fourth, slice by dimension: an overall 92 to 91 percent is invisible, but version 37 on refunds dropping to 60 percent matters. One series per agent, version and tag, so we limit dimensions to avoid thousands of series and an alert storm. Fifth, overlay change events: each release, prompt change or model swap is an event, and the alert says the latest change was X at 10:03, since most quality drops come from some change.\n\nFastest versus most accurate signal: the rule layer, schema failures and tool errors, is seconds-level and on everything, which gets us the five-minute detection. The judge pass rate has sampling and delay, minutes to a quarter hour. Thumbs-down is slowest and sparsest but hardest. So rule-layer metrics page, judge metrics create tickets, thumbs-down goes in a daily report.\n\nAfter the alert, give people a way in: links to failing trace samples in that window, the diff of the version, and one click to build an eval set from them and run a baseline comparison. One-click rollback is the capability of the config versioning system.\n\nIf the platform itself fails: the SDK is isolated so the business is unaffected, with its bounded queue, drops and capped retries. If the collector or Kafka fails, we lose observability data, not business traffic, and Kafka is replicated. If the columnar store fails, Kafka still holds 24 to 48 hours of data to replay, and writes are idempotent, deduplicated by trace id and span id. If the judge fails, evals queue without blocking and alerting falls back to the rule layer. And the platform's own monitoring is separate and simpler: collection latency, Kafka lag, SDK drop rate and write success, plus a heartbeat canary trace every minute that must be queryable in the UI within N minutes, otherwise \"the platform is down so there are no alerts\" looks like everything is fine.\n\nEscalate to a human when an alert stays unacknowledged, or when many agents drop at once, which suggests a shared dependency like a model provider degrading or a shared tool breaking.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_alert"
+   ]
+  }
+ ],
+ "final": {
+  "zh": "**终版**：Agent 应用（SDK：有界队列、异步批量、丢了不报错）→ 采集器（OTLP）→ Kafka → Trace 处理器（PII 脱敏 → 元数据全量 / payload 尾部采样）→ ClickHouse（span 元数据 + 物化视图）+ 对象存储（payload，加密、短 TTL）。在线：采样 + 出错 / 踩 / 超步数的 run 走分层评测（规则 → 小 judge → 大 judge 抽样校准 → 人工）→ 分数写回；告警对滚动窗口 vs 同时段基线、带最小样本量、叠加版本变更。离线：评测集 → runner（沙箱 / 回放、带 budget、跑 N 次）→ 门禁（统计显著、分桶、已知失败不能再挂）→ CI。回流：线上差评 → 人工确认 → 二次脱敏 → 评测集。",
+  "en": "Final design: the agent app with an SDK that has a bounded queue, async batching and never errors on a failed send, then a collector speaking OTLP, then Kafka, then the trace processor that scrubs PII, keeps all metadata and tail-samples payloads, then ClickHouse for span metadata with materialized views and object storage for encrypted, short-TTL payloads. Online, a sample plus every errored, thumbs-down or step-limit run goes through layered evaluation, rules, a small judge, big-judge samples for calibration, then humans, with scores written back, and alerts compare rolling windows against same-time-slot baselines with a minimum sample size and change events overlaid. Offline, the dataset feeds a runner with sandboxing or replay, a budget and N repeats, then a gate that requires statistical significance, bucket checks and no regressions on known failures, wired into CI. The loop back: bad production traces are confirmed by a human, scrubbed again, and added to the dataset.",
+  "levels": [
+   {
+    "lvl": "Mid",
+    "t": "能把六步走完；说出 trace = run → span 树，带 token / 延迟 / 成本；知道要采样、payload 不进主库；知道要有评测集和 LLM judge，上线前跑回归。"
+   },
+   {
+    "lvl": "Senior",
+    "t": "讲清头部采样为什么丢错误、尾部采样怎么做（按 trace id 路由、等窗口）；列式库 + 物化视图 + payload 放对象存储；judge 要用人工标注校准、有位置 / 长度偏差；轨迹评测；非确定性要跑 N 次 + 统计检验；脱敏在落盘前。"
+   },
+   {
+    "lvl": "Staff",
+    "t": "元数据全量 + payload 尾部采样的组合并能算出量级；分层评测控制 judge 成本，judge_error 单独统计；回流要人工确认并二次脱敏，防止把 judge 偏见固化成标准答案；对「全文检索」「全量评测」反问真的需要吗；零类指标先证明探测是活的；平台自己有独立心跳监控。"
+   }
+  ]
+ },
+ "choices": {
+  "c_model": {
+   "q": "trace 数据怎么建模？",
+   "bad": {
+    "t": "每个 LLM / 工具调用打一行日志，靠 request_id 串起来",
+    "why": "没有父子关系，看不出「这个工具是哪次规划调用的」；token / 成本没有统一字段，聚合靠正则；子 agent 嵌套时完全理不清。"
+   },
+   "good": {
+    "t": "run → span 树，自己定义字段",
+    "why": "有层级、能算每步耗时。但字段是自己的，每个团队的 SDK 各写各的，换框架（LangGraph、自研）就要重新适配。"
+   },
+   "great": {
+    "t": "run → span 树，沿用 OpenTelemetry（OTLP + GenAI 语义约定），内部加适配层",
+    "why": "token / 模型名 / 操作类型用约定的属性，已有的 OTel 基础设施（采集器、采样器）直接能用；因为 GenAI 约定还在演进，内部加一层映射，别让字段名直接散落在业务代码里。"
+   },
+   "pick": "agent 的一次任务天然是树；站在标准上，少造轮子，但给标准的变化留一层缓冲。"
+  },
+  "c_ingest": {
+   "q": "SDK 怎么把 span 送出去，又不拖累业务 agent？",
+   "bad": {
+    "t": "每个 span 同步 HTTP 上报，失败就抛错",
+    "why": "每个 LLM 调用多一次网络往返；观测平台一抖，业务请求跟着慢或失败。观测拖垮业务是最糟的结果。"
+   },
+   "good": {
+    "t": "异步批量上报，带重试",
+    "why": "不占业务延迟。但如果重试无上限、队列无界，平台一挂，业务进程内存涨到 OOM。"
+   },
+   "great": {
+    "t": "进程内有界队列 + 后台批量发送 + 满了丢最老的 + 有限退避 + 丢弃计数 + 退出时限时 flush",
+    "why": "队列满了丢而不阻塞；丢了多少有计数器，能在平台侧看到「数据不完整」；上报失败退避几次就放弃；业务线程永远不等网络。"
+   },
+   "pick": "观测数据可以丢，业务不能等：丢弃要可见，不能静默。"
+  },
+  "c_online": {
+   "q": "线上质量怎么衡量？",
+   "bad": {
+    "t": "只看错误率和延迟",
+    "why": "agent 答错了通常返回 200，没有异常。错误率 0.1% 不变的同时，一半订单状态答错了也看不出。"
+   },
+   "good": {
+    "t": "只靠用户点赞 / 点踩",
+    "why": "信号最硬，但稀疏（只有一小部分用户会点）、延迟高、有选择偏差（愤怒的人才点）；新版本发布后几小时都攒不够样本。"
+   },
+   "great": {
+    "t": "确定性规则全量 + 用户反馈 + 抽样 LLM judge（外加出错 / 踩 / 超步数必评），分数带 judge 和 rubric 版本",
+    "why": "规则层秒级、便宜、全量；judge 覆盖没人点的那部分，采样 5% 加高风险全评；分数记下 judge 模型和 rubric 版本，换了就是新曲线。"
+   },
+   "pick": "没有一个信号是完整的：快的不准，准的慢，便宜的窄。要分层组合。"
+  },
+  "c_gate": {
+   "q": "上线前的回归门禁怎么设计？",
+   "bad": {
+    "t": "人工试几个例子，感觉没问题就发",
+    "why": "改 prompt 修了一个问题，悄悄弄坏三个别的场景；没人发现，直到用户投诉。"
+   },
+   "good": {
+    "t": "在固定评测集上跑，平均分不低于基线就过",
+    "why": "有了客观标准。但平均分会掩盖：整体不变而某一类掉 10 个点；agent 非确定，单次结果的波动可能比差异还大。"
+   },
+   "great": {
+    "t": "评测集分桶 + 每用例跑 N 次 + 统计显著 + 已知失败用例不得再挂 + PR 里小冒烟集、合并前全量",
+    "why": "比较新旧版本用置信区间，先测同版本重复跑的噪声底线；分桶看退化；修过的线上事故用例永久保留在集里；带 token / 时间预算防止评测自己烧钱。"
+   },
+   "pick": "门禁要能说清「为什么这个差异不是噪声」，否则不是门禁，是掷骰子。"
+  },
+  "c_loop": {
+   "q": "线上差评怎么变成评测用例？",
+   "bad": {
+    "t": "不回流，评测集建好就不动",
+    "why": "评测集越来越和线上流量脱节；上一次出过的事故没有对应用例，下次改动又踩一遍。"
+   },
+   "good": {
+    "t": "judge 低分 / 踩的 trace 自动加入评测集",
+    "why": "覆盖快。但 judge 判的差评里有一部分是 judge 自己错了，自动进集等于把 judge 的偏见固化成标准答案；还把没脱敏的用户数据带进了长期存储。"
+   },
+   "great": {
+    "t": "差评进人工标注队列，人确认并写出期望，二次脱敏后一键入集，带来源 trace 和日期",
+    "why": "每次线上事故变成下一次的回归用例；人工确认同时产生校准 judge 的标注；入集前再次脱敏，只存必要字段。"
+   },
+   "pick": "回流的闸门是人：它同时保证了用例是对的、数据是干净的。"
+  },
+  "c_sample": {
+   "q": "每天上亿 span，保留策略怎么定？",
+   "bad": {
+    "t": "头部采样 10%",
+    "why": "出错率 1% 的话只留住 10% 的错误 trace，最想看的丢了 90%；而且聚合指标（成本、错误率）也被采样扭曲。"
+   },
+   "good": {
+    "t": "全量保留所有 span 和 payload",
+    "why": "不丢数据，但 payload 约 320 GB / 天、30 天约 10 TB，大部分永远没人点开，存储和脱敏成本都白花。"
+   },
+   "great": {
+    "t": "元数据全量 + payload 尾部采样（错误 / 慢 / 踩 / 超步数 100%，其余 5%）+ 每团队配额 + 过载先降采样率",
+    "why": "聚合指标用全量元数据保证准确；尾部采样靠按 trace_id 路由和等待窗口；点踩后回头提升 payload；一个团队的循环 bug 不会挤掉别人。"
+   },
+   "pick": "分开两个问题：元数据要全，内容要有选择地留。"
+  },
+  "c_store": {
+   "q": "trace 数据存在哪？",
+   "bad": {
+    "t": "全部塞进一个关系库（Postgres），包括 payload",
+    "why": "30 天几亿行加 8 KB 的 payload，聚合查询扫全表、行存读不必要的列，看板几十秒；库被大字段撑爆、备份困难。"
+   },
+   "good": {
+    "t": "全部进列式库，payload 也作为一列",
+    "why": "聚合快了。但 8 KB 的 prompt 在列里拖垮压缩比、扫描量和备份；点开一个 span 才用到的东西占了大头。"
+   },
+   "great": {
+    "t": "列式库存元数据 + 物化视图预聚合；payload 放对象存储只存引用；默认不对 payload 建全文索引",
+    "why": "聚合只读几列，看板读汇总表；点查靠 trace_id 索引；payload 按团队 / 日期 / trace 命名、加密、短 TTL；全文检索限定范围或只对保留的子集。"
+   },
+   "pick": "分析型访问和取证型访问放在不同的存储里，用引用连起来。"
+  },
+  "c_cost": {
+   "q": "LLM judge 怎么花得起？",
+   "bad": {
+    "t": "所有 run 都用最强的模型做 judge",
+    "why": "每天约 150 亿 tokens 的 judge 输入，可能比被评测的 agent 自己还贵；而且大部分 run 是明显没问题的。"
+   },
+   "good": {
+    "t": "随机抽 5% 用大模型评",
+    "why": "成本可控。但 5% 的随机抽样会漏掉最该看的：出错的、被点踩的、撞步数上限的。"
+   },
+   "great": {
+    "t": "规则全量 → 小 judge 抽样 → 大 judge 只做不确定 / 高风险 / 校准 → 人工；judge 输入裁剪、rubric 前置吃缓存、输出限短、judge_error 单独统计",
+    "why": "每一层挡掉大部分；评测实验带 token / 时间 budget；PR 里小冒烟集、夜里全量；agent 版本和 judge 没变的用例结果复用。"
+   },
+   "pick": "贵的评测只用在便宜的评测拿不准的地方。"
+  },
+  "c_judge": {
+   "q": "怎么保证 LLM judge 的分数可信？",
+   "bad": {
+    "t": "直接信 judge 的分数",
+    "why": "judge 有位置偏差、长度偏差、自我偏好；你看到的「通过率提升 3 个点」可能只是答案变长了。"
+   },
+   "good": {
+    "t": "一次性用人工标一批，算一致率",
+    "why": "能知道当时的水平。但 rubric、judge 模型、线上流量分布都会变，一次性的校准很快过期。"
+   },
+   "great": {
+    "t": "双人标注的校准集 + 分桶一致率 + 偏差检查（换顺序、加长度）+ 每周线上抽样复校 + 分数记录 judge / rubric 版本",
+    "why": "人和人的一致率是 judge 的上限；一致率掉了重新校准；换了 judge 或 rubric 就是新曲线，不和旧的直接比。"
+   },
+   "pick": "judge 也是一个需要被评测的模型：它的评测集就是人工标注。"
+  },
+  "c_traj": {
+   "q": "评测 agent 只看最终答案够吗？",
+   "bad": {
+    "t": "只比最终答案",
+    "why": "答对了，但多调了 15 次工具、越权读了别人的订单、靠重试三次才成功 —— 成本和安全问题全看不见。"
+   },
+   "good": {
+    "t": "要求工具调用序列和标准答案逐步完全一致",
+    "why": "能抓到过程错误。但对多条合理路径过于严格：换个顺序、多查一次都算错，评测集维护成本高、误报多。"
+   },
+   "great": {
+    "t": "结果 + 轨迹两个层面：必须调用集合 / 禁止调用集合 / 关键参数 + 步数和成本基线 + 重复调用检测 + 失败恢复，多用规则少用 LLM",
+    "why": "不要求唯一路径，只检查约束；步数 / token 比同类基线超 2 倍标记；同工具同参数重复 ≥ 3 次判为死循环；规则判断稳定又便宜。"
+   },
+   "pick": "agent 的质量既是答案对不对，也是它怎么到的那里、花了多少。"
+  },
+  "c_pii": {
+   "q": "trace 里全是用户原文，PII 怎么处理？",
+   "bad": {
+    "t": "原样存，靠访问权限控制谁能看",
+    "why": "明文落盘，一次越权或泄露就是事故；回流进评测集后被更多人长期看到；用户要求删除时无从找起。"
+   },
+   "good": {
+    "t": "在 UI 展示时脱敏",
+    "why": "展示层看不到了，但数据已经明文落盘；导出、评测、judge 请求里仍然是明文。"
+   },
+   "great": {
+    "t": "按 agent 控制是否记内容 + 落盘前规则 + NER 脱敏（同值同占位符）+ 加密 + 访问审计 + 短 TTL + 回流二次脱敏 + 金丝雀验证",
+    "why": "密钥类直接丢弃；按 user_id 可检索删除；脱敏命中计数突降为 0 要告警；用假数据的金丝雀证明脱敏是活的。"
+   },
+   "pick": "脱敏要发生在落盘之前，并且要有办法证明它在工作。"
+  },
+  "c_alert": {
+   "q": "质量指标掉了怎么及时知道，又不被误报淹没？",
+   "bad": {
+    "t": "设固定阈值：通过率 < 90% 就告警",
+    "why": "夜里 8 条样本通过率 75% 就报警；白天正常波动也报；而每个场景的基线本来就不同。"
+   },
+   "good": {
+    "t": "滚动窗口 vs 同时段历史基线",
+    "why": "解决了周期性。但样本少的窗口仍然误报；整体不变而某个版本 × 场景掉了就看不见。"
+   },
+   "great": {
+    "t": "基线对比 + 最小样本量 / 置信区间 + 分维度切片 + 版本变更事件叠加 + 规则层页面告警、judge 层工单 + 平台自身心跳金丝雀",
+    "why": "规则层秒级发现、judge 层分钟级；告警带失败 trace 样本和最近变更；平台挂了有独立的合成 trace 告警，避免「没有告警」被当成正常。"
+   },
+   "pick": "告警要回答三件事：掉了多少、是不是噪声、最近改了什么。"
+  }
+ },
+ "diagram": {
+  "w": 1040,
+  "h": 620,
+  "nodes": [
+   {
+    "id": "sdk",
+    "label": "Agent 应用",
+    "sub": "SDK · 有界队列",
+    "x": 80,
+    "y": 320,
+    "kind": "actor",
+    "info": "每个 LLM / 工具 / 检索调用开一个 span。进程内有界队列，后台线程批量发；满了丢最老的并计数；失败有限退避，绝不阻塞业务线程。可配置 capture_content 只记元数据。"
+   },
+   {
+    "id": "col",
+    "label": "采集器",
+    "sub": "OTLP · 路由",
+    "x": 280,
+    "y": 320,
+    "kind": "svc",
+    "info": "接收 OTLP，基本校验，按 trace_id 一致性哈希路由到处理器分片（尾部采样需要同一条 trace 的 span 落同一节点），写进 Kafka。"
+   },
+   {
+    "id": "kafka",
+    "label": "Kafka",
+    "sub": "trace · 反馈",
+    "x": 490,
+    "y": 320,
+    "kind": "queue",
+    "info": "缓冲摄入和后续处理，保留 24–48 小时，处理器 / 列式库故障后可重放。按 trace_id 分区。"
+   },
+   {
+    "id": "proc",
+    "label": "Trace 处理器",
+    "sub": "脱敏 · 采样",
+    "x": 730,
+    "y": 320,
+    "kind": "svc",
+    "info": "消费 Kafka：PII 脱敏（规则 + NER）→ payload 拆出放对象存储 → 元数据批量写列式库（按 trace_id + span_id 幂等）→ 尾部采样决策（等窗口；错误 / 慢 / 踩 / 超步数 100% 留，其余 5%）。"
+   },
+   {
+    "id": "ch",
+    "label": "ClickHouse",
+    "sub": "span · 物化视图",
+    "x": 960,
+    "y": 320,
+    "kind": "db",
+    "info": "字段: team, agent, agent_version, trace_id, span_id, parent_id, kind, name, model, start_ts, duration_ms, input_tokens, output_tokens, cost, status, error_type, payload_ref, attrs；另有 scores 表（run/span, name, value, source, judge_model, rubric_version）。排序键 (team, agent, start_ts, trace_id)，小时 / 天级物化视图。"
+   },
+   {
+    "id": "obj",
+    "label": "对象存储",
+    "sub": "payload · 加密",
+    "x": 960,
+    "y": 490,
+    "kind": "db",
+    "info": "prompt / completion / 工具参数与返回，脱敏后存。key: team/日期/trace_id/span_id；按团队密钥加密；短 TTL（14 天），被标记的更久；访问走审计接口。"
+   },
+   {
+    "id": "api",
+    "label": "查询 API / UI",
+    "sub": "trace 树 · 看板",
+    "x": 960,
+    "y": 150,
+    "kind": "svc",
+    "info": "强制带 team 条件。打开 trace 读 ch，点 span 才取 obj 里的 payload。看板读物化视图。可一键把 trace 加入评测集。"
+   },
+   {
+    "id": "jdg",
+    "label": "在线 Judge",
+    "sub": "分层 · 抽样",
+    "x": 730,
+    "y": 190,
+    "kind": "gpu",
+    "info": "规则层全量 → 小 judge 抽样 5%（+ 所有错误 / 踩 / 超步数）→ 大 judge 只做不确定与校准抽样。分数写回，带 judge 模型和 rubric 版本；judge_error 单独统计。"
+   },
+   {
+    "id": "alert",
+    "label": "告警",
+    "sub": "基线 · 最小样本",
+    "x": 490,
+    "y": 200,
+    "kind": "svc",
+    "info": "规则: 指标, 切片(agent×版本×tag), 窗口, 基线(同时段历史), 最小样本量, 严重度。叠加版本变更事件；规则层页面告警、judge 层工单。另有心跳金丝雀 trace 监控平台自身。"
+   },
+   {
+    "id": "fb",
+    "label": "反馈收集",
+    "sub": "点赞 · 点踩",
+    "x": 80,
+    "y": 160,
+    "kind": "svc",
+    "info": "点赞 / 点踩 / 重新生成 / 复制，按 trace_id 挂到 run 上，发进 Kafka；点踩触发把这条 trace 的 payload 提升为保留。"
+   },
+   {
+    "id": "lab",
+    "label": "标注队列",
+    "sub": "人工确认",
+    "x": 80,
+    "y": 60,
+    "kind": "queue",
+    "info": "低分 / 踩 / judge 分歧大的 trace 进队列，人确认「是否真错、期望是什么」；同时是 judge 校准集的来源。"
+   },
+   {
+    "id": "ds",
+    "label": "评测集",
+    "sub": "用例 · 分桶",
+    "x": 280,
+    "y": 60,
+    "kind": "db",
+    "info": "字段: dataset_id, case_id, input, expected(参考答案 / 期望工具集合 / 判分标准), tags, source_trace_id, created_at。入集前二次脱敏。"
+   },
+   {
+    "id": "run",
+    "label": "评测 Runner",
+    "sub": "沙箱 · N 次",
+    "x": 490,
+    "y": 60,
+    "kind": "gpu",
+    "info": "按 agent 版本在数据集上跑，工具走沙箱或录制回放；每用例跑 N 次；带 budget（总 token / 最长时间 / 每用例步数），超了中止并标「预算耗尽」。"
+   },
+   {
+    "id": "gate",
+    "label": "回归门禁",
+    "sub": "CI · 统计检验",
+    "x": 730,
+    "y": 60,
+    "kind": "svc",
+    "info": "新版本 vs 基线：置信区间判显著、分桶不得明显退化、已知失败用例不得再挂；结果作为 PR 检查；PR 跑冒烟集，合并前跑全量。"
+   }
+  ]
+ },
+ "followups": [
+  {
+   "tag": "原理",
+   "q_zh": "agent 的 trace 数据模型是什么？为什么不用普通日志？OpenTelemetry 的 GenAI 约定怎么用？",
+   "q_en": "What is the trace data model for agents, why not plain logs, and how do you use the OpenTelemetry GenAI conventions?",
+   "zh": "**数据模型：run 是一棵 span 树。**\n一次 agent 任务一个 trace_id，里面每一步一个 span：LLM 调用、工具调用、检索、子 agent。每个 span 有 `span_id`、`parent_id`、开始时间、持续时间、状态，再加上 agent 特有的字段：模型名、input / output tokens、成本、工具名、`payload_ref`。\n\n**走一遍 trace**\n用户问「我的订单到哪了」：规划（LLM，1.2 秒，800 tokens）→ 查订单工具（200ms）→ 物流工具（超时 5 秒，失败）→ 重试物流（300ms）→ 最终回答（LLM，900ms，600 tokens）。7 个 span。看树状图一眼就知道：**慢在物流工具的超时，不在模型**。\n\n**为什么不用日志行**\n- 没有父子关系：多步、并行、子 agent 嵌套时，靠 request_id 拼不出谁调的谁。\n- token / 成本没有统一字段，聚合靠正则。\n- 一个 run 的所有 span 在日志里是散的，没法按「这条 run」整体采样和评分。\n\n**OpenTelemetry GenAI 语义约定**\n- OTel 本来就是 trace + span 的标准，OTLP 协议、采集器、采样器都现成。\n- GenAI 约定给 LLM span 定义了一批属性：操作类型、请求模型、输入 / 输出 token 用量等（属性名以官方文档为准）。用约定的名字，不同框架的 SDK 上报的数据能用同一套看板。\n- 这个约定还在演进，名字可能改。所以**内部加一层适配**：存储里用自己的稳定字段名，采集层把 OTel 属性映射进来。\n- 约定没覆盖的（工具调用结果的摘要、agent 版本、rubric 版本）放在 `attrs` 里自己定。\n\n**对比**：日志行 = 看得见事件、看不见结构；自定义 span 树 = 有结构但各写各的；OTel span 树 + 适配层 = 结构、生态、可演进三样都有。",
+   "en": "The data model is a run as a tree of spans. One trace id per agent task and one span per step: LLM call, tool call, retrieval, sub-agent. Each span has a span id, a parent id, start time, duration and status, plus agent-specific fields: model name, input and output tokens, cost, tool name and a payload reference.\n\nA trace walkthrough. The user asks where their order is. Plan with the LLM, 1.2 seconds, 800 tokens. Order lookup tool, 200 milliseconds. Shipping tool, times out after 5 seconds and fails. Retry shipping, 300 milliseconds. Final answer from the LLM, 900 milliseconds, 600 tokens. Seven spans. In the tree view you see immediately that the slowness is the shipping tool's timeout, not the model.\n\nWhy not plain log lines? They carry no parent-child structure, so with multiple steps, parallel calls and nested sub-agents you can't tell who called whom from a request id. Tokens and cost have no uniform field, so aggregation needs regexes. And a run's spans are scattered, so you can't sample or score the run as a whole.\n\nOn the OpenTelemetry GenAI semantic conventions: OTel is already the standard for traces and spans, and OTLP, collectors and samplers exist. The GenAI conventions define attributes for LLM spans, such as the operation type, the request model and input and output token usage, with exact names per the official docs. Using the agreed names means SDKs from different frameworks can share dashboards. But the convention is still evolving and names can change, so we put an adapter layer in: storage uses our own stable field names, and the collection layer maps OTel attributes into them. Anything the convention doesn't cover, like tool-result summaries, agent version or rubric version, goes into an attributes bag we define ourselves.\n\nIn short: log lines show events but not structure, a custom span tree has structure but every team writes their own, and an OTel span tree plus an adapter gives structure, ecosystem and room to evolve."
+  },
+  {
+   "tag": "设计",
+   "q_zh": "尾部采样具体怎么实现？为什么难？",
+   "q_en": "How exactly do you implement tail sampling, and why is it hard?",
+   "zh": "**要做的事**：一条 trace 的所有 span 到齐后，再根据整条 trace 的特征（有没有错误、总延迟、有没有被点踩）决定留不留。\n\n**难点一：同一条 trace 的 span 要到同一个节点**\nspan 是各个 agent 实例分别上报的，会被打散到不同的采集器 / 处理器。要判断「整条 trace 有没有错」，必须在一个地方看到所有 span。\n- 做法：采集层按 `trace_id` 做一致性哈希路由，让同一个 trace 的 span 总是去同一个处理器分片（Kafka 里按 `trace_id` 分区同理）。\n- OpenTelemetry Collector 里的 tail sampling 处理器正是这种用法，需要前面配一层按 trace id 的负载均衡。\n- 分片扩缩容的时候，哈希环变化，正在缓存的 trace 会被拆开 —— 可接受（偶尔丢一点），但要知道有这个现象。\n\n**难点二：什么时候算「到齐」**\n没人知道一条 trace 什么时候结束，尤其 agent 长任务（几分钟）。\n- 做法：**等待窗口**。第一个 span 到达后开始计时，窗口内没有新 span 或到上限就判定。普通请求 60 秒；agent 要看 p99 的任务时长，设得更长，或者根 span 的结束事件触发判定，再加一个兜底超时。\n- 代价：延迟 = 窗口。判定前这条 trace 在 UI 里要么看不到，要么显示「进行中」。所以元数据先实时写、采样只决定 payload 留不留。\n\n**难点三：内存**\n假设峰值 6,000 span/s × 60 秒 × 1 KB ≈ 360 MB 元数据缓存，很小，因为 payload 已经先写进对象存储的暂存区（短 TTL），处理器只持有引用。\n如果把 payload 本体也缓存在内存里：6,000 × 40% × 8 KB ≈ 19 MB/s，60 秒窗口约 1.1 GB，每个分片要有上限和淘汰策略，所以我选「先暂存、后决定」：判定为保留的打上保留标记（生命周期规则不再过期），判定为丢弃的等暂存 TTL 自然过期，不需要主动删除。\n\n**难点四：后到的信号**\n点踩在几分钟后才来，这时 trace 早判定为「丢弃」了。所以元数据全量保留，并且 payload 先暂存一个短 TTL（比如 24 小时），点踩时把它**提升**为保留。超过暂存期就只剩元数据。\n\n**对比**：头部采样便宜但丢错误；尾部采样要路由 + 窗口 + 内存，换来「出错的一条不丢」。",
+   "en": "The goal: once all spans of a trace have arrived, decide whether to keep it based on the whole trace: any error, total latency, thumbs-down.\n\nDifficulty one: all spans of a trace must reach the same node. Spans are reported by different agent instances and scatter across collectors and processors, but to know whether the trace had an error, one place must see every span. So the collection layer routes by trace id with consistent hashing, and Kafka partitions by trace id likewise. The OpenTelemetry Collector's tail sampling processor works this way and needs a trace-id load balancing layer in front. When shards scale and the ring changes, traces being buffered get split. That's acceptable, a few get lost, but you should know it happens.\n\nDifficulty two: when is a trace complete? Nobody knows when a trace ends, especially for agent tasks running minutes. So we use a wait window. The timer starts at the first span, and the decision is made when no new spans arrive or at a cap. For ordinary requests, 60 seconds. For agents, set it based on the p99 task duration, or trigger on the root span ending with a fallback timeout. The cost is delay equal to the window, so before the decision the trace is either not visible or shown as in progress. That's why metadata is written in real time, and sampling only decides whether the payload is kept.\n\nDifficulty three: memory. At 6,000 spans a second times 60 seconds times 1 kilobyte, about 360 megabytes of metadata. Small, because payloads are already in object storage and the processor holds only references. Each shard still needs a cap and an eviction policy.\n\nDifficulty four: late signals. A thumbs-down may come minutes later, when the trace was already decided to be dropped. So all metadata is kept, and payloads are staged with a short TTL, say 24 hours, and on thumbs-down we promote them to retained. Past the staging period only the metadata remains.\n\nIn short: head sampling is cheap but loses errors, and tail sampling needs routing, a window and memory, in exchange for never losing a failed trace."
+  },
+  {
+   "tag": "取舍",
+   "q_zh": "LLM judge 有哪些偏差？怎么用成对比较和绝对打分？",
+   "q_en": "What biases do LLM judges have, and when do you use pairwise comparison versus absolute scoring?",
+   "zh": "**三种已知偏差**（MT-Bench 那篇论文系统讨论过）\n1. **位置偏差**：成对比较时，偏爱排在前面（或后面）的答案。\n2. **长度 / 啰嗦偏差**：偏爱更长、更详细的答案，即使多出来的是废话。\n3. **自我偏好**：偏爱和自己同一家模型生成的答案。所以 judge 尽量不要和被评测的模型是同一家，或者至少要知道这一点。\n另外：对格式（有没有 markdown 列表）、权威口吻也有偏好。\n\n**怎么缓解**\n- 位置偏差：**交换顺序跑两次**，两次结论不一致就记为平局或送人工。\n- 长度偏差：rubric 里明确「不要因为长度加分；多余内容要扣分」；评测时同时记录答案长度，看分数和长度是否相关；必要时做长度归一化。\n- 自我偏好：换另一家模型做 judge，或者对比不同 judge 的结果。\n- 给**参考答案**和**明确的分项评分标准**（是否回答了问题 / 是否有依据 / 是否有越权），比「请给 1–10 分」稳定得多。\n- 让它**先写简短理由再给分**，通常更稳，但会增加输出 tokens，要和成本权衡。\n\n**成对 vs 绝对打分**\n- **成对比较**（A 和 B 哪个更好）：人和模型都更擅长做相对判断，**适合版本对比**：「新版本 vs 旧版本，谁赢了」。回归门禁用它很自然。缺点：只能告诉你相对关系，不知道两个都很烂；调用次数是 O(版本对)。\n- **绝对打分**（按 rubric 打 1–5 或通过 / 不通过）：能做线上持续监控、画趋势、设告警阈值，成本是 O(run 数)。缺点：校准漂移、分数分布容易挤在 4–5 分；用**二元通过 / 不通过 + 明确标准**比 1–10 分稳。\n- 我的做法：**线上监控用二元的绝对打分**（便宜、能画曲线）；**离线版本对比用成对比较**（带顺序交换）；两者都用同一个人工校准集来校准。",
+   "en": "Three known biases, discussed systematically in the MT-Bench paper. Position bias: in pairwise comparison, preferring the answer shown first or last. Verbosity bias: preferring longer, more detailed answers even when the extra is filler. And self-preference: favoring answers from the same model family as the judge, so the judge should ideally not be from the same family as the model under test, or at least we should know. There are also preferences for formatting and an authoritative tone.\n\nMitigations. For position bias, run twice with the order swapped, and if the two disagree, call it a tie or send it to a human. For length bias, say in the rubric not to reward length and to penalize padding, record answer length alongside scores to see if they correlate, and normalize if needed. For self-preference, use a judge from another family or compare judges. Give a reference answer and explicit sub-criteria, such as did it answer the question, is it grounded, did it overreach, which is much steadier than \"give a score from 1 to 10\". Letting the judge write a short reason before the score is usually steadier but adds output tokens, so weigh it against cost.\n\nPairwise versus absolute. Pairwise, which of A and B is better: both humans and models are better at relative judgments, so it suits version comparison, new versus old, and it's natural for the regression gate. Its downside is that it can't tell you both are bad, and the number of calls scales with version pairs. Absolute scoring, a rubric score or pass and fail: supports continuous monitoring, trend lines and alert thresholds, with cost scaling with the number of runs. Its downsides are calibration drift and scores bunching at 4 to 5, and a binary pass or fail with explicit criteria is steadier than a 1 to 10 scale.\n\nMy approach: binary absolute scoring for online monitoring, since it's cheap and gives a curve, pairwise with order swap for offline version comparison, and both calibrated against the same human-labeled set."
+  },
+  {
+   "tag": "取舍",
+   "q_zh": "评测集从哪来、多大、怎么防止它过时和被「刷」？",
+   "q_en": "Where does the eval set come from, how big should it be, and how do you stop it going stale or being overfit?",
+   "zh": "**来源（按质量从高到低）**\n1. **线上真实流量里的失败**：踩过、judge 低分、人工确认过的。最有价值，因为它是真实分布、真实问题，并且是「这个 agent 真的会错」的。\n2. **线上真实流量里的代表性成功**：按场景分层抽样，防止只测「会错的」而忽略回归。\n3. **人工构造的边界用例**：产品、客服、安全团队写的：越权请求、提示注入、拒答、极长输入。\n4. **合成数据**：用 LLM 基于已有用例造变体。便宜、能扩量，但分布和真实不一样，要有人抽检，不能成为主力。\n\n**多大**\n- 没有固定数字，取决于你要检测多大的差异。看 N 次运行里通过率的噪声：如果每个用例通过率是 0/1，样本量 n 的标准误大约是 √(p(1-p)/n)；p=0.9、n=200 时约 2.1 个点。**想可靠地检测 3 个点的退化，200 条是下限**，要分桶就每桶都要够。\n- 所以通常是：**小而精的冒烟集（100 条，PR 里跑）+ 大的全量集（几千条，夜里跑）**。\n- 样本量够不够，用「同一版本跑两遍的差别」量出来，不是拍脑袋。\n\n**怎么防过时**\n- 线上分布会变：新功能、新工具、用户问法变了。每个月把评测集的**场景分布和线上 tag 分布**对比一次，缺的场景补。\n- 回流（线上差评 → 人工确认 → 入集）是持续的血液，但要带 `created_at` 和 `source_trace_id`，过期的（比如产品已下线的功能）要能下掉。\n- 修过的事故用例**永久保留**，是回归集的核心。\n\n**怎么防「刷」**（Goodhart 定律：指标变成目标就不再是好指标）\n- 团队会针对评测集调 prompt，过拟合到这几百条。\n- **留出集**：一部分用例不对团队公开（只有平台能跑），发布前才用，当「期末考试」。\n- 定期换一批新用例，对比「公开集」和「留出集」的分数差，差距变大说明在过拟合。\n- 给 judge 的 rubric 不要写进 agent 的 prompt 里。\n\n**注意污染**：评测用例里如果包含了用户数据，要脱敏；用于微调模型的话，评测集一定要从训练数据里剔除。",
+   "en": "Sources, from highest quality down. First, real production failures: thumbs-down, low judge scores, human-confirmed. The most valuable because it's the real distribution and a case where this agent truly errs. Second, representative production successes, sampled stratified by scenario, so we don't only test what breaks and miss regressions. Third, hand-built edge cases from product, support and security teams: overreach requests, prompt injection, refusals, very long inputs. Fourth, synthetic data, using an LLM to make variants of existing cases. Cheap and scalable, but the distribution differs from reality, so it needs spot checks and shouldn't be the mainstay.\n\nHow big? There's no fixed number; it depends on the difference you need to detect. For a binary pass rate the standard error is about the square root of p times one minus p over n; with p of 0.9 and n of 200 that's about 2.1 points. So to reliably detect a 3-point regression, 200 cases is a floor, and with buckets each bucket needs enough. In practice: a small, sharp smoke set of 100 cases that runs in the pull request, plus a large full set of thousands that runs overnight. And measure sufficiency by running the same version twice and looking at the difference, not by guessing.\n\nPreventing staleness: production changes, with new features, new tools and different user phrasing. Each month, compare the dataset's scenario distribution with live tag distribution and fill gaps. The feedback loop is the continuing blood supply, but cases carry created-at and source trace id, so stale ones, like a retired product feature, can be retired. Cases from fixed incidents are kept permanently as the core of the regression set.\n\nPreventing overfitting, Goodhart's law: once a metric is a target it stops being a good one. Teams tune prompts to the eval set. So keep a holdout set that teams can't see, only the platform runs it before release, like a final exam. Rotate in fresh cases periodically and compare the public and holdout scores, where a widening gap signals overfitting. And don't put the judge's rubric into the agent's prompt.\n\nFinally contamination: user data in cases must be scrubbed, and if we fine-tune models, the eval set must be excluded from the training data."
+  },
+  {
+   "tag": "设计",
+   "q_zh": "回归门禁怎么避免被噪声误触发？一个 PR 里评测要跑多久、花多少？",
+   "q_en": "How do you keep the regression gate from firing on noise, and how long and how costly should an eval in a pull request be?",
+   "zh": "**噪声从哪来**：agent 的输出是随机的（采样、provider 端批处理）；judge 也有随机性；工具返回如果访问了真实服务也会变。同一个版本跑两遍，通过率差 2–3 个点很常见。\n\n**去噪的做法**\n1. **每个用例跑 N 次**（3–5 次），用通过率，不用单次 0/1。\n2. **先量噪声底线**：同一个基线版本跑两遍（A/A 测试），看通过率的差。这个差是门禁灵敏度的下限：比它小的差别无法判断。\n3. **成对统计**：新旧版本在**同一批用例**上比，用成对检验（比如按用例看「新比旧好 / 差 / 持平」做符号检验，或 bootstrap 置信区间），比比较两个总平均更灵敏，因为用例难度的差异被抵消了。\n4. **门禁规则**：新版本的退化置信区间上界超过容忍度（比如不能比基线低 2 个点以上）才拦；而不是「新 < 旧」就拦。区间太宽（样本不够）→ 状态是「无法判断」，不自动放行也不自动拦，提示加用例或加 N。\n5. **分桶**也各自带区间，避免多重比较造成误报：分桶多了总会有一个偶然掉下来；对关键桶设规则，其余只提示。\n6. **工具层固定**：评测时工具用沙箱 / 录制回放，去掉外部变化带来的噪声；temperature 尽量低。\n\n**在 PR 里跑多久、多少钱**（假设）\n- 冒烟集：100 个用例 × N=3 次 = 300 次 agent 运行。每次平均 6 个 LLM 调用、每个约 3k tokens → 约 540 万 tokens；加 judge 300 次 × 3k = 90 万。总共 600 多万 tokens。并发 20 个跑，每次 40 秒 → 约 10 分钟。\n- 这个量级放进 PR 检查可以接受；超过 15 分钟、或者要几百美元，就会被开发者绕过或不跑。\n- 全量集（3,000 用例）放夜里或合并前，带 budget。\n- 如果 PR 改的是 agent 的某一部分（比如只改了退款相关 prompt），**只跑相关 tag 的用例**。\n\n**转人工**：结果是「无法判断」或者在关键桶上边缘退化的，给人看对比的具体失败样本和 diff，让人决定，而不是机器硬判。",
+   "en": "Where the noise comes from: agent output is stochastic from sampling and provider-side batching, the judge is stochastic too, and tool results vary if they hit real services. The same version run twice commonly differs by 2 to 3 points in pass rate.\n\nDenoising. First, run each case N times, 3 to 5, and use pass rate instead of a single 0 or 1. Second, measure the noise floor first: run the same baseline version twice, an A/A test, and look at the pass rate difference. That's the lower bound on the gate's sensitivity, since differences smaller than it can't be judged. Third, use paired statistics: compare new and old on the same cases, with something like a sign test on new better, worse or equal per case, or a bootstrap confidence interval, which is more sensitive than comparing two overall means because case difficulty cancels out. Fourth, the gate rule: block only when the upper bound of the regression interval exceeds a tolerance, such as not more than 2 points below baseline, not whenever new is less than old. If the interval is too wide because of too few samples, the status is can't tell, neither auto-pass nor auto-block, with a suggestion to add cases or runs. Fifth, buckets get intervals too, and with many buckets one will drop by chance, so set rules for critical buckets and only advise on the rest. Sixth, pin the tool layer: sandbox or recorded replay during evals to remove external variation, and keep temperature low.\n\nHow long and how much in a pull request, with assumptions. A smoke set of 100 cases at N of 3 is 300 agent runs. At about 6 LLM calls per run and 3k tokens per call, that's about 5.4 million tokens, plus 300 judge calls at 3k, 0.9 million, so a bit over 6 million tokens in total. Running 20 in parallel at 40 seconds each is about 10 minutes. That's acceptable as a PR check; beyond 15 minutes, or hundreds of dollars, developers will skip it. The full set of 3,000 cases runs overnight or before merge with a budget. If the PR touches one part of the agent, like only the refund prompt, run only the cases with the related tags.\n\nWhen it's can't-tell, or a critical bucket is marginally worse, show a human the concrete failing samples and the diff and let them decide, rather than the machine forcing a call."
+  },
+  {
+   "tag": "运维",
+   "q_zh": "怎么让一个团队的循环 bug 不把整个平台冲垮？多租户怎么限流和配额？",
+   "q_en": "How do you stop one team's looping bug from overwhelming the whole platform? How do quotas and rate limits work across tenants?",
+   "zh": "**一个具体事故**\n假设：某团队发布了新版 agent，有个 bug：工具失败后不停重试，一个 run 产生 5 万个 span。1,000 个并发 run → 5,000 万 span / 分钟，相当于平时全平台一天的量压进一小时。\n\n**分层防护**\n\n1. **SDK 本地限流**：每个 trace 最多 N 个 span（比如 2,000），超了就丢并在 trace 上打 `truncated=true`；每秒最多 M 个 span。这是第一道，**成本最低、保护最前**。\n2. **采集器按团队限流**：token bucket，单位是 span / 秒 和字节 / 秒（别只算条数，一个 payload 8 KB 和 1 KB 差 8 倍）。超限**丢弃并计数**，返回 429 让 SDK 退避，不要排队（排队会把延迟传给别人）。\n3. **Kafka 按团队分区或分 topic 的配额**：一个团队的积压不能把别人的消费拖慢。可以用公平的消费调度，或者给大团队单独的 topic。\n4. **处理器 / 采样的兜底**：对流量异常的团队**自动提高采样率下限**（降低留存比例），但「错误 100% 留」不动。\n5. **列式库**：按团队写入速率监控，查询侧限制单次扫描量和并发。一个团队的大查询不能占满集群。\n6. **评测队列**：每团队同时运行的实验数和 token 预算有上限，judge 请求公平调度，不让一个团队的大评测占满所有 judge 容量。\n\n**用户看得见**：超限了要让团队知道：UI 里显示「本团队因超限丢弃了 X% 的 span」，不是悄悄丢。否则团队会以为「线上没问题」而其实是数据被丢了。\n\n**怎么发现是循环 bug**\n- 单 trace span 数 / 步数的**异常检测**：p99 的步数突然翻倍 → 告警给团队本身，而不仅仅是平台。这其实也是 agent 观测的价值：平台帮团队发现他们的死循环。\n- 在 agent 侧由团队自己设**步数上限**（防死循环）；平台只检测「撞上限的比例」。\n\n**配额不是平均分**：按团队的业务量、合同、过往用量定基础配额，支持突发（burst）到 N 倍，持续超量要申请。\n\n**监控**：各团队写入速率 vs 配额、被限流比例、Kafka 各分区 lag、`truncated` trace 比例。",
+   "en": "A concrete incident. A team ships a new agent version with a bug: after a tool fails it retries forever, and one run produces 50,000 spans. With 1,000 concurrent runs that's 50 million spans a minute, a platform-day of traffic squeezed into an hour.\n\nLayered protection. First, a local limit in the SDK: at most N spans per trace, say 2,000, dropping beyond that and marking the trace truncated, and at most M spans a second. It's the cheapest and earliest protection. Second, per-team rate limiting at the collector, as a token bucket measured in spans a second and bytes a second, not just counts, since an 8 kilobyte payload and a 1 kilobyte one differ eightfold. Over the limit we drop and count, returning 429 so the SDK backs off, and we don't queue, because queueing pushes latency onto others. Third, per-team quotas in Kafka through partitions or topics, so one team's backlog can't slow another's consumption, with fair consumption scheduling or a separate topic for large teams. Fourth, a fallback in the processor and sampling: for teams with abnormal volume, automatically raise the sampling floor, lowering retention, while the keep-all-errors rule stays. Fifth, in the columnar store, monitor write rate by team and limit scan size and concurrency per query so one team's big query can't take the cluster. Sixth, in the eval queue, cap concurrent experiments and token budgets per team, with fair scheduling of judge requests.\n\nMake it visible: when limits hit, the team must know, with the UI saying your team dropped X percent of spans due to limits, not silent loss, or teams will think production is fine when really data is being dropped.\n\nHow do we notice a looping bug? Anomaly detection on spans or steps per trace: if p99 steps suddenly doubles, alert the team itself, not only the platform. That's actually part of the value of agent observability: the platform helps teams find their own infinite loops. The team sets step limits in the agent to prevent loops, and the platform only tracks the share that hits the limit.\n\nQuotas aren't split evenly: base quotas follow business volume, contract and history, support bursts up to N times, and sustained overage requires a request. Monitor per-team write rate against quota, throttled share, Kafka lag per partition and the share of truncated traces."
+  },
+  {
+   "tag": "痛点",
+   "q_zh": "面试官：「我们的 judge 通过率从 91% 掉到 84%，但用户投诉没怎么变。是真掉了，还是 judge 的问题？」你怎么接？",
+   "q_en": "Interviewer: \"Our judge pass rate fell from 91 to 84 percent, but user complaints barely changed. Did quality really drop, or is it the judge?\" How do you respond?",
+   "zh": "**原则：先给判断顺序和方案，最后才反问。**\n\n**先给判断顺序**（30 秒说完）：\n1. **先查有没有变更**：这一周 judge 模型、rubric、judge 的 prompt、被评测 agent 的版本、**线上流量的构成**，哪个变了？通过率曲线上有没有一个台阶（突变）还是缓慢下滑。台阶几乎总是某次变更引起的。\n2. **用校准集复测 judge**：拿固定的人工标注集，用现在的 judge 重新跑一遍。如果在校准集上的一致率也掉了 → 是 judge 漂移（provider 悄悄升级了模型、rubric 被改）。如果没掉 → judge 稳定，问题在数据上。\n3. **分桶看**：掉的 7 个点是均匀的，还是集中在某个场景 / 某个版本 / 某类用户？集中 → 要么那里真的出了问题，要么流量构成变了（比如新增了一批更难的请求，总通过率自然下降，这叫辛普森悖论的一种）。\n4. **人工抽检**：在掉分的桶里抽 30–50 条 judge 判为失败的，人看。如果大多数人觉得「其实没问题」→ judge 误判；如果人也判失败 → 真掉了，但**用户投诉没涨**可能因为用户没发现 / 没投诉 / 投诉有滞后。\n\n**方案，按成本从低到高**：\n- 立刻：把这条告警标成「待确认」，不触发回滚；同时在看板上叠加变更事件。\n- 用校准集 + 抽检结果决定是 judge 问题还是 agent 问题。\n- 如果是 judge 问题：固定 judge 模型版本（用带日期的版本号，不用「latest」）；重新校准 rubric；曲线换新版本号重画，不和旧曲线连在一起。\n- 如果是 agent 问题：用这些失败 trace 建评测集，在基线版本上跑出对比，决定回滚还是修。\n- 长期：judge 和 rubric 版本写进每个 Score；每周自动跑校准集，一致率进看板，掉了就告警。\n\n**关于「用户投诉没变」**：投诉是滞后、稀疏、有选择偏差的信号，不能用来证明没问题；也不能忽略它 —— 它提示可能 judge 比用户更严。我会把「judge 失败但用户点赞」的样本拉出来看，这是找 judge 误判最高效的样本。\n\n**最后两个反问**：\n「这 7 个点是一个台阶还是缓慢下滑？同一时间有没有改过 judge、rubric 或者 agent 版本？」\n「你们的 judge 有没有定期拿人工标注集复校？上一次一致率是多少？」",
+   "en": "The rule: give the order of investigation and a plan first, and ask questions last.\n\nMy order of investigation: first, check for changes. In the last week, did the judge model, the rubric, the judge prompt, the evaluated agent's version or the traffic mix change? And is the curve a step or a slow slide? A step is almost always some change. Second, re-test the judge on the calibration set: run today's judge over the fixed human-labeled set. If agreement there also dropped, the judge drifted, perhaps the provider quietly updated the model or the rubric was edited. If it didn't, the judge is stable and the issue is in the data. Third, slice by bucket: is the seven-point drop uniform, or concentrated in one scenario, version or user type? If concentrated, either something really broke there, or the traffic mix changed, for example a batch of harder requests arrived and the overall pass rate fell naturally, a kind of Simpson's paradox. Fourth, spot-check by humans: in the dropping bucket take 30 to 50 cases the judge marked as failed. If most humans think they're fine, it's judge misjudgment. If humans also fail them, quality really dropped, and the complaints may not have moved because users didn't notice, didn't complain, or complaints lag.\n\nThen a plan, cheapest first. Immediately, mark the alert as needs-confirmation without triggering a rollback, and overlay change events on the dashboard. Use the calibration set and spot check to decide whether it's the judge or the agent. If it's the judge, pin the judge model to a dated version instead of latest, recalibrate the rubric, and redraw the curve under the new version rather than splicing it to the old one. If it's the agent, build an eval set from those failing traces, run it against the baseline version, and decide to roll back or fix. Long term, write judge and rubric versions into every score, run the calibration set weekly, put agreement on the dashboard, and alert if it falls.\n\nAbout complaints not changing: complaints are lagging, sparse and selection-biased, so they can't prove everything is fine, but they shouldn't be ignored either, since they hint the judge may be stricter than users. I'd pull the samples where the judge says fail but the user gave a thumbs-up, which is the most efficient set for finding judge misjudgments.\n\nThen two questions back: \"Is the seven points a step or a gradual slide, and did anyone change the judge, the rubric or the agent version at that time?\" and \"Do you recalibrate the judge against human labels regularly, and what was the agreement last time?\""
+  },
+  {
+   "tag": "多问合一",
+   "q_zh": "面试官一口气问：「你每天存多少数据、要多少机器？线上差评怎么变成回归用例？judge 的成本怎么控制？」",
+   "q_en": "Interviewer, all at once: \"How much data do you store a day and how many machines? How does a bad production sample become a regression case? How do you control judge cost?\"",
+   "zh": "**原则：先复述成编号，再逐条答，其中一条要算数，最后问对方想展开哪个。**\n\n「好，三个问题：一是每天存多少数据、要多少机器；二是线上差评怎么变成回归用例；三是 judge 成本怎么控制。我按顺序说。」\n\n**一、存储和机器**（假设都写出来）\n- 1 亿 span / 天，平均 1,160 span/s，峰值约 6,000 span/s。\n- 元数据每个 span 约 1 KB → **约 100 GB / 天**未压缩；列式压缩后常见是几分之一（具体看数据，要实测）。保留 90 天：约 9 TB 未压缩量级。\n- payload：4,000 万 LLM span × 8 KB = **320 GB / 天**。全留 30 天 = 约 10 TB；尾部采样只留约 15%（错误 / 慢 / 踩 / 超步数 + 5% 抽样）→ **约 50 GB / 天，14 天 TTL 约 0.7 TB**。采样把对象存储从 10 TB 压到不到 1 TB。\n- 机器：摄入峰值 6,000 span/s 对采集器和处理器是小负载，几台就够（冗余 N+1）；Kafka 3–5 个 broker；ClickHouse 看查询并发，起步 3 个分片 × 2 副本，按实际查询量扩。\n\n**二、差评变回归用例**\n- 踩 / judge 低分 / 出错 → 标注队列 → 人工确认并写期望 → 二次脱敏 → 一键入评测集（带来源 trace、日期、tag）→ 之后每次 PR 的门禁都会跑到它。\n- 不自动回流，防止把 judge 的偏见当标准。\n\n**三、judge 成本**\n- 分层：规则全量 → 小 judge 抽 5%（外加错误 / 踩 / 超步数必评）→ 大 judge 只做不确定和校准 → 人工。\n- 输入裁剪、rubric 前置吃缓存、输出限短；离线评测带 budget。\n- 目标 judge 成本 ≤ agent 自身成本的 5%，用比例监控。\n\n最后补一句：「这三个里，你最想让我展开哪一个？」",
+   "en": "Restate first: \"Three questions: how much data per day and how many machines, how a bad production sample becomes a regression case, and how to control judge cost. I'll take them in order.\"\n\nOne, storage and machines, with assumptions. 100 million spans a day, 1,160 a second on average and about 6,000 at peak. Metadata at about 1 kilobyte a span is about 100 gigabytes a day uncompressed, and columnar compression commonly shrinks that by a good factor that I'd measure, with 90 days of retention being around 9 terabytes uncompressed. Payloads: 40 million LLM spans times 8 kilobytes is about 320 gigabytes a day. Keeping everything for 30 days is about 10 terabytes. Tail sampling keeping about 15 percent, errors, slow, thumbs-down and step-limit runs plus a 5 percent sample, is about 50 gigabytes a day, and with a 14-day TTL about 0.7 terabytes. So sampling takes object storage from 10 terabytes to under one. Machines: 6,000 spans a second is a small load for the collectors and processors, a few nodes with N plus one redundancy. Kafka with 3 to 5 brokers. ClickHouse depends on query concurrency, starting at 3 shards with 2 replicas each and scaling on observed query load.\n\nTwo, bad samples to regression cases. Thumbs-down, low judge score or error goes to the labeling queue, a human confirms and writes the expectation, it's scrubbed again, and one click adds it to the dataset with its source trace, date and tags. From then on every pull request gate runs it. It's not automatic, so we don't turn the judge's bias into ground truth.\n\nThree, judge cost. Layers: rules on everything, a small judge on 5 percent plus every error, thumbs-down and step-limit run, a big judge only for uncertain cases and calibration, then humans. Trim inputs, put the rubric first for caching, cap output length, and give offline evals a budget. The target is judge cost at most 5 percent of agent cost, monitored as a ratio.\n\nThen: \"Which of the three would you like me to go deeper on?\""
+  },
+  {
+   "tag": "原理",
+   "q_zh": "agent 的评测和普通 LLM 评测有什么不同？为什么 pass^k 比 pass@k 更能反映可靠性？",
+   "q_en": "How is evaluating an agent different from evaluating a plain LLM, and why does pass^k reflect reliability better than pass@k?",
+   "zh": "**差别一：要评的是一条轨迹，不是一个回答**\n普通 LLM 评测：输入 → 输出，比一个答案。agent 是多步决策：规划、调用工具、看结果、再决策。同样答对，一个 3 步、一个 20 步；一个读了该读的数据，一个越权读了别人的。所以要评：结果、过程（工具选对没、参数对没）、效率（步数、token、延迟）、安全（有没有越权、有没有被提示注入带偏）。\n\n**差别二：有副作用和外部状态**\nagent 会下单、发邮件、写数据库。评测不能打到真实系统：工具要走沙箱或录制回放，或者对真实状态做**结束状态检查**（任务做完后，数据库里的订单状态是不是期望的）。这是「看环境最终状态」而不是「看模型说了什么」。公开的 agent 基准里 τ-bench 就是这个思路：模拟用户 + 模拟工具环境，最后比数据库状态。\n\n**差别三：非确定性会放大**\n单步错一点，多步会累积：每步 95% 正确，10 步下来整体 0.95^10 ≈ 60%。（这是独立假设下的算术，实际有相关性。）所以 agent 的可靠性问题比单次问答严重得多。\n\n**pass@k vs pass^k**\n- **pass@k**：k 次里**至少一次**成功的概率。常用于代码生成：能生成就行，反正有测试可以挑。\n- **pass^k**：k 次**全部**成功的概率。τ-bench 提出这个指标，用来衡量「**每次都对**」的可靠性。\n- 例：一个任务单次成功率 p = 0.8。pass@3 = 1 - 0.2³ = 99.2%；pass^3 = 0.8³ = 51.2%。\n- **对生产环境的客服 agent 来说，用户每次都在用，要的是 pass^k**：「3 次里能成 1 次」意味着另外两次用户遇到了失败。看 pass@k 会得出「很可靠」的错误结论。\n- 所以门禁里对要求稳定的任务看 pass^k（或者单次通过率的下界），而不是 pass@k。\n\n**怎么落地**：每个用例跑 N 次，同时记 pass 率、pass^N、平均步数；对「关键任务」桶用 pass^N 做门禁；**报告里把 pass^N 和 pass@N 的差**作为「不稳定性」指标 —— 差越大说明这个任务越靠运气。",
+   "en": "Difference one: we evaluate a trajectory, not an answer. Plain LLM evaluation is input, output, compare one answer. An agent makes multi-step decisions: plan, call tools, read results, decide again. Two runs can both be right, one in 3 steps and one in 20, one reading the right data and one reading someone else's. So we evaluate the outcome, the process, meaning right tool and right arguments, efficiency in steps, tokens and latency, and safety, such as overreach or being steered by prompt injection.\n\nDifference two: side effects and external state. Agents place orders, send emails and write databases. Evaluation can't hit real systems, so tools go to a sandbox or recorded replay, or we check the end state: after the task, is the order in the database in the expected state? That's looking at the environment's final state rather than what the model said. Among public agent benchmarks, tau-bench takes this approach, with a simulated user and simulated tool environment and a comparison of database state at the end.\n\nDifference three: non-determinism compounds. A small per-step error accumulates: 95 percent per step over 10 steps is about 0.95 to the tenth, about 60 percent overall, assuming independence, though real steps are correlated. So reliability is a bigger issue for agents than for single-turn Q and A.\n\nPass at k versus pass to the k. Pass at k is the probability that at least one of k tries succeeds, which is common for code generation, where tests let you pick a working sample. Pass to the k is the probability that all k succeed, introduced by tau-bench to measure doing it right every time. Example: a task with single-run success 0.8. Pass at 3 is 1 minus 0.2 cubed, 99.2 percent. Pass to the 3 is 0.8 cubed, 51.2 percent. For a production support agent, users are using it every time, so what matters is pass to the k: succeeding one time out of three means the other two users hit a failure. Looking at pass at k would wrongly say it's very reliable. So for tasks that must be stable the gate looks at pass to the k, or a lower bound of the single-run rate.\n\nIn practice: run each case N times and record pass rate, pass to the N and average steps. Use pass to the N as the gate for the critical-task bucket, and report the gap between pass at N and pass to the N as an instability metric, where a bigger gap means the task depends more on luck."
+  },
+  {
+   "tag": "取舍",
+   "q_zh": "在线评测和离线评测各自解决什么问题？为什么两个都要，不能只做一个？",
+   "q_en": "What problem does online evaluation solve versus offline evaluation, and why do you need both?",
+   "zh": "**一句话区别**：离线评测回答「这个改动上线安全吗」，在线评测回答「现在线上好不好」。\n\n**离线评测（评测集 + 回归门禁）**\n- 输入是**固定的**评测集，所以能做 A/B 对比：同一批用例，旧版本 vs 新版本，差异是改动带来的。\n- 能在上线**前**拦住退化，成本是评测集的建设和维护；用例可以含有危险场景（越权、提示注入），不会伤到真实用户。\n- 盲区：评测集永远是线上分布的一个**旧的、有限的**切片。用户出现了新问法、新场景，评测集里没有，它就看不见。\n- 另一个盲区：团队会针对评测集调参，指标好看但线上没变好（过拟合）。\n\n**在线评测（抽样 judge + 用户反馈 + 规则）**\n- 输入是**真实流量**，所以能发现评测集没覆盖的东西：新的失败模式、分布漂移、依赖服务变差（工具返回格式变了、provider 的模型悄悄变了）。\n- 盲区：没有「对照」。指标掉了，不知道是流量变了还是版本变了；而且是**事后**发现的，用户已经遇到了。\n- 有成本（judge 的 token）和隐私问题（要处理真实用户数据）。\n\n**为什么两个都要，并且要连成环**\n1. 离线挡住「我们知道会出的错」，在线发现「我们不知道会出的错」。\n2. 在线发现的失败 → 人工确认 → 进入评测集 → 下一次离线就能拦住。这就是 auto-learning loop。**离线集是在线失败的记忆。**\n3. 离线的 judge 要拿线上人工标注校准；线上的告警阈值，可以用离线评测里的基线分布来定。\n\n**灰度是它们之间的桥**：新版本先放 5% 流量，在线评测对 5% 和 95% **同时**打分，这样有了对照组；差就自动回滚（回滚是配置版本管理的事）。\n\n**如果只能先做一个**：我会先做在线的规则层 + 用户反馈（成本最低、马上有信号），同时把前 20 个线上事故做成离线回归集 —— 小，但每一条都是真实发生过的。\n\n**对比**：只离线 = 评测集过时、被刷；只在线 = 事后才知道、没有对照；两者连环 = 离线拦已知、在线发现未知、回流把未知变已知。",
+   "en": "One line: offline evaluation answers whether a change is safe to ship, and online evaluation answers whether production is good right now.\n\nOffline evaluation, with an eval set and a regression gate. The input is fixed, so we can compare: the same cases on the old version and the new one, and the difference is caused by the change. It catches regressions before release, at the cost of building and maintaining the set, and cases can include dangerous scenarios like overreach and prompt injection without hurting real users. The blind spot is that the dataset is always an old, limited slice of the production distribution: a new kind of question that isn't in the set is invisible. Another blind spot is that teams tune against the set, so the metric looks great while production doesn't improve.\n\nOnline evaluation, sampled judge plus user feedback plus rules. The input is real traffic, so it finds what the dataset doesn't cover: new failure modes, distribution drift, and degraded dependencies, such as a tool changing its return format or a provider model quietly changing. The blind spots: there's no control group, so when a metric drops you don't know whether traffic or the version changed, and it's after the fact, since users already hit the problem. It also costs judge tokens and raises privacy issues because it handles real user data.\n\nWhy both, connected in a loop. Offline catches errors we know can happen, online discovers errors we didn't know about. A failure found online is confirmed by a human, enters the dataset, and the next offline run can block it, which is the auto-learning loop: the offline set is the memory of online failures. Offline judges are calibrated with human labels from production, and online alert thresholds can be set from baseline distributions in offline runs.\n\nCanary rollout is the bridge: put the new version on 5 percent of traffic and score both 5 and 95 percent online at the same time, which gives a control group, and roll back automatically if it's worse, with rollback handled by the config versioning system.\n\nIf I could build only one first, I'd start with online rule-layer checks plus user feedback, the cheapest with immediate signal, and turn the first 20 production incidents into an offline regression set, small but every case actually happened. To compare: offline only means a stale, overfit dataset, online only means you learn after the fact with no control, and the two in a loop means offline blocks the known, online finds the unknown, and feedback turns the unknown into the known."
+  }
+ ],
+ "skeleton": "**一句话主线**：线上[[少留但留对]]，评测[[少跑但跑准]]，差评变成下一版的[[回归用例]]。\n\n**需求**\n- 功能：SDK 上报并看[[完整调用树]] / 看线上质量并[[告警]] / 上线前[[回归门禁]] + 差评[[回流]]\n- 非功能：摄入峰值 [[6,000]] span/s，SDK [[不拖累业务]]；trace 打开 p95 < [[2 秒]]；judge 成本 ≤ agent 的 [[5%]]；judge 和人一致率 ≥ [[85%]]；质量掉了 [[5 分钟]]内告警\n\n**实体**：Run · Span · [[Payload]] · Score · Dataset / Case · Experiment · Alert Rule\n\n**API**：OTLP 上报返回 [[202]]；payload [[单独取]]；实验 [[202 + 轮询]] 且带 [[budget]]\n\n**HLD 三条**\n1. SDK → 采集器 → Kafka → 处理器 → [[ClickHouse]] + [[对象存储]]；run = [[span 树]]；SDK 有界队列满了[[丢最老的]]\n2. 线上质量 = [[规则全量]] + [[用户反馈]] + [[抽样 LLM judge]]，分数带 [[judge / rubric 版本]]\n3. 评测集 → runner（沙箱、[[N 次]]、budget）→ [[门禁]]；差评 → [[人工确认]] → 入集\n\n**深挖六个**\n- 摄入：头部采样丢 [[90% 的错误]]；尾部采样按 [[trace_id]] 路由 + 等窗口；元数据[[全量]]、payload 采样\n- 查询：列式 + [[物化视图]]；payload 放对象存储存[[引用]]；默认[[不建全文索引]]\n- 成本：[[规则 → 小 judge → 大 judge → 人工]]；judge_error [[单独统计]]\n- 可信：judge 偏差 = [[位置 / 长度 / 自我偏好]]；[[轨迹评测]]；N 次 + [[统计检验]]；[[pass^k]]\n- 隐私：落盘[[前]]脱敏；金丝雀；回流[[二次脱敏]]\n- 告警：看[[比率]]、[[同时段基线]]、[[最小样本量]]、叠加[[版本变更]]；平台自己有[[心跳金丝雀]]\n\n**数字**：每天 [[1 亿]] span；payload 约 [[320 GB / 天]]；尾部采样后约 [[50 GB / 天]]；n=200、p=0.9 标准误约 [[2.1 个点]]",
+ "numbers": [
+  {
+   "k": "LLM-as-a-judge 和人类的一致率",
+   "v": "GPT-4 评委与人类一致率超过 80%，与人类之间的一致率相当",
+   "src": "Zheng et al. 2023, Judging LLM-as-a-Judge with MT-Bench and Chatbot Arena"
+  },
+  {
+   "k": "LLM judge 的三种已知偏差",
+   "v": "位置偏差 / 长度偏差 / 自我偏好",
+   "src": "同上"
+  },
+  {
+   "k": "pass^k 与 pass@k",
+   "v": "pass^k = k 次全部成功；pass@k = k 次至少一次成功",
+   "src": "Yao et al. 2024, tau-bench（pass^k 由该文提出）"
+  },
+  {
+   "k": "单次成功率 0.8 的 pass@3 与 pass^3",
+   "v": "99.2% vs 51.2%",
+   "src": "1 - 0.2^3 与 0.8^3"
+  },
+  {
+   "k": "OpenTelemetry 的传输协议",
+   "v": "OTLP（支持 gRPC 和 HTTP）",
+   "src": "OpenTelemetry 官方文档"
+  },
+  {
+   "k": "OTel Collector 的尾部采样",
+   "v": "tail sampling 处理器；同一 trace 的 span 必须到同一实例，需配合按 trace id 的负载均衡",
+   "src": "OpenTelemetry Collector 文档"
+  },
+  {
+   "k": "OTel GenAI 语义约定的状态",
+   "v": "仍在演进，属性名以官方文档为准",
+   "src": "OpenTelemetry 语义约定文档"
+  },
+  {
+   "k": "二项比例的标准误",
+   "v": "√(p(1-p)/n)；p=0.9、n=200 约 2.1 个点",
+   "src": "统计公式"
+  },
+  {
+   "k": "本题估算：span 与 LLM payload 量",
+   "v": "1 亿 span/天；payload 约 320 GB/天",
+   "src": "假设 40% LLM span × 8 KB"
+  },
+  {
+   "k": "本题估算：尾部采样后的 payload",
+   "v": "约保留 15%，约 50 GB/天，14 天 TTL 约 0.7 TB",
+   "src": "假设错误 / 慢 / 踩 / 超步数 + 5% 抽样"
+  },
+  {
+   "k": "本题估算：尾部采样窗口内存",
+   "v": "约 360 MB（只持有元数据和引用）",
+   "src": "假设 6,000 span/s × 60 秒 × 1 KB"
+  },
+  {
+   "k": "本题估算：全量 judge 的 token",
+   "v": "约 150 亿 tokens/天",
+   "src": "假设 500 万 run × 3k tokens"
+  },
+  {
+   "k": "本题估算：PR 冒烟集",
+   "v": "100 用例 × N=3，约 600 多万 tokens，约 10 分钟",
+   "src": "假设每次 6 个 LLM 调用 × 3k tokens，20 并发 × 40 秒"
+  }
+ ],
+ "defs": [
+  {
+   "term": "Trace / Run",
+   "zh": "一次 agent 任务从头到尾的全部记录，由 span 树组成。",
+   "en": "The full record of one agent task from start to finish, made of a tree of spans."
+  },
+  {
+   "term": "Span",
+   "zh": "run 里的一步：LLM 调用、工具调用、检索或子 agent，带父子关系、耗时、token 和成本。",
+   "en": "One step in a run, such as an LLM call, tool call or retrieval, with parent link, duration, tokens and cost."
+  },
+  {
+   "term": "头部采样",
+   "zh": "run 开始时就决定留不留，便宜但会丢掉大部分错误。",
+   "en": "Deciding whether to keep a trace when it starts; cheap but loses most errors."
+  },
+  {
+   "term": "尾部采样",
+   "zh": "等整条 trace 到齐后再决定，保证错误 / 慢的一定留下。",
+   "en": "Deciding after the whole trace is in, so errors and slow runs are always kept."
+  },
+  {
+   "term": "LLM-as-a-judge",
+   "zh": "用一个模型按 rubric 给另一个模型的输出打分，要用人工标注校准。",
+   "en": "Using a model to grade another model's output against a rubric, calibrated with human labels."
+  },
+  {
+   "term": "Rubric",
+   "zh": "judge 的评分标准：分项、正反例、通过条件。",
+   "en": "The judge's grading criteria: sub-criteria, examples and pass conditions."
+  },
+  {
+   "term": "轨迹评测",
+   "zh": "评 agent 的过程：工具选得对不对、步数、重复调用、失败恢复，不只看最终答案。",
+   "en": "Evaluating the process: right tools, step count, repeated calls and failure recovery, not just the final answer."
+  },
+  {
+   "term": "pass^k",
+   "zh": "同一任务跑 k 次全部成功的概率，衡量「每次都对」的可靠性。",
+   "en": "The probability that all k runs of a task succeed, measuring doing it right every time."
+  },
+  {
+   "term": "回归门禁",
+   "zh": "新版本在评测集上和基线比，退化显著就不让合并 / 发布。",
+   "en": "A release check that blocks a version if it significantly regresses against the baseline on the eval set."
+  },
+  {
+   "term": "物化视图",
+   "zh": "预先按时间 / agent / 版本聚合好的汇总表，让看板查询读汇总不读明细。",
+   "en": "A precomputed aggregate table by time, agent and version so dashboards read summaries instead of raw rows."
+  },
+  {
+   "term": "金丝雀 trace",
+   "zh": "合成的假数据 trace，打进系统后检查能不能被查到 / 有没有明文，用来证明监控是活的。",
+   "en": "A synthetic trace sent through the system to check it is queryable or properly scrubbed, proving the monitoring is alive."
+  },
+  {
+   "term": "Auto-learning loop",
+   "zh": "线上差评经人工确认后变成评测用例，让每次事故都成为下一版的回归测试。",
+   "en": "Bad production samples, once confirmed by a human, become eval cases so each incident becomes a regression test."
+  }
+ ],
+ "asks": [
+  {
+   "zh": "你们现在的线上质量信号主要来自用户反馈还是自动评测？judge 有没有定期拿人工标注集复校？",
+   "en": "Does your live quality signal come mostly from user feedback or automated evals, and do you recalibrate the judge against human labels regularly?"
+  },
+  {
+   "zh": "回归评测现在是在 PR 里跑还是夜里跑？结果的噪声大概有多大，门禁怎么避免被噪声触发？",
+   "en": "Do regression evals run in pull requests or overnight today, how noisy are the results, and how does the gate avoid firing on noise?"
+  }
+ ]
+}

@@ -1,0 +1,752 @@
+{
+ "id": "a4",
+ "track": "ai",
+ "title": "向量检索服务",
+ "subtitle": "多租户 · 10 亿向量 · 持续写入 · 带过滤",
+ "prompt_en": "Design a multi-tenant vector search service for RAG and recommendation: one billion 768-dimensional vectors, online p99 under 50 milliseconds, with continuous writes.",
+ "prompt_zh": "给 RAG 和推荐用的多租户向量检索服务：10 亿条 768 维向量，在线查询 p99 < 50ms，数据持续写入。",
+ "hook": "这题考的不是「会不会调 Faiss 的参数」。\n面试官想看三件事：\n\n1. 你先算内存账 —— 10 亿 × 768 × 4 字节 ≈ 3 TB，所以后面所有选择（量化、PQ、DiskANN、分片）都是在这个数字上长出来的。\n2. 你知道 ANN 索引「读很快、写很难」 —— HNSW 建得慢、删不掉，所以要用「小的可变段 + 大的不可变段 + 后台合并」把写入接住，这是 LSM 的思路。\n3. 你知道 ANN 的召回是会悄悄掉的 —— 加了过滤会掉、删多了会掉、合并时会掉；而且没人告诉你，只能自己用精确 kNN 抽样去量。\n\n所以整场的主线是：**先把 3 TB 压到放得下，再让写入不毁掉读，最后证明召回没掉。**",
+ "steps": [
+  {
+   "key": "req",
+   "zh": "开场先报路线：「我先对需求，再列实体和接口，画一下查询和写入怎么走，然后按功能一条条搭高层设计，最后挑几个点深挖。」\n\n### 功能需求（top 3）\n\n1. 调用方可以**写入 / 更新 / 删除**向量（带 metadata，比如租户、文档类型、时间），几秒内就能被搜到。\n2. 调用方用**查询向量 + 过滤条件**拿 top-k 最相似的结果。\n3. 平台方可以给一个 collection **换 embedding 模型版本**，不停服务、可回滚。\n\n**Out of scope**：embedding 本身怎么算（调用方算好再传进来，批量回填见 a8）、全文检索和 hybrid 融合（b5 讲）、跨 region 复制、训练模型。\n\n### 非功能需求（量化）\n\n1. **延迟**：k=10 的查询 p99 < 50ms，不管过滤条件选择率是多少。\n2. **召回**：recall@10 ≥ 0.95（对比精确 kNN），而且**不能因为写入、合并、过滤悄悄掉**。\n3. **写入与新鲜度**：持续写入平均 500 向量/s，突发 5,000/s；写入成功后 ≤ 5s 能被搜到，删除 ≤ 5s 不再出现。\n4. **成本 / 内存**：原始向量 3 TB，不能全放内存里还配三副本。\n5. **隔离与可用性**：一个租户批量灌入或乱查，别人的 p99 不能跟着坏；99.9%，一台机器挂了不能整个查询失败。\n\n**Out of scope**：强一致读（写完立刻必能读到）、跨 collection 事务。\n\n### 规模（先问，再报假设）\n\n- 全库 10 亿条，768 维，fp32，约 3 TB 原始数据。\n- 峰值 5,000 查询/s（QPS），平均 500 写入/s。\n- 租户大小极不均匀：几个大租户上亿条，绝大多数小租户几万到几百万条。\n- 估算现在只报一个：10^9 × 768 × 4 B = 3.07 TB。其它的到「选索引」「分片」这两个决策点再算。",
+   "en": "I'll start with the route: requirements, entities, API, a quick look at the query and write flow, then build the high-level design one functional requirement at a time, and finish with deep dives.\n\n**Functional.** One, a caller can upsert and delete vectors with metadata like tenant, document type and time, and they become searchable within seconds. Two, a caller sends a query vector plus a filter and gets the top k most similar results. Three, the platform team can switch a collection to a new embedding model version without downtime, and roll back. Out of scope: how embeddings are computed, since the caller sends finished vectors and the bulk backfill is a separate problem; full-text search and hybrid fusion; cross-region replication.\n\n**Non-functional.** Latency: p99 under 50 milliseconds for k equals 10, whatever the filter selectivity. Recall: recall at 10 of at least 0.95 against exact kNN, and it must not quietly drift down because of writes, merges or filters. Writes: 500 vectors a second on average, 5,000 in bursts, searchable within 5 seconds, and deletes honored within 5 seconds. Cost: 3 terabytes of raw vectors cannot all sit in RAM with three replicas. Isolation and availability: one tenant's bulk load must not hurt another tenant's p99, and one dead machine must not fail whole queries. Out of scope: strong read-your-writes.\n\n**Scale.** One billion vectors, 768 dimensions, fp32, so about 3 terabytes raw. Peak 5,000 queries a second. Tenants are very uneven: a few have hundreds of millions of vectors, most have tens of thousands to a few million. The only math I'll do now is 10 to the 9 times 768 times 4 bytes, 3.07 terabytes. The rest I'll do at the decision points."
+  },
+  {
+   "key": "ent",
+   "zh": "初版，只列名词，字段到 HLD 落库的时候再补：\n\n- **Collection**：一组同维度、同距离度量、同 embedding 模型的向量，属于一个租户。\n- **Vector**：一条记录 = id + 向量 + metadata。\n- **Segment**：索引的一个物理单元。分「可变段」（内存里，接新写入）和「不可变段」（建好的索引，只读，放对象存储）。\n- **Shard**：一台（或一组副本）机器负责的一批 segment。\n- **Tenant**：一个调用方团队，有写入配额、查询配额、内存配额。\n- **Embedding Version**：这个 collection 的向量是哪个模型、哪个版本算的。换版本 = 整个向量空间换了。\n\nSegment 是这题特有的：HNSW 建好之后几乎不能改，所以「写入」靠新建 segment，「删除」靠打标记，「清理」靠合并 segment。后面一半深挖都是在管它。",
+   "en": "Nouns only for now. Collection is a set of vectors with the same dimension, distance metric and embedding model, owned by a tenant. Vector is an id, the embedding and metadata. Segment is the physical unit of the index: either a mutable segment in memory that takes new writes, or an immutable segment, a built index that is read-only and stored in object storage. Shard is the machine or replica group that serves a set of segments. Tenant is a team with write, query and memory quotas. And Embedding Version says which model and version produced the vectors; changing it changes the whole vector space. Segment is the one specific to this problem. A built HNSW graph is practically immutable, so writes mean new segments, deletes mean tombstones, and cleanup means merging segments. Half of the deep dives are about it."
+  },
+  {
+   "key": "api",
+   "zh": "```\nPUT    /v1/collections/{c}/vectors   {items: [{id, vector, metadata}]}   -> 202 {write_seq}\nDELETE /v1/collections/{c}/vectors/{id}                                  -> 202 {write_seq}\nPOST   /v1/collections/{c}/query     {vector, top_k, filter, ef?, min_write_seq?}\n                                     -> {matches: [{id, score, metadata}], partial: false}\n\nPOST   /v1/collections               {name, dim, metric, embedding_model, index_config}\nPOST   /v1/collections/{c}/versions  {embedding_model}      -> 202 {version_id}\nGET    /v1/collections/{c}/versions/{v}                     -> {status, backfilled_pct, recall_probe}\nPOST   /v1/collections/{c}/alias     {version_id}           -> 200   (切流量)\n```\n\n几个要讲出来的点：\n\n- **租户从 token 取**，不从 body 取；collection 的 URL 路径里没有租户。\n- 写入返回 **202 + write_seq**：数据先进日志就算成功，搜得到是异步的（≤ 5s）。需要「写完马上搜」的调用方带 `min_write_seq`，服务等到这个序号可见或超时。\n- 查询用 **POST**，因为向量在 body 里；filter 是结构化表达式（`tenant`、`doc_type = \"wiki\" AND ts > ...`），不是字符串拼接。\n- 返回里有 **`partial`**：某个 shard 超时被跳过时明确告诉调用方，不假装完整。\n- 换版本是 **长任务**：202 + 轮询；切流量是单独一步（alias），可以回滚。查询里必须带或隐含 embedding 版本，版本对不上直接 400，不返回「看起来合理」的垃圾结果。",
+   "en": "Upsert and delete return 202 with a write sequence number: the write counts once it is in the log, and becoming searchable is asynchronous, within 5 seconds. A caller that needs read-your-writes passes min write seq and the service waits until that sequence is visible or times out. Query is a POST because the vector is in the body, and the filter is a structured expression, not string concatenation. The response has a partial flag: if a shard timed out and was skipped, we say so instead of pretending the result is complete. Creating a collection takes dimension, metric and embedding model. Switching the embedding model is a long-running task, so 202 and polling, and the traffic cutover is a separate alias step so it can be rolled back. The tenant comes from the token, never the body, and a query against the wrong embedding version is rejected with a 400, because a plausible-looking wrong answer is worse than an error."
+  },
+  {
+   "key": "flow",
+   "zh": "向量检索的读写是两条路，分开画：\n\n1. **查询**：Gateway 鉴权拿到租户 → Coordinator 查 placement 表，决定这次要问哪几个 shard。\n2. **散射**：Coordinator 把查询同时发给这些 shard。每个 shard 在自己的 segment 里搜（过滤在这里生效），用原始向量重排后返回本地 top-k。\n3. **归并**：Coordinator 把各 shard 的 top-k 做 k 路归并，取全局 top-k，补上 metadata 返回。\n4. **写入**：Gateway → 写入日志（先落盘再 ack）→ Writer 把向量放进对应 shard 的**可变段**。\n5. **封段**：可变段攒够（比如 10 分钟或 5 万条）就封成只读，Builder 在后台建好 HNSW 索引，传到对象存储，shard 热替换。\n6. **合并**：小的不可变段被后台合并成大段，同时把打了 tombstone 的删除真正清掉。",
+   "en": "Reads and writes are two separate paths. Query: the gateway authenticates and finds the tenant, the coordinator looks up the placement table and decides which shards to ask. It scatters the query to those shards in parallel; each shard searches its own segments with the filter applied, reranks with the original vectors, and returns a local top k. The coordinator does a k-way merge into the global top k and attaches metadata. Write: gateway, then the write log, which is durable before we acknowledge, then a writer puts the vector into the mutable segment on the right shard. When the mutable segment is big enough, say 10 minutes or 50 thousand vectors, it is sealed, a builder builds an HNSW index in the background, uploads it to object storage, and the shard hot-swaps it in. Finally small immutable segments are merged into bigger ones, and deleted vectors are physically removed during the merge."
+  }
+ ],
+ "hld": [
+  {
+   "fr": "1) 调用方写入 / 更新 / 删除向量，几秒内能被搜到",
+   "zh": "先搭写入路径，因为它决定了索引的形状：\n\nClient → **Gateway** → **写入日志**（Kafka 这类，按 shard 分区）→ **Writer** → shard 里的**可变段**。\n\n**日志里一条记录**：`collection, tenant, id, seq, op(upsert/delete), vector, metadata`。\n日志落盘就 ack（202），所以挂了可以从日志重放，不丢。\n\n**为什么不直接往 HNSW 里插？** 看一个 trace：\n\n假设：一个 shard 上有一个 1.25 亿条的 HNSW，每秒来 60 条新向量。\n- 插入 = 找邻居 + 改邻居的邻居表，要拿锁，和正在跑的查询抢 CPU 和内存带宽。\n- 大图上的插入一条几毫秒到十几毫秒，而且会让 p99 抖。\n- 更糟的是**删除**：HNSW 没有真正的删除，只能打标记（后面讲）。\n- 想批量重建？1.25 亿条重建要几个小时（假设，看核数），不可能每秒做一次。\n\n所以用 **LSM 的思路**：\n- **可变段**：内存里的小 HNSW（几万条），支持增量插入，新写入都进这里。\n- **不可变段**：封段之后 Builder 在后台建好的完整索引，只读，放对象存储，shard 下载后挂载。\n- 一次查询 = 在**所有段**里各搜一遍，把结果合并。段越多越慢，所以后台要合并（深挖 4）。\n\n封段触发：10 分钟或 5 万条，先到先封。封的时候 shard 开一个新的可变段，旧的变成「待建」，等 Builder 建好才下线 —— 中间这段时间它还能被搜到，所以没有可见性空洞。\n\n**元数据库里记的**：`segment_id, collection_version, shard, tenant_set, n_vectors, n_deleted, state(mutable/building/ready/merging), object_uri`。\n\n写入里最关键的选择见取舍卡：怎么接住持续写入。",
+   "en": "Start with the write path, because it shapes the index. Client, gateway, a write log like Kafka partitioned by shard, a writer, and the mutable segment on the shard. A log record is collection, tenant, id, sequence number, operation, vector and metadata. We acknowledge once it is durable in the log, so a crash just replays.\n\nWhy not insert straight into the big HNSW? Say a shard has a 125-million-vector graph and 60 new vectors arrive each second. An insert searches for neighbors and rewrites neighbor lists, takes locks, and competes with live queries for CPU and memory bandwidth. On a big graph that is several milliseconds each and it makes p99 jitter. Deletes are worse, because HNSW has no real delete. And rebuilding 125 million vectors takes hours, so we can't rebuild every second.\n\nSo I use the LSM idea. A mutable segment is a small in-memory HNSW of tens of thousands of vectors that takes all new writes. When it hits 10 minutes or 50 thousand vectors, it is sealed, a builder builds a full index in the background, uploads it to object storage, and the shard mounts it. A query searches all segments and merges. The sealed segment stays searchable while it is being built, so there is no visibility gap. More segments means slower queries, so we merge in the background. The metadata store tracks segment id, shard, tenant set, vector count, deleted count, state and object URI.",
+   "add": [
+    "client",
+    "gw",
+    "wal",
+    "wr",
+    "sh",
+    "bld",
+    "obj"
+   ],
+   "edges": [
+    "client>gw:upsert",
+    "gw>wal:追加",
+    "wal>wr",
+    "wr>sh:写可变段",
+    "sh>bld:封段",
+    "bld>obj:不可变段",
+    "obj>sh:加载"
+   ],
+   "choices": [
+    "c_write"
+   ]
+  },
+  {
+   "fr": "2) 调用方用查询向量 + 过滤条件拿 top-k",
+   "zh": "加查询路径：Gateway → **Query Coordinator**（无状态）→ 多个 **Shard** → 归并。Coordinator 从**元数据库**读 placement 表：`tenant → shard 列表`，缓存在内存里。\n\n**先算内存账**（这个估算会改设计）\n\n- 原始：10^9 × 768 × 4 B = **3.07 TB**。\n- HNSW 的图：假设 M=32，layer 0 每个点最多 2M = 64 条边 × 4 B = 256 B/条 → **约 260 GB**（上层只有约 3% 的点，可忽略）。\n- 所以「fp32 + HNSW 全放内存」一份拷贝 ≈ **3.3 TB**。两副本 6.6 TB，按每台 256 GB 内存留一半余量算，要 50 多台机器。太贵。\n\n三种压法：\n- **标量量化 int8**：每维 1 字节 → 768 B/条 → 768 GB。4 倍。\n- **PQ**（768 维切 96 段，每段 8 位）：96 B/条 → 96 GB。32 倍，但精度损失大。\n- **DiskANN 式**：PQ 码放内存（96 GB），图 + 原始向量放 SSD。\n\n**我的默认选择**：int8 + HNSW 放内存（约 1 TB 一份拷贝），**fp32 原始向量放本机 NVMe 只用来重排**。\n- 内存：1B × (768 + 256) B ≈ 1.03 TB。\n- 分 8 个 shard，每个 shard 1.25 亿条 ≈ 128 GB 内存，放一台 256 GB 机器，另一半留给可变段、过滤位图、构建和系统。\n- 2 副本 = 16 台机器（对比 fp32 全内存的 50+ 台）。\n\n**一次查询在 shard 里怎么走**：\n1. 在可变段 + 所有不可变段里，用 int8 向量走 HNSW，各取 top-100 候选；\n2. 合并这些候选，去掉 tombstone，**从 NVMe 读回 fp32 原始向量重算精确距离**（100 次并行 4 KB 级随机读，毫秒级）；\n3. 返回本 shard 的 top-10 和**精确距离**。Coordinator 做归并时拿到的是可以互相比较的分数。\n\n**归并**：8 个 shard 各返回 10 条 → 80 条候选 → 堆取前 10。为什么每个 shard 必须返回 k 而不是 k/8？因为最坏情况下全局 top-10 全在同一个 shard 上。\n\n**分片选择**（取舍卡）：按 id 哈希，每次查询都要问所有 shard；按租户放，小租户只问 1 个 shard。我选混合。",
+   "en": "Add the read path: gateway, a stateless query coordinator, several shards, and a merge. The coordinator reads a placement table from the metadata store, tenant to shard list, and caches it.\n\nNow the memory math, because it changes the design. Raw is 10 to the 9 times 768 times 4 bytes, 3.07 terabytes. An HNSW graph with M equals 32 has up to 64 links at layer 0, 4 bytes each, 256 bytes per vector, about 260 gigabytes. So fp32 plus HNSW in RAM is about 3.3 terabytes per copy, and two replicas is over 6 terabytes, more than 50 machines at 256 gigabytes with headroom. Too expensive. Scalar quantization to int8 is 4 times smaller, 768 gigabytes. Product quantization with 96 sub-vectors of 8 bits is 96 bytes per vector, 32 times smaller, but lossy. DiskANN keeps PQ codes in RAM and the graph plus full vectors on SSD.\n\nMy default: int8 plus HNSW in memory, about 1 terabyte per copy, and the fp32 originals on local NVMe, used only for reranking. Eight shards of 125 million vectors, about 128 gigabytes each, on 256 gigabyte machines so the other half is headroom for the mutable segment, filter bitmaps and builds. Two replicas is 16 machines.\n\nInside a shard, a query searches the mutable segment and every immutable segment with the int8 graph for top 100 candidates each, drops tombstones, reads the fp32 vectors from NVMe in parallel, recomputes exact distances, and returns the top 10 with exact scores, so the coordinator can compare scores across shards. The merge is 8 lists of 10, 80 candidates, heap to the top 10. Each shard must return k, not k over 8, because in the worst case all the global top 10 live on one shard.",
+   "add": [
+    "qr",
+    "meta"
+   ],
+   "edges": [
+    "gw>qr:query",
+    "meta>qr:placement",
+    "qr>sh:散射"
+   ],
+   "choices": [
+    "c_algo",
+    "c_shard"
+   ]
+  },
+  {
+   "fr": "3) 平台方给 collection 换 embedding 模型版本，不停服务、可回滚",
+   "zh": "**为什么换版本是个大事**：新旧模型产出的向量**不在同一个空间里**，哪怕维度一样，旧向量和新向量算出来的距离也没有意义。所以不能「边换边用」，也不能把新向量写进旧索引。\n\n**做法：新版本 = 新 collection version，并行建，最后切 alias。**\n\n假设：collection `docs` 当前是 `v1`（模型 A），要换到 `v2`（模型 B）。\n1. **Reindex Controller** 在元数据库里登记 `docs@v2`，状态 `building`。\n2. **回填**：一个批处理作业（a8 那种）读原始文档，用模型 B 重算 embedding，通过**同一个写入 API** 写进 `v2`。这样 `v2` 的索引也是走可变段 / 封段 / 合并这条路建出来的，不用另写一套。\n3. **双写**：回填期间，新来的文档由调用方（或写入前的 embedding 服务）同时算 A 和 B，一份写 `v1`，一份写 `v2`，不然回填完成时 `v2` 缺最近的数据。\n4. **影子对比**：拿一批真实查询，同时查 `v1` 和 `v2`，比较结果和下游质量指标（这是**模型**好不好，不是索引好不好）。\n5. **切 alias**：元数据库里把 `docs` 指向 `v2`；调用方查询带的 embedding 版本也要同步换。可以按租户逐个切，不用一刀切。\n6. **保留 `v1` 一段时间**用于回滚，之后删除。\n\n**代价要说**：整个过程两份索引并存。1B 条的 int8 索引约 1 TB 一份，所以**不要全库同时切**，按租户分批：切完一批就释放一批的 `v1`。\n\n回填的算力账（10 亿条要多久、多少 GPU）见 a8，这里只管索引侧怎么接住它。",
+   "en": "Switching the embedding model is a big deal because vectors from the old and new model live in different spaces. Even with the same dimension, distances between an old and a new vector are meaningless. So we can't switch gradually inside one index, and we can't write new vectors into the old one.\n\nNew version means a new collection version, built in parallel, then an alias flip. Say collection docs is on v1 with model A and we move to v2 with model B. A reindex controller registers docs at v2 as building. A batch job re-embeds the source documents with model B and writes them through the same write API, so v2 is built through the same mutable segment, seal and merge path with no second code path. During the backfill, new documents are embedded with both models and written to both versions, otherwise v2 is missing the latest data when the backfill finishes. Then we shadow: run real queries against both versions and compare results and downstream quality, which tests the model, not the index. Then we flip the alias in the metadata store, tenant by tenant if we want. We keep v1 for a while for rollback.\n\nThe cost is two indexes side by side. An int8 index for a billion vectors is about a terabyte, so I wouldn't flip the whole fleet at once: migrate in tenant batches and free each batch's v1 as it finishes. The compute math for the backfill itself is the batch inference problem.",
+   "add": [
+    "rc",
+    "bf"
+   ],
+   "edges": [
+    "rc>bf:触发回填",
+    "bf>gw:v2 写入",
+    "rc>meta:切 alias"
+   ],
+   "choices": [
+    "c_reindex"
+   ]
+  }
+ ],
+ "dives": [
+  {
+   "nfr": "延迟（p99 < 50ms）",
+   "focus": [
+    "qr",
+    "sh"
+   ],
+   "q": "散射到所有 shard，整体 p99 怎么守住 50ms？",
+   "zh": "**为什么会慢：尾延迟放大**\n\n假设：每个 shard 的 p99 是 20ms，也就是 1% 的请求比 20ms 慢。\n一次查询要问 8 个 shard，必须等最慢的那个。\n- 8 个 shard 里至少一个超过 20ms 的概率 = 1 − 0.99^8 ≈ **7.7%**。\n- 要让**整体** p99 ≤ 20ms，每个 shard 得做到 p99.87（0.99 的 8 次方根 ≈ 0.99874）。\n- 如果分成 40 个 shard：1 − 0.99^40 ≈ **33%**，每个 shard 要 p99.975。\n**shard 越多，整体越像「每个 shard 的最坏情况」。**\n\n**怎么修，按成本从低到高**\n\n1. **少分一点、每片大一点**：HNSW 的搜索代价大致随 log N 增长，100M 和 25M 差不了多少，但扇出从 40 降到 8，尾延迟概率直接从 33% 降到 7.7%。分片的上限是单机内存和重建 / 恢复时间。\n2. **小租户不要散射**：小租户整个放在 1 个 shard 上，扇出 = 1（见取舍卡）。\n3. **Hedged request**（Dean & Barroso《The Tail at Scale》）：每个 shard 有 2 个副本，请求发给一个副本，等到该 shard 的 p95（比如 12ms）还没回，就再发给另一个副本，谁先回用谁，另一个取消。只有约 5% 的请求会多发一次，额外负载很小，却能把尾巴砍掉一大截。\n4. **超时 + partial**：给每个 shard 一个硬超时（比如 30ms），超时就跳过，返回 `partial: true`。调用方知道这次少了一部分。\n5. **控制 `ef_search`**：它是召回和延迟的旋钮，不是越大越好。ef 翻倍，延迟差不多翻倍，召回的提升越来越小。\n\n**预算（假设）**：Gateway + 鉴权 3ms，Coordinator 路由 + 网络 3ms，shard 内搜索 + 重排 ≤ 25ms，归并 2ms，剩 17ms 留给尾巴。\n\n**怎么知道它正常、慢在哪**\n- 每个 shard 的 latency 直方图（p50/p99），不只是整体 p99 —— 慢一个 shard 会拖死全部。\n- 每次查询拆成：排队、搜索（每个 segment 各花多少）、重排 NVMe 读、归并。\n- 每个 shard 上的 **segment 数量**：合并跟不上，段数涨，延迟就线性涨。\n- hedge 触发率（> 10% 说明副本整体变慢了）、partial 率。",
+   "en": "Why is it slow? Tail amplification. Say each shard has a p99 of 20 milliseconds. A query must wait for the slowest of 8 shards. The chance that at least one is over 20 milliseconds is 1 minus 0.99 to the 8th, about 7.7 percent. For the overall p99 to be 20 milliseconds, each shard needs about p99.87. With 40 shards it's 1 minus 0.99 to the 40th, 33 percent, and each shard needs p99.975. More shards means the whole query looks like the worst case of one shard.\n\nFixes, cheapest first. One, fewer and bigger shards: HNSW search cost grows roughly with log N, so 100 million versus 25 million barely matters, but fan-out drops from 40 to 8 and the tail probability from 33 to 7.7 percent. The limit is machine memory and rebuild time. Two, don't scatter small tenants: put a whole small tenant on one shard so fan-out is one. Three, hedged requests from the Tail at Scale paper: each shard has two replicas, we send to one and if there's no answer by that shard's p95, say 12 milliseconds, we send to the other, take whichever returns first and cancel the rest. About 5 percent of requests are duplicated, which is cheap, and it cuts the tail a lot. Four, a hard per-shard timeout of say 30 milliseconds, then skip the shard and return partial true so the caller knows. Five, ef search is the recall and latency knob and bigger isn't better: doubling it roughly doubles latency for shrinking recall gains.\n\nBudget, as an assumption: gateway 3 milliseconds, coordinator and network 3, shard search and rerank up to 25, merge 2, leaving 17 for the tail. To monitor: per-shard latency histograms, not just overall p99, a breakdown into queueing, per-segment search, NVMe rerank and merge, segment count per shard since latency grows with it, hedge rate and partial rate.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_tail"
+   ]
+  },
+  {
+   "nfr": "召回（recall@10 ≥ 0.95）",
+   "focus": [
+    "sh",
+    "qr"
+   ],
+   "q": "加了过滤条件以后，为什么召回会掉？怎么选做法？",
+   "zh": "**先定义选择率（selectivity）**：满足过滤条件的向量占全部的比例 s。\n\n**做法一：先搜后过滤（post-filter）**\n先拿 top-K' 个最近邻，再把不满足条件的丢掉。\n假设：s = 1%，要 k = 10 个结果。\n- 平均每 100 个候选才有 1 个满足 → 要拿 K' ≈ 10 / 0.01 = **1,000** 个候选才指望凑够 10 个。\n- ef_search 要从 100 提到 1,000 以上，延迟涨一个数量级。\n- s = 0.01% 时要 10 万个候选，根本不可行，结果只会少于 k 条甚至空。\n**s 很低时会「返回不足 k 条」**，而且没有报错 —— 调用方以为就这么多。\n\n**做法二：先过滤后搜（pre-filter）**\n用 metadata 的倒排 / 位图先算出满足条件的 id 集合，再只在这些里面找最近的。\n- 匹配数少（比如几万条以内）：直接对这些向量**暴力算精确距离**，100% 召回，而且很快 —— 12 万条 × 768 B 的 int8 向量约 92 MB，几毫秒扫完。\n- 匹配数多时就不能暴力扫了。\n\n**做法三：过滤感知的图遍历**\n还是走 HNSW，但遍历时只把满足条件的点放进结果集，不满足的照样用来继续走图。\n- 中等选择率（几 % 到几十 %）效果好。\n- **选择率很低时图会「断开」**：一个点的邻居大多不满足条件，遍历在不满足的点里绕，召回下降或延迟爆掉。\n- 业界的改进：Filtered-DiskANN（WWW 2023）在建图时按标签连边；ACORN（SIGMOD 2024）建图时多存一些邻居，让满足条件的子图仍然连通；Qdrant 这类引擎会把 payload 索引和图结合。\n\n**我的做法：查询规划器按估计的选择率选路径**（阈值要自己压测，下面是假设值）：\n- 匹配数 < 约 10 万 → 位图 + 暴力精确（召回 100%）；\n- 选择率 > 约 10% → 图遍历 + 过滤；\n- 中间 → 图遍历 + 放大 ef，并盯召回。\n每个 segment 维护 metadata 的倒排索引，所以「匹配数」能 O(1) 估出来。\n\n**租户过滤不是过滤，是分区**：租户是最常见的条件，选择率可能是 10^-6。所以 segment 按租户切开，查询只挑该租户的 segment，不靠过滤（取舍卡「多租户怎么放」）。\n\n**召回怎么知道没掉**：监控要按「选择率分桶」统计（见下一个深挖），因为平均召回能掩盖低选择率桶掉到 0.7。",
+   "en": "Selectivity is the fraction of vectors that pass the filter, call it s.\n\nApproach one, post-filter: take the top K prime nearest neighbors and then drop the ones that fail. Say s is 1 percent and we want 10 results. On average only 1 candidate in 100 passes, so we need about 1,000 candidates, which means pushing ef search from 100 to over 1,000 and latency goes up by an order of magnitude. At 0.01 percent we'd need 100 thousand candidates, which is infeasible, and the failure mode is silent: we return fewer than k results without an error, and the caller assumes that's all there is.\n\nApproach two, pre-filter: use an inverted index or bitmap on metadata to get the matching ids, then search only those. If the match count is small, say under a hundred thousand, brute-force exact distances: that gives 100 percent recall and is fast, about 92 megabytes of int8 vectors for 120 thousand matches, a few milliseconds. It doesn't work when the match set is large.\n\nApproach three, filter-aware graph traversal: walk the HNSW graph, only add passing nodes to the result set, but keep expanding failing nodes. It works at medium selectivity. At low selectivity the graph effectively disconnects, because most neighbors of a node fail the filter, so the walk wanders and recall drops or latency blows up. Research addresses it: Filtered-DiskANN connects nodes by label at build time, and ACORN stores extra neighbors so the passing subgraph stays connected.\n\nMy answer is a query planner that picks the path from the estimated selectivity, with thresholds I'd load test, so these numbers are assumptions: under roughly 100 thousand matches, bitmap plus brute force; above roughly 10 percent, graph traversal with the filter; in between, graph traversal with a larger ef while watching recall. Each segment keeps an inverted index on metadata so the match count is cheap to estimate. And the tenant filter isn't really a filter, it's a partition: segments never mix tenants, so the query just picks that tenant's segments. Finally, recall must be monitored per selectivity bucket, because the average can hide a low-selectivity bucket at 0.7.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_filter"
+   ]
+  },
+  {
+   "nfr": "召回（recall@10 ≥ 0.95）",
+   "focus": [
+    "qr",
+    "sh",
+    "mon",
+    "exact"
+   ],
+   "q": "召回率悄悄掉了，我们怎么知道？",
+   "zh": "**为什么要主动量**：ANN 是「近似」的，召回掉了不会报错、不会变慢，只是结果变差。下游 RAG 的答案变差，没人会先怀疑向量库。\n\n**离线：用精确 kNN 当真值，抽样对比**\n\n流程（每天或每次发版 / 改配置后跑）：\n1. **采样查询**：Coordinator 按比例把真实查询（向量 + filter + k）记到采样日志，**分层抽样**：按租户、按 filter 选择率分桶（无 / 高 / 中 / 低）、按 k。比如一共抽 1,000 条。\n2. **冻结快照**：取当前 segment 清单 + tombstone 的一个快照。**真值必须和被测索引是同一份数据**，不然新写入会被当成「召回掉了」。\n3. **精确 kNN**：在 GPU 上对快照做暴力搜索（Faiss 的 flat GPU 索引这一类）。算一下：1,000 条查询 × 10^9 向量 × 768 维 × 2 FLOP ≈ 1.5 × 10^15 FLOP，一次扫完 3 TB 数据，批量算，**分钟级**（假设），可以接受。\n4. **算 recall@10** = |ANN 结果 ∩ 精确结果| / 10，按分桶汇总。\n5. **告警**：整体均值 < 0.95，或任何一个分桶 < 0.90（假设阈值）就报警，并带上是哪个租户 / 哪种选择率。\n\n**在线：便宜的代理指标，天天看**\n- **金丝雀查询集**：固定 1,000 条查询 + 固定的小数据集上预先算好的精确答案，每分钟跑一次，抓「代码 / 配置发布导致的回归」。抓不到数据漂移。\n- **高 ef 对比**：对采样的线上查询，后台用很大的 ef（如 10 倍）再搜一次，对比和线上结果的重合度。很便宜，是真实召回的近似。\n- 同时看 **tombstone 比例**、**segment 数**、**合并滞后**：它们是召回和延迟变差的领先指标。\n\n**反问一句：有必要天天量吗？** 不一定。小 collection 一两天一次就够；召回对业务敏感的大租户、刚换了索引参数 / 引擎版本 / embedding 版本之后，要立刻量。\n\n**结果怎么用**：召回掉了 → 先看是哪个桶，低选择率 → 查询规划器的阈值；全面下降 → ef、量化、合并后图质量。",
+   "en": "Why measure actively: ANN is approximate, and recall dropping throws no error and adds no latency, it just makes results worse. A downstream RAG answer gets worse and nobody suspects the vector store first.\n\nOffline, use exact kNN as ground truth on a sample. Run it daily and after every release or config change. Step one, sample real queries, vector, filter and k, stratified by tenant, by filter selectivity bucket, none, high, medium, low, and by k, about 1,000 in total. Step two, freeze a snapshot of the segment list and tombstones. The ground truth must be computed on the same data as the index under test, otherwise new writes look like a recall drop. Step three, run exact search on GPUs over the snapshot. The math: 1,000 queries times 10 to the 9 vectors times 768 dimensions times 2 flops is about 1.5 times 10 to the 15 flops, one pass over 3 terabytes batched, minutes, as an assumption, which is fine. Step four, recall at 10 is the size of the intersection between ANN and exact results divided by 10, aggregated per bucket. Step five, alert if the overall mean is under 0.95 or any bucket is under 0.90, as assumed thresholds, and say which tenant and which selectivity.\n\nOnline, cheap proxies. A canary query set with precomputed exact answers on a fixed small dataset, run every minute, catches regressions from code or config but not data drift. A high-ef comparison: for sampled live queries, search again in the background with ten times the ef and compare overlap, which approximates real recall cheaply. And leading indicators: tombstone ratio, segment count and merge lag.\n\nThe senior question: do we need to measure every day? Not always. Small collections once every day or two is enough; sensitive big tenants and any change of index parameters, engine version or embedding version should be measured right away. If recall drops, first look at which bucket: low selectivity points at the planner thresholds, a global drop points at ef, quantization or graph quality after merges.",
+   "add": [
+    "mon",
+    "exact"
+   ],
+   "edges": [
+    "qr>mon:采样查询",
+    "mon>exact:抽样",
+    "obj>exact:读快照"
+   ],
+   "choices": [
+    "c_recallmon"
+   ]
+  },
+  {
+   "nfr": "写入与新鲜度",
+   "focus": [
+    "wr",
+    "sh",
+    "bld",
+    "meta"
+   ],
+   "q": "持续写入、更新、删除，怎么不把读的延迟和召回搞坏？",
+   "zh": "**更新和删除到底怎么做**\n\nHNSW 不能真删一个点：图里别的点的邻居表里存着它，抠掉会把图弄断。所以：\n- **删除 = tombstone**：每个 segment 一个位图，标记「这个 id 已删除」。搜索时照常走过这个点，但不放进结果。\n- **更新 = 删旧 + 插新**：旧版本所在 segment 打 tombstone，新版本进可变段。所以 shard 要有 `id → 所在 segment` 的映射（本地 KV 或每个 segment 的 id 表），否则不知道去哪个段打标记。\n- 万一同一个 id 在两个 segment 都返回了（tombstone 还没生效的窗口），归并时按 `seq` 取最新的。\n\n**Trace**：\n假设：t=0 调用方 upsert 文档 X（已存在于不可变段 S7），seq=9001。\n1. 日志落盘，202 返回。\n2. Writer 在 S7 的 tombstone 位图里标记 X，同时把新向量插入可变段 M。\n3. t≈1s，Writer 处理完，查询已经只会在 M 里看到新 X，S7 里的旧 X 被位图挡住。\n4. 带 `min_write_seq=9001` 的查询会等到 Writer 的位点 ≥ 9001 才执行。\n**可见性延迟 = 日志到 Writer 的滞后 + 可变段插入时间**，目标 ≤ 5s，要监控 p99。\n\n**合并（compaction）**：\n- 小段合成大段，同时**物理丢掉**被 tombstone 的向量，图是重建的，所以是干净的。\n- 策略像 LSM 的 tiered：每攒 8 个同级别的段就合成下一级。假设可变段封成 5 万条 → 40 万 → 320 万 → 2,560 万 → 约 2 亿（一个 shard 的量级）。每条向量大约被重建 3–4 次（**写放大 ≈ 4**，假设）。\n- 合并在 Builder 上跑，不占 shard 的查询 CPU；做完再热替换，旧段再留一会儿以免正在跑的查询读到消失的段。\n- 限速：合并是重 CPU / IO，给它设上限（比如 Builder 数 × 核数的固定配额），宁可滞后也不要影响线上。\n\n**为什么必须合并**：一次查询要搜所有段。假设一个 shard 每 10 分钟封一个段，一天 144 个段 → 一次查询要搜 144 个小图，延迟线性涨。合并把它压到个位数到十几个。\n\n**tombstone 太多会害召回**：被删的点还在图里占邻居位置。假设一个段 30% 被删，走图时遇到的「死点」越来越多，同样的 ef 能找到的活点变少，召回掉。规则（假设值）：段内 tombstone 比例 > 20% 就触发该段的重建合并。\n\n**监控**：写入日志滞后、可变段大小、段数 / shard、tombstone 比例、合并队列长度和耗时、「写入到可搜」的端到端探针（每分钟写一条带时间戳的探针向量，看多久能被搜到）。",
+   "en": "How do updates and deletes work? HNSW can't really remove a point, since other nodes' neighbor lists reference it and ripping it out breaks the graph. So a delete is a tombstone, a bitmap per segment. Search walks through the dead point as usual but doesn't return it. An update is a delete of the old version plus an insert of the new one, so the shard needs an id to segment map to know where to put the tombstone, and if the same id shows up in two segments during the window before the tombstone applies, the merge keeps the highest sequence number.\n\nA trace. At time zero a caller upserts document X, which lives in immutable segment S7, sequence 9001. The log is durable and we return 202. The writer sets X in S7's tombstone bitmap and inserts the new vector into the mutable segment. About a second later queries see only the new X, and the old one is masked. A query with min write seq 9001 waits until the writer has applied that sequence. Visibility latency is log lag plus insert time, the target is 5 seconds, and I monitor its p99.\n\nCompaction works like tiered LSM. Every 8 segments of one level merge into the next, say 50 thousand, 400 thousand, 3.2 million, 25 million, then about 200 million, which is shard scale. Each vector is rebuilt about 3 to 4 times, write amplification around 4, as an assumption. Merging runs on builders, not on query CPUs, and it's rate-limited: better to lag than to hurt online latency. And we must merge because a query searches every segment: if a shard seals a segment every 10 minutes, that is 144 small graphs a day and latency grows linearly. Merging keeps it to a dozen or so.\n\nToo many tombstones hurt recall: dead nodes occupy neighbor slots, so at 30 percent deleted a traversal wastes more of its budget on dead points. As an assumed rule, rebuild a segment when over 20 percent is deleted. To monitor: write-log lag, mutable segment size, segments per shard, tombstone ratio, merge queue and duration, and an end-to-end probe that writes a timestamped vector every minute and measures how long until it's searchable.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_delete"
+   ]
+  },
+  {
+   "nfr": "成本 / 内存",
+   "focus": [
+    "sh",
+    "obj"
+   ],
+   "q": "3 TB 太贵，怎么砍？量化会不会把召回砍没了？",
+   "zh": "**先看钱花在哪**：fp32 + HNSW 全内存一份 3.3 TB，两副本 6.6 TB。内存是最贵的资源，所以先问：**每一项能不能放到更便宜的地方？**\n\n**三个旋钮，按「召回风险」从小到大**\n\n1. **图和向量分开存**：图（260 GB）必须在内存，因为图遍历是大量随机访问；但**原始 fp32 向量只在最后重排时读**，每个查询只读 100 个，放本机 NVMe 就行。省掉 3 TB 内存，换来重排那几毫秒。\n2. **int8 标量量化**：每维从 4 字节压到 1 字节，距离计算还更快（SIMD）。用 int8 在图里找候选，再用 fp32 重排，召回基本可以补回来。\n3. **PQ**：96 B/条，内存省得最多，但排序精度更差，必须取更多候选（top-200+）重排，并且图遍历时也要用 PQ 的近似距离，召回对参数更敏感。\n\n**什么时候上 DiskANN 式（图在 SSD）**：把内存压到最低 —— 论文（NeurIPS 2019）的结果是一台 64 GB 内存 + SSD 的机器就能服务十亿点。代价是每个查询几十次 SSD 随机读（量级，需实测），延迟在 NVMe 上是毫秒级但方差比内存大，对 p99 < 50ms 要压测。我们的默认已经是「向量在 SSD、图在内存」，它是再进一步的方案：**当内存成本比延迟余量更重要时才换**。\n\n**怎么证明量化没毁召回**：就是上一个深挖的离线精确 kNN 对比，**每改一次量化参数就跑一次**，按选择率分桶看。\n\n**反过来问一句：这里真的需要 ANN 吗？**\n- 小租户（假设 5 万条以内）：fp32 向量 5 万 × 3 KB = 150 MB，暴力扫一遍十几毫秒（多线程更快），**精确、不用建索引、没有召回问题、没有 tombstone**。绝大多数租户其实是这种。\n- 中等租户（百万级）：单机一个 HNSW 就够，不需要分片。\n- 只有大租户才需要分片 + 量化。\n- 如果整个库只有 1,000 万条，pgvector 这类放在已有数据库里可能就够，没必要自建。\n**把成本花在真正需要的租户身上。**\n\n**监控成本**：每个租户的内存占用（可变段 + 它的 segment 大小）、每个 shard 的内存水位、NVMe 读 IOPS（重排读多了说明候选数设太大）。",
+   "en": "First, where does the money go? fp32 plus HNSW in RAM is 3.3 terabytes per copy, 6.6 for two replicas. Memory is the expensive resource, so the question is whether each piece can live somewhere cheaper.\n\nThree knobs, ordered by recall risk. One, split the graph from the vectors. The 260 gigabyte graph must be in RAM because traversal is random access, but the raw fp32 vectors are only read at the end for reranking, 100 per query, so local NVMe is fine. That removes 3 terabytes of RAM and costs a few milliseconds. Two, int8 scalar quantization: 4 bytes per dimension down to 1, and distance math gets faster with SIMD. Find candidates with int8 in the graph, rerank with fp32, and recall is mostly recovered. Three, product quantization: 96 bytes per vector, the biggest saving, but ranking accuracy is worse, so we need more candidates, top 200 or more, to rerank, and recall is more sensitive to parameters.\n\nWhen would I go to a DiskANN-style design with the graph on SSD? When memory cost matters more than latency headroom. The DiskANN paper showed a single machine with 64 gigabytes of RAM and an SSD serving a billion points. The cost is tens of random SSD reads per query, which is milliseconds on NVMe but with more variance than RAM, so for a 50 millisecond p99 you'd load test. Our default already keeps vectors on SSD and the graph in RAM; DiskANN is the next step.\n\nTo prove quantization didn't destroy recall, run the exact kNN comparison after every parameter change, per selectivity bucket.\n\nThe senior question: do we even need ANN here? A small tenant with 50 thousand vectors is 150 megabytes in fp32, and a brute-force scan takes ten-odd milliseconds: exact, no index, no recall problem, no tombstones. Most tenants are like that. Mid-size tenants with millions fit one HNSW on one machine with no sharding. Only the big tenants need sharding plus quantization. If the whole corpus were 10 million vectors, pgvector in an existing database might be enough. Spend the money on the tenants that need it.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_quant",
+    "c_flatsmall"
+   ]
+  },
+  {
+   "nfr": "隔离与可用性",
+   "focus": [
+    "gw",
+    "qr",
+    "sh"
+   ],
+   "q": "一个租户疯狂灌数据，或者一个 shard 挂了，别人怎么办？",
+   "zh": "**两件事分开讲：租户隔离、故障。**\n\n### 租户隔离\n\n假设：大租户 T 开了一个回填，每秒 5,000 条持续 2 小时 = 3,600 万条。\n- 这些写入都进 T 自己的 shard 的可变段，封段、合并都吃 Builder 和 shard 的 CPU / 内存。\n- 如果 T 和 100 个小租户共用同一批 shard 的内存，T 的合并会和小租户的查询抢 CPU，p99 变差。\n\n**做法（按层）**：\n1. **Gateway 限流**：每个租户的写入向量数 / s、查询 QPS 各一个 token bucket；**查询的成本不是一次，是 `ef × 要搜的 segment 数`**，高成本的查询要多扣。\n2. **segment 不混租户**：每个 segment 只属于一个租户。好处：租户过滤变成「选 segment」；删除租户 = 删文件；一个租户的合并不会重写别人的数据。\n3. **内存配额**：每个租户占多少内存是可算的（它的 segment 总大小），超配额的拒绝写入或降级成「放 SSD」。\n4. **合并 / 构建限速**：Builder 按租户公平调度，别让一个大回填占满所有构建槽。\n5. **极端情况给大租户专用 shard**，代价是利用率低，所以只给极少数。\n\n### 故障\n\n假设：一个 shard 的主副本机器挂了。\n- 每个 shard 有 2 个副本（跨可用区），Coordinator 看到连接失败 / 超时立刻切另一个副本，查询无感。\n- 副本重建：segment 在对象存储里是不可变文件，新机器直接下载挂载（128 GB，假设 2 GB/s ≈ 1 分钟多），再从写入日志的位点重放可变段的数据。**不可变段让恢复很快。**\n- 如果两个副本都不可用：整个查询失败，还是跳过这个 shard？见取舍卡 —— 我的默认是**返回 `partial: true`**。RAG 场景少了 1/8 的数据，答案可能变差但通常还能用；但推荐场景某些调用方宁可 5xx，所以做成 collection 级配置。\n\n**监控**：每个租户的 QPS / 写入速率 / 内存占用 / 合并占用、被限流的次数、每个 shard 的健康副本数、partial 率、恢复耗时。",
+   "en": "Two separate things: tenant isolation and failures.\n\nIsolation. Say big tenant T starts a backfill at 5,000 vectors a second for two hours, 36 million vectors. Those writes go into T's shards' mutable segments, and sealing and merging eat builder and shard CPU and memory. If T shares memory with 100 small tenants, T's merges compete with their queries and their p99 gets worse. The layers of defense: one, gateway rate limits per tenant, for write vectors per second and for query cost, and query cost isn't one unit, it's ef times the number of segments searched, so expensive queries are charged more. Two, segments never mix tenants, so the tenant filter becomes picking segments, deleting a tenant is deleting files, and one tenant's merges never rewrite someone else's data. Three, memory quotas, computed from segment sizes, rejecting writes or demoting to SSD beyond quota. Four, fair scheduling of builds and merges across tenants so one backfill can't take all the build slots. Five, for the rare extreme tenant, a dedicated shard at the cost of utilization.\n\nFailures. Each shard has two replicas across zones, and the coordinator switches on error or timeout, so a dead machine is invisible. Rebuilding a replica is fast because segments are immutable files in object storage: download and mount about 128 gigabytes, a minute or so at 2 gigabytes a second as an assumption, then replay the log from the checkpoint to rebuild the mutable segment. If both replicas are down, do we fail the query or skip the shard? My default is to return partial true, since for RAG missing an eighth of the data usually still gives a usable answer, but some recommendation callers prefer a 5xx, so it's a per-collection setting. To monitor: per-tenant QPS, write rate, memory and merge usage, throttle counts, healthy replicas per shard, partial rate and recovery time.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_tenant",
+    "c_partial"
+   ]
+  }
+ ],
+ "final": {
+  "zh": "**终版**：调用方 → Gateway（鉴权、按租户限流：写入速率 + 查询成本）→ Coordinator（按 placement 表选 shard，hedged request，超时 partial，k 路归并）→ Shard（可变段 + 多个不可变段，int8 HNSW 放内存、fp32 放 NVMe 重排，查询规划器按选择率选过滤路径）。\n写入走日志 → Writer → 可变段 → 封段 → Builder 建索引 / 分层合并 → 对象存储 → 热替换；删除用 tombstone，合并时物理清除。\n召回由精确 kNN 抽样 + 金丝雀监控；换 embedding 版本 = 新 collection version 并行回填 + alias 切换，按租户分批。",
+  "en": "Final design: clients go through the gateway for auth and per-tenant limits on write rate and query cost; the coordinator picks shards from the placement table, uses hedged requests and partial results on timeout, and does a k-way merge; each shard holds a mutable segment plus several immutable segments, with int8 HNSW in RAM and fp32 vectors on NVMe for reranking, and a query planner chooses the filter path by selectivity. Writes go through the log, a writer, the mutable segment, sealing, builders with tiered compaction, object storage and hot swap, with tombstones for deletes and physical removal at merge time. Recall is watched by sampled exact kNN plus canary queries, and an embedding change is a new collection version backfilled in parallel and cut over by alias, tenant by tenant.",
+  "levels": [
+   {
+    "lvl": "Mid",
+    "t": "能把六步走完；算出 3 TB 的内存账；知道 HNSW 是近似、召回和 ef 的关系；知道要分片并归并 top-k；知道换 embedding 模型要重建索引。"
+   },
+   {
+    "lvl": "Senior",
+    "t": "讲清可变段 + 不可变段 + 合并（LSM）和 tombstone；带过滤的 ANN 说得出选择率低时 post-filter 为什么失效、怎么选路径；用精确 kNN 抽样量召回；用尾延迟放大解释为什么不要分太多 shard。"
+   },
+   {
+    "lvl": "Staff",
+    "t": "从成本倒推设计：向量和图分开存、小租户不用 ANN；segment 不混租户让过滤、删除、迁移、恢复都变简单；对 DiskANN、自研、全量重建反问「真的需要吗」；把召回监控按选择率分桶并和发版 / 换版本绑定。"
+   }
+  ]
+ },
+ "choices": {
+  "c_write": {
+   "q": "怎么接住持续写入？",
+   "bad": {
+    "t": "每条写入直接插进大 HNSW",
+    "why": "大图上插入要拿锁、改邻居，几 ms 一条还会让查询 p99 抖；而且删除做不到。批量重建 1.25 亿条又要几小时。"
+   },
+   "good": {
+    "t": "攒一批，定期整库重建索引",
+    "why": "读很稳，实现简单。但新数据要等下一次重建才可见，重建期间要两份内存，freshness 做不到 5 秒。"
+   },
+   "great": {
+    "t": "可变段 + 不可变段 + 后台合并（LSM 思路）",
+    "why": "新写入进内存小 HNSW（几万条），封段后后台建成只读索引，查询在所有段里搜再合并；后台分层合并把段数压住。FreshDiskANN 也是类似的流式合并架构。"
+   },
+   "pick": "ANN 索引读强写弱，所以让写入落在一个小的、可以随便动的结构里，再批量并入大的。"
+  },
+  "c_delete": {
+   "q": "删除和更新怎么做？",
+   "bad": {
+    "t": "从图里把点真的抠掉",
+    "why": "别的点的邻居表里存着它，抠掉会让图断开，召回直接掉；要修图就是重建。"
+   },
+   "good": {
+    "t": "tombstone 位图，搜索时过滤",
+    "why": "立刻生效、代价小。但死点仍占邻居位置，删得多了同样的 ef 找到的活点变少，召回掉。"
+   },
+   "great": {
+    "t": "tombstone + 比例阈值触发合并 + 更新 = 删旧插新",
+    "why": "段内 tombstone 超过 20%（假设）就重建该段，物理清掉；更新靠 id 到 segment 的映射给旧段打标记；归并时同 id 按 seq 取最新；监控 tombstone 比例。"
+   },
+   "pick": "删除先「标记」让它立刻生效，「清理」留给合并，两件事分开。"
+  },
+  "c_algo": {
+   "q": "用哪种 ANN 索引？HNSW、IVF-PQ、DiskANN 怎么选？",
+   "bad": {
+    "t": "什么都用 HNSW 全放内存",
+    "why": "召回和延迟最好，但 3.3 TB 一份，更新要重建，建图慢。适合千万级，不适合 10 亿。"
+   },
+   "good": {
+    "t": "IVF-PQ，内存最省",
+    "why": "每条 96 B，建得快，增删简单（往倒排表里加减）。但同样延迟下召回一般比 HNSW 低，要取更多候选重排；数据分布变了要重新训练聚类中心。"
+   },
+   "great": {
+    "t": "按规模和成本分层：小的暴力扫，中的 HNSW，大的 int8 HNSW + 磁盘重排，内存更紧再上 DiskANN",
+    "why": "HNSW 召回高、延迟低但吃内存且难更新；IVF-PQ 省内存、建得快但召回低；DiskANN 单机能服务十亿但延迟方差更大、更新要靠 FreshDiskANN 的流式合并。每个租户按自己的大小选。"
+   },
+   "pick": "没有最好的索引，只有对这个规模、这个更新频率、这个预算最合适的。"
+  },
+  "c_shard": {
+   "q": "数据怎么分片？",
+   "bad": {
+    "t": "全部按 id 哈希，所有租户一起",
+    "why": "每次查询都要散射到所有 shard，小租户也要问 8 个；租户过滤的选择率可能 10^-6，在图里找不到；噪声邻居也无法隔离。"
+   },
+   "good": {
+    "t": "全部按租户放，一个租户一个 shard",
+    "why": "小租户扇出 = 1，隔离好。但一个大租户（上亿条）放不下一台机器，还会成为热点。"
+   },
+   "great": {
+    "t": "混合：小 / 中租户整体放 1 个 shard，大租户按 id 哈希散到多个 shard",
+    "why": "placement 表记 tenant → shard 列表；segment 不混租户，不可变段是对象存储里的文件，迁移 / 再平衡只是别的机器下载挂载。大租户长大后可以扩 shard 数。"
+   },
+   "pick": "分片键的选择决定了扇出，扇出决定了尾延迟。"
+  },
+  "c_reindex": {
+   "q": "换 embedding 模型版本，怎么不停服务？",
+   "bad": {
+    "t": "原地覆盖旧索引里的向量",
+    "why": "新旧向量不在同一空间，换到一半时一部分向量是新的一部分是旧的，距离没有意义，召回直接崩；也无法回滚。"
+   },
+   "good": {
+    "t": "停服，整库重建，再启用",
+    "why": "实现简单、没有混合状态。但 10 亿条回填要很多小时，期间不可用，不可接受。"
+   },
+   "great": {
+    "t": "新 collection version 并行建 + 双写 + 影子对比 + alias 切换，按租户分批",
+    "why": "回填走同一个写入 API；新数据双写 v1/v2；影子对比通过后切 alias；v1 保留一段时间回滚；分批切以免两份索引同时占 2 TB。"
+   },
+   "pick": "换模型是换整个向量空间，只能新建、对比、切换，不能原地改。"
+  },
+  "c_tail": {
+   "q": "散射到多个 shard，尾延迟怎么办？",
+   "bad": {
+    "t": "等所有 shard 回来，不设超时",
+    "why": "最慢的那个 shard 决定整体，1 − 0.99^8 ≈ 7.7% 的请求会被至少一个慢 shard 拖慢；GC / 合并抖一下就全体超时。"
+   },
+   "good": {
+    "t": "硬超时，超时的 shard 跳过",
+    "why": "尾巴被砍掉，但跳过的 shard 的数据在这次查询里丢了，召回和结果完整性下降。"
+   },
+   "great": {
+    "t": "少分片 + 小租户不散射 + hedged request + 超时返回 partial 标记",
+    "why": "每片大一点（HNSW 代价 ~ log N）；小租户扇出为 1；到该 shard 的 p95 还没回就向另一副本再发，约 5% 请求被复制；仍超时就返回 partial: true，让调用方知情。"
+   },
+   "pick": "尾延迟是 shard 数的函数，先减少扇出，再用冗余请求对冲剩下的。"
+  },
+  "c_filter": {
+   "q": "带过滤条件的 ANN 怎么做？",
+   "bad": {
+    "t": "先搜 top-K 再过滤（post-filter）",
+    "why": "选择率 1% 要取约 1,000 个候选才凑得够 10 个，0.01% 要 10 万个。选择率低时静默返回少于 k 条，调用方以为只有这么多。"
+   },
+   "good": {
+    "t": "先过滤再搜（pre-filter，暴力扫满足条件的）",
+    "why": "匹配数少时精确且快（12 万条 int8 约 92 MB）。匹配数大时暴力扫太慢，只适合低选择率。"
+   },
+   "great": {
+    "t": "查询规划器按估计选择率选路径：位图暴力 / 图遍历 + 过滤 / 放大 ef",
+    "why": "每个 segment 的倒排索引估匹配数；少 → 精确扫；高选择率 → 图遍历时过滤；中间放大 ef。更高阶：Filtered-DiskANN、ACORN 让满足条件的子图保持连通。阈值靠压测，并按选择率分桶监控召回。"
+   },
+   "pick": "过滤不是 ANN 的小功能，它会改变该走哪条路径。"
+  },
+  "c_recallmon": {
+   "q": "怎么知道召回没掉？",
+   "bad": {
+    "t": "只看延迟和错误率",
+    "why": "召回掉了不会变慢也不会报错。下游答案变差时，没人先怀疑向量库。"
+   },
+   "good": {
+    "t": "上线前离线评一次召回",
+    "why": "能验证初始配置。但之后的写入、删除、合并、过滤、换参数都会改变召回，一次性评测会过期。"
+   },
+   "great": {
+    "t": "线上采样 + 同快照精确 kNN 真值 + 按选择率分桶 + 金丝雀 + 高 ef 对比",
+    "why": "每天分层抽 1,000 条真实查询，在同一份冻结快照上用 GPU 暴力算真值；分桶告警；金丝雀每分钟抓发版回归；改参数 / 发版 / 换版本后立刻跑。"
+   },
+   "pick": "近似系统必须自己量近似的程度，不能等别人发现。"
+  },
+  "c_quant": {
+   "q": "3 TB 怎么压到放得下？",
+   "bad": {
+    "t": "fp32 + HNSW 全放内存，多买机器",
+    "why": "一份 3.3 TB，两副本 6.6 TB，要 50 多台 256 GB 机器；成本最高，而内存里大部分是只在重排时才用的原始向量。"
+   },
+   "good": {
+    "t": "PQ 把向量压成 96 B",
+    "why": "32 倍压缩，内存最省。但排序精度差，要取更多候选，召回对参数很敏感，换不了就是掉召回。"
+   },
+   "great": {
+    "t": "int8 HNSW 放内存 + fp32 放 NVMe 重排；更紧再上 DiskANN",
+    "why": "内存从 3.3 TB 降到约 1 TB；重排只读 100 个向量，毫秒级。用精确 kNN 对比验证每次参数变化。DiskANN 论文里单机 64 GB + SSD 能服务十亿点，代价是延迟方差。"
+   },
+   "pick": "把「随机访问多的」放内存，「只在最后读几次的」放便宜的介质。"
+  },
+  "c_flatsmall": {
+   "q": "小租户也要建 ANN 索引吗？",
+   "bad": {
+    "t": "所有租户一视同仁，都建 HNSW",
+    "why": "5 万条的租户建索引没有收益，反而要占内存、要维护 tombstone、会有召回损失。"
+   },
+   "good": {
+    "t": "按大小设阈值，小的不建索引",
+    "why": "省了索引，但阈值写死，租户长大后没人切换，变慢了才发现。"
+   },
+   "great": {
+    "t": "小租户 fp32 暴力扫（精确），长大到阈值自动建 HNSW，中租户单机，大租户才分片 + 量化",
+    "why": "5 万条 fp32 约 150 MB，扫一遍十几 ms；精确、无召回问题。阈值（假设 5 万到 10 万）上监控「扫描耗时」，超了在后台建索引再切换。"
+   },
+   "pick": "近似是为规模付的代价，规模小的时候没必要付。"
+  },
+  "c_tenant": {
+   "q": "多租户怎么放，怎么防噪声邻居？",
+   "bad": {
+    "t": "所有租户的向量混在一个索引里，用 tenant 字段过滤",
+    "why": "租户过滤选择率可能 10^-6，图遍历找不到；一个大租户的合并和灌入拖慢所有人；删租户要逐条打 tombstone。"
+   },
+   "good": {
+    "t": "每个租户一个独立索引",
+    "why": "隔离干净、删租户容易。但几万个小租户 = 几万个小索引，每个都有固定开销，运维复杂。"
+   },
+   "great": {
+    "t": "segment 不混租户 + 租户级配额 / 限流 + 构建公平调度，大租户专用 shard",
+    "why": "租户过滤变成选 segment；限流按 ef × segment 数算成本；内存配额按 segment 大小算；Builder 按租户公平；极端租户独占 shard。"
+   },
+   "pick": "隔离的单位要和成本的单位一致：segment、内存、CPU 时间，不是请求数。"
+  },
+  "c_partial": {
+   "q": "一个 shard 的所有副本都不可用，查询怎么办？",
+   "bad": {
+    "t": "整个查询返回 5xx",
+    "why": "1/8 的数据不可用却让 100% 的查询失败，可用性 99.9% 完全做不到。"
+   },
+   "good": {
+    "t": "悄悄跳过这个 shard，返回剩下的",
+    "why": "可用，但调用方不知道结果缺了 1/8，RAG 的答案可能缺关键文档，出了问题没人能解释。"
+   },
+   "great": {
+    "t": "返回 partial: true，collection 级选择「宁缺毋滥」还是「宁可报错」",
+    "why": "默认 partial；对必须完整的调用方（如风控）配置成失败；partial 率进监控和告警；同时靠副本和 hedging 让这种情况很少发生。"
+   },
+   "pick": "降级可以，但必须让调用方知道降级了。"
+  }
+ },
+ "diagram": {
+  "w": 1040,
+  "h": 620,
+  "nodes": [
+   {
+    "id": "client",
+    "label": "调用方",
+    "sub": "RAG / 推荐服务",
+    "x": 80,
+    "y": 320,
+    "kind": "actor",
+    "info": "RAG 应用、推荐服务。自己算好 embedding 再传进来；只拿到 token 和 collection 名字，不知道背后分片。"
+   },
+   {
+    "id": "gw",
+    "label": "API Gateway",
+    "sub": "鉴权 · 租户限流",
+    "x": 280,
+    "y": 320,
+    "kind": "svc",
+    "info": "无状态。token → 租户；写入向量数/s 和查询成本（ef × 搜的 segment 数）各一个 token bucket；校验 embedding 版本；写请求转给日志，查询转给 Coordinator。"
+   },
+   {
+    "id": "wal",
+    "label": "写入日志",
+    "sub": "Kafka · 按 shard",
+    "x": 280,
+    "y": 100,
+    "kind": "queue",
+    "info": "一条记录: collection, tenant, id, seq, op(upsert/delete), vector, metadata。落盘即 ack；Writer 和新副本都靠它按位点重放。"
+   },
+   {
+    "id": "wr",
+    "label": "Writer",
+    "sub": "写可变段 · 打标记",
+    "x": 490,
+    "y": 100,
+    "kind": "svc",
+    "info": "按 shard 消费日志：upsert 先给旧段 tombstone、再插入可变段；delete 只打 tombstone；上报已应用的 seq（min_write_seq 靠它）。"
+   },
+   {
+    "id": "qr",
+    "label": "Query Coord",
+    "sub": "散射 · 归并",
+    "x": 490,
+    "y": 320,
+    "kind": "svc",
+    "info": "无状态。读 placement 表选 shard；并行散射；hedged request（到 p95 没回就发给另一副本）；硬超时则标 partial；k 路归并各 shard 的精确距离 top-k；采样查询给监控。"
+   },
+   {
+    "id": "meta",
+    "label": "元数据库",
+    "sub": "placement · 版本",
+    "x": 490,
+    "y": 540,
+    "kind": "db",
+    "info": "placement: tenant, shard 列表\nsegment: segment_id, collection_version, shard, tenant_set, n_vectors, n_deleted, state, object_uri\ncollection: name, dim, metric, embedding_model, alias -> version"
+   },
+   {
+    "id": "sh",
+    "label": "Shard 节点",
+    "sub": "可变段+多个段",
+    "x": 730,
+    "y": 320,
+    "kind": "gpu",
+    "info": "核心执行节点。256 GB 内存机器，约 1.25 亿条：int8 HNSW + 图（约 128 GB）在内存，fp32 原始向量在本机 NVMe 重排。可变段（内存小 HNSW）+ 多个不可变段 + tombstone 位图 + metadata 倒排；查询规划器按选择率选过滤路径。2 副本跨可用区。"
+   },
+   {
+    "id": "bld",
+    "label": "Builder",
+    "sub": "封段建索引 · 合并",
+    "x": 960,
+    "y": 320,
+    "kind": "svc",
+    "info": "后台建 HNSW（封段后）和分层合并（每 8 个同级段合成下一级，tombstone 超 20% 重建）。限速、按租户公平调度，不占 shard 的查询 CPU。"
+   },
+   {
+    "id": "obj",
+    "label": "对象存储",
+    "sub": "段文件 · 原始向量",
+    "x": 960,
+    "y": 540,
+    "kind": "db",
+    "info": "不可变段文件的唯一来源（图 + int8 + fp32 + metadata 索引），新副本下载挂载即可恢复，迁移租户也只是换机器挂载。"
+   },
+   {
+    "id": "mon",
+    "label": "召回监控",
+    "sub": "采样 · 金丝雀",
+    "x": 960,
+    "y": 100,
+    "kind": "svc",
+    "info": "分层抽样线上查询（租户 × 选择率分桶 × k）；每分钟跑金丝雀查询集；对比精确真值，算 recall@10，低于阈值报警。"
+   },
+   {
+    "id": "exact",
+    "label": "精确 kNN",
+    "sub": "GPU 暴力 · 离线",
+    "x": 730,
+    "y": 540,
+    "kind": "gpu",
+    "info": "在冻结的 segment + tombstone 快照上对抽样查询做暴力精确搜索（1,000 条 × 10^9 × 768 ≈ 1.5 × 10^15 FLOP，分钟级，假设）。真值必须和被测索引同一份数据。"
+   },
+   {
+    "id": "rc",
+    "label": "Reindex 控制",
+    "sub": "换版本 · 切 alias",
+    "x": 280,
+    "y": 540,
+    "kind": "svc",
+    "info": "登记 collection@v2，驱动回填 / 双写 / 影子对比，通过后在元数据库切 alias；v1 保留一段时间回滚，按租户分批释放。"
+   },
+   {
+    "id": "bf",
+    "label": "回填作业",
+    "sub": "新模型重算",
+    "x": 80,
+    "y": 540,
+    "kind": "svc",
+    "info": "批处理作业：读原文档、用新模型批量算 embedding、通过同一个写入 API 写进 v2。算力和倾斜问题见 a8。"
+   }
+  ]
+ },
+ "followups": [
+  {
+   "tag": "原理",
+   "q_zh": "HNSW 是怎么工作的？M、efConstruction、efSearch 分别调什么？",
+   "q_en": "How does HNSW work, and what do M, efConstruction and efSearch control?",
+   "zh": "**结构**：多层的近邻图。越往上的层点越少（每个点以指数衰减的概率出现在更高的层），像跳表。\n- **查询**：从最顶层的入口点开始，贪心地往离查询向量更近的邻居走，走到走不动了就下沉一层，接着走；到最底层（layer 0，包含所有点）用一个大小为 efSearch 的候选队列做 beam search，最后取 top-k。\n- **插入**：给新点随机抽一个最高层，自顶向下找到它在每一层的近邻，连上 M 条边（并让邻居也按启发式修剪自己的边）。\n\n**三个参数**：\n- **M**：每个点的最大邻居数（layer 0 通常是 2M）。M 大 → 图更稠密 → 召回更高、查询路径更短，但内存涨：假设 M=32，layer 0 每点 64 × 4 B = 256 B。\n- **efConstruction**：建图时找邻居用的候选队列大小。大 → 图质量好、召回上限高，但建得慢。是**一次性的建图成本**。\n- **efSearch**：查询时候选队列大小。大 → 召回高、延迟高。是**每次查询都付的成本**，线上可以按请求调。\n\n**记一个对比**：M 和 efConstruction 决定图的「天花板」，efSearch 决定这次查询在天花板以下走多深。\n调参顺序：先定 M 和 efConstruction 让上限够高，再压测 efSearch 找到「recall 刚好 0.95」的最小值。\n\n**HNSW 的弱点**：内存大（向量 + 图都在内存）、建图慢、不支持真删除（只能 tombstone）。所以本题要用 segment 把它「圈」起来，而不是直接把它当一个会增删的数据库。",
+   "en": "HNSW is a multi-layer proximity graph. Higher layers have fewer points, each point appears in a higher layer with exponentially decaying probability, like a skip list. A query starts at the entry point on the top layer, greedily moves to the neighbor closest to the query until it can't improve, drops down a layer, and continues; at layer 0, which has all the points, it runs a beam search with a candidate list of size ef search, then returns the top k. An insert draws a random top layer for the new point, finds its nearest neighbors layer by layer from the top, links M edges, and prunes the neighbors' own edge lists.\n\nThree parameters. M is the max neighbors per node, usually 2M at layer 0. Bigger M means a denser graph, higher recall and shorter paths, but more memory: with M equals 32, layer 0 costs 64 links times 4 bytes, 256 bytes per vector. ef construction is the candidate list size while building: bigger gives a better graph and a higher recall ceiling but slower builds, a one-time cost. ef search is the candidate list size at query time: bigger means higher recall and higher latency, and it's paid on every query, and can be set per request.\n\nM and ef construction set the ceiling of the graph, and ef search decides how deep we walk below that ceiling. I'd set the first two high enough, then load test ef search to find the smallest value that gives recall 0.95. The weaknesses of HNSW are memory, since vectors and graph live in RAM, slow builds, and no real delete, only tombstones. That's why in this design we wrap it in segments instead of treating it as an updatable database."
+  },
+  {
+   "tag": "原理",
+   "q_zh": "Product Quantization 是怎么压缩的？为什么压缩后还能算距离？",
+   "q_en": "How does product quantization compress vectors, and how can you still compute distances?",
+   "zh": "**压缩**：把 768 维向量切成 m 段（比如 m=96，每段 8 维）。每一段单独做 k-means，聚成 256 个中心（codebook）。每个向量的每一段只存「最近的那个中心的编号」，一个字节。\n- 一条向量 = 96 个字节 = 96 B（原来 3,072 B，**32 倍压缩**）。\n- codebook 很小：96 段 × 256 个中心 × 8 维，可以忽略不计。\n\n**为什么还能算距离（ADC，非对称距离计算）**：查询向量本身不压缩。\n1. 查询来了，把它也切成 96 段，对每一段预先算好「这一段到 256 个中心的距离」，得到一张 96 × 256 的表。\n2. 对任何一条数据库向量，它的距离 = 96 个查表结果相加（按它每段的编号去查）。\n3. 所以每条向量只要 96 次查表 + 加法，不用读 3 KB 的原始向量。\n\n**代价**：\n- 距离是**近似的**：每一段用中心代替真实值，会有量化误差。排序会出错，尤其 top-10 内部的顺序。\n- 所以实际用法是：用 PQ 码找 top-200 候选，再用原始向量**重排**（rerank）。\n- 精度和压缩比对着拉：m 越大越准、越占内存。\n\n**和标量量化（int8）比**：int8 每维独立压 4 倍，几乎无损，距离计算也简单；PQ 压 32 倍，利用了「维度之间分段」的结构，压得更狠但更有损。\n内存够用选 int8，内存卡死选 PQ（或 DiskANN 这种「PQ 码放内存、原始放 SSD」）。\n\n**回答要点**：「PQ 把一个向量变成几十个字节的码，查询时靠预计算的距离表在码上算近似距离，最后用原始向量重排补回精度。」",
+   "en": "Compression: split the 768-dimensional vector into m segments, say m equals 96 with 8 dimensions each. Run k-means separately on each segment to get 256 centroids, a codebook per segment. Each vector then stores, for each segment, just the index of its nearest centroid, one byte. So a vector becomes 96 bytes instead of 3,072, a 32 times compression, and the codebooks are tiny.\n\nHow can we still compute distances? That's asymmetric distance computation: the query itself is not compressed. When a query arrives, split it into 96 segments and precompute, for each segment, the distance to all 256 centroids, which gives a 96 by 256 table. The distance to any database vector is then the sum of 96 table lookups, using that vector's codes as indexes. So each vector costs 96 lookups and adds, and we never read the 3 kilobyte original.\n\nThe cost is that distances are approximate: each segment is replaced by a centroid, so there's quantization error and the ordering inside the top 10 can be wrong. So in practice we find the top 200 or so with PQ codes and rerank those with the original vectors. Accuracy and compression pull against each other: bigger m is more accurate and uses more memory.\n\nCompared with int8 scalar quantization, which compresses 4 times, is nearly lossless and simple, PQ compresses 32 times by exploiting the segment structure but loses more. With enough memory, choose int8; when memory is the constraint, PQ, or a DiskANN-style design with PQ codes in RAM and originals on SSD. The one-sentence answer: PQ turns a vector into a few dozen bytes of codes, computes approximate distances on those codes with precomputed lookup tables, and reranks with the originals to recover accuracy."
+  },
+  {
+   "tag": "取舍",
+   "q_zh": "HNSW、IVF-PQ、DiskANN 各自适合什么场景？怎么选？",
+   "q_en": "When would you pick HNSW, IVF-PQ or DiskANN?",
+   "zh": "**按四个维度对比**（定性，具体数要看数据集压测）：\n\n**HNSW**\n- 召回 / 延迟：通常最好，低延迟下召回高。\n- 内存：最大 —— 向量 + 图（假设 M=32：每条多 256 B）都要在内存。\n- 构建：慢，而且是增量插入、不可并行得很干净。\n- 更新友好度：能增量插入，**不能真删**（tombstone），删多了要重建。\n\n**IVF-PQ**（Faiss 的经典组合：k-means 分桶 + PQ 压缩）\n- 召回：同延迟下一般低于 HNSW，要靠 nprobe（访问多少个桶）和重排补。\n- 内存：最省，每条 96 B 量级（PQ96）。\n- 构建：快 —— 训练聚类中心 + 分配，不用建图。\n- 更新：加 / 删就是往倒排表里加减；但数据分布变了，聚类中心会过时，需要重训。\n\n**DiskANN**（Vamana 图 + PQ 内存码 + SSD 上存图和原始向量）\n- 内存：很低，论文里单机 64 GB 内存 + SSD 能服务十亿点。\n- 延迟：每次查询要若干次 SSD 随机读，毫秒级，但方差比内存大。\n- 构建：慢，要分块建再合并。\n- 更新：原版偏静态；FreshDiskANN（2021）给出流式插入 / 删除 + 后台合并。\n\n**怎么选**：\n- ≤ 千万级、内存够：HNSW，别折腾。\n- 10 亿级、内存有预算、要低延迟：**分片 + int8 HNSW + 重排**（本题默认）。\n- 10 亿级、成本压倒一切、能接受延迟方差：DiskANN。\n- 数据频繁整体换（比如天天重算 embedding）、建索引速度比召回更重要：IVF-PQ。\n\n**说出判断依据**：选之前要问「召回目标、延迟目标、更新频率、内存预算」四个问题，答案不同选择就不同。",
+   "en": "Compare along four dimensions, qualitatively; real numbers need a benchmark on your data.\n\nHNSW: recall and latency are usually the best, high recall at low latency. Memory is the largest, because vectors and graph both sit in RAM, and with M equals 32 the graph adds 256 bytes per vector. Builds are slow. It supports incremental insert, but not real delete, only tombstones, so heavy deletion means rebuilds.\n\nIVF-PQ, the classic Faiss combination of k-means buckets plus PQ compression: recall at the same latency is generally lower than HNSW, and you recover with nprobe, how many buckets to visit, and reranking. Memory is the smallest, on the order of 96 bytes per vector. Builds are fast, since it's training centroids and assigning, no graph. Updates are simple, add or remove in the inverted lists, but if the data distribution shifts, the centroids go stale and need retraining.\n\nDiskANN, a Vamana graph with PQ codes in memory and the graph plus full vectors on SSD: memory is very low, the paper serves a billion points on one machine with 64 gigabytes of RAM and an SSD. Each query does several random SSD reads, milliseconds but with more variance than RAM. Builds are slow. The original is mostly static; FreshDiskANN adds streaming inserts and deletes with background merges.\n\nHow I choose: up to tens of millions with enough RAM, plain HNSW. At a billion with a memory budget and tight latency, shards plus int8 HNSW plus rerank, which is my default. At a billion where cost dominates and latency variance is acceptable, DiskANN. If the whole dataset is replaced often, or build speed matters more than recall, IVF-PQ. Before choosing, I ask four questions: recall target, latency target, update rate and memory budget. Different answers give different picks."
+  },
+  {
+   "tag": "设计",
+   "q_zh": "按 id 哈希分片，查询为什么要散射到所有 shard？归并 top-k 怎么保证正确？",
+   "q_en": "With hash sharding by id, why must a query go to every shard, and how do you merge top-k correctly?",
+   "zh": "**为什么必须问所有 shard**：向量之间的相似度和 id 没关系。\nid 哈希把相似的向量随机撒在各个 shard 上。你不知道全局 top-10 在哪些 shard，只能都问。\n（对比：按 id 范围或哈希做 KV 查询，一个 key 只在一个地方，可以只问一个 shard。向量检索不是 key 查询。）\n\n**归并怎么保证正确**：\n- 每个 shard 返回自己的**本地 top-k**（k 个，不是 k / 分片数）。\n- Coordinator 把 S 个有序列表做 k 路归并：S × k 条候选，用堆取前 k。8 个 shard、k=10 → 80 条候选。\n- **正确性**：全局 top-10 里的每一条，一定在它所属 shard 的本地 top-10 里（否则那个 shard 里有 10 条比它更近，它就进不了全局前 10）。所以只要每个 shard 返回完整本地 top-k，合并结果就是正确的。\n- **前提**：各 shard 返回的分数必须**可比**。所以 shard 要用精确距离（用 fp32 重排）返回，不能返回各自量化后的近似分数；不同 shard 的 PQ codebook 不同，近似分数不可比。\n\n**ANN 带来的一个微妙问题**：每个 shard 内部是近似的，本地 top-k 不一定是真的本地 top-k，所以归并后是「近似 top-k 的近似」，召回会略低于单索引。用精确 kNN 抽样去量（取舍卡「怎么知道召回没掉」）。\n\n**分页 / deep k 怎么办**：要第 100–110 名？每个 shard 要返回前 110 条，传输和归并成本随 offset 增长。所以对 ANN 通常**不支持深分页**，或者做 search-after（带上上一页最后的分数）。\n\n**如果改成按租户分片**：小租户整个在 1 个 shard 上，不需要散射，也不需要归并。这是为什么我选混合 placement。",
+   "en": "Why every shard? Similarity between vectors has nothing to do with the id. Hashing by id scatters similar vectors randomly across shards, so we can't know which shards hold the global top 10 and must ask all of them. Compare a key-value lookup, where a key lives in exactly one place; vector search is not a key lookup.\n\nHow is the merge correct? Each shard returns its local top k, k, not k divided by the shard count. The coordinator does a k-way merge of S sorted lists, S times k candidates, with a heap: 8 shards and k of 10 is 80 candidates. Correctness: any item in the global top 10 must be in its own shard's local top 10, otherwise that shard would hold 10 closer items and it couldn't be in the global top 10. So if every shard returns its complete local top k, the merged result is exactly right. The precondition is that scores are comparable across shards, so shards must return exact distances, reranked with fp32, not their own quantized approximations, because different shards can have different PQ codebooks and the approximate scores aren't comparable.\n\nOne subtlety with ANN: each shard's search is itself approximate, so its local top k may not be the true local top k, and the merged answer is an approximation of an approximation. Recall can be slightly lower than with one big index, which is why we measure it with sampled exact kNN.\n\nDeep pagination: asking for results 100 to 110 means every shard returns 110, so transfer and merge cost grows with the offset. So ANN services usually don't support deep pagination, or they use a search-after style with the last score. And if we shard by tenant, a small tenant lives entirely on one shard, with no scatter and no merge, which is part of why I chose the hybrid placement."
+  },
+  {
+   "tag": "设计",
+   "q_zh": "查询要搜所有 segment，段数越来越多怎么办？合并怎么设计？",
+   "q_en": "Queries search every segment and the segment count keeps growing. How do you design merging?",
+   "zh": "**为什么段数会涨**：每 10 分钟封一个段，一个 shard 一天 144 个段。查询要在每个段里各搜一遍，每段至少一次图遍历，**延迟大致随段数线性涨**。\n\n**分层合并（tiered）**，像 LSM：\n- 假设合并因子 8：5 万条的段攒够 8 个合成 40 万；8 个 40 万合成 320 万；再合成 2,560 万；再合成约 2 亿，这就到一个 shard 的量级。\n- 稳态下每层最多 7 个段 + 可变段，4 层约 28 + 1 个，而不是几百个。\n- **写放大**：每条向量被重建约 4 次。这是合并的 CPU 成本，要放在 Builder 上、限速。\n\n**合并的另一个任务：物理清除 tombstone**\n- 合并时只拷贝活的向量重建图，所以合并后图是干净的。\n- 如果某个段 tombstone 比例 > 20% 即使没凑够 8 个也触发重建（假设阈值）。\n\n**一次合并的流程**：\n1. Builder 从对象存储读出这几个旧段的向量（只留活的），重建 HNSW，写出新段。\n2. 元数据库里把新段标 `ready`、旧段标 `merging`。这一步要**原子**：用一次事务把「新段上线 + 旧段下线」一起提交，不然查询会看到重复或缺失。\n3. Shard 下载新段、挂载，再卸载旧段（延迟几分钟，让正在跑的查询跑完）。\n4. 删除旧段文件。\n\n**要防的坑**：\n- **合并期间的写入和删除**：合并读的是快照，期间到来的 tombstone 要在新段上线后补上（按 seq 重放）。\n- **合并抖动**：别在流量高峰做大合并；限制同时合并数；给 Builder 设置 CPU 配额。\n- **合并跟不上**：段数涨 → 延迟涨。监控「段数 / shard」「合并队列」，写入速率超过合并能力时要限流上游写入（背压），而不是让段无限涨。\n\n**如果换一种思路**：写入极少、整体变化小的 collection，直接每天整库重建一次、不做增量，更简单。别给不需要的 collection 上 LSM。",
+   "en": "Why does the count grow? We seal a segment every 10 minutes, so one shard gets 144 a day, and a query has to run at least one graph traversal in each, so latency grows roughly linearly with segment count.\n\nTiered merging, like an LSM. With a merge factor of 8: eight segments of 50 thousand merge into one of 400 thousand, eight of those into 3.2 million, then 25 million, then about 200 million, which is shard scale. At steady state each tier holds at most 7 segments, so about 28 plus the mutable one, not hundreds. Write amplification is about 4 rebuilds per vector, which is the CPU cost of merging, so it runs on builders and is rate-limited.\n\nMerging also physically removes tombstones: we copy only live vectors and rebuild the graph, so the result is clean. A segment over about 20 percent deleted is rebuilt even without 8 peers, as an assumed threshold.\n\nA merge goes like this. The builder reads the old segments' live vectors from object storage, builds a new HNSW and writes the new segment. The metadata store flips the new segment to ready and the old ones to merging, in one atomic transaction, otherwise queries would see duplicates or gaps. The shard downloads and mounts the new segment, then unmounts the old ones after a few minutes so in-flight queries finish, and finally the old files are deleted.\n\nPitfalls: writes and deletes that arrive during a merge are replayed on the new segment by sequence number after it goes live. Avoid big merges at peak traffic and cap concurrent merges. And watch segments per shard and the merge queue: if the write rate exceeds merge capacity we should apply backpressure to writes instead of letting segments grow without bound. One more senior point: for a collection that rarely changes, rebuilding the whole index daily is simpler than any incremental scheme, so don't give LSM to collections that don't need it."
+  },
+  {
+   "tag": "运维",
+   "q_zh": "embedding 模型换版本要重建整个索引，具体怎么做、怎么回滚、怎么控制成本？",
+   "q_en": "Changing the embedding model means rebuilding the whole index. How do you do it, roll back, and control cost?",
+   "zh": "**为什么不能增量换**：新旧模型的向量空间不同。哪怕维度都是 768，旧向量和新向量算余弦也没有意义；同一个索引里混着新旧向量，查出来的是垃圾。\n\n**流程**（假设 `docs@v1` → `docs@v2`）：\n1. **登记**：元数据库里新建 `docs@v2`（维度、度量、模型、索引配置）。\n2. **回填**：批处理作业读源文档、用新模型批量算向量、写入 `v2`（和写 `v1` 是同一个 API）。10 亿条的算力问题就是 a8 那题。\n3. **双写**：回填期间新文档同时写 `v1` 和 `v2`，否则回填完 `v2` 缺最近的文档。\n4. **完整性检查**：`v1` 和 `v2` 的文档 id 集合对比，条数、tombstone 都要对得上。\n5. **影子查询**：生产查询同时打 `v1` 和 `v2`（调用方要用 v2 模型算一份查询向量），比较结果重合度和**下游质量**（比如 RAG 的评测集命中率）。这评的是**模型**好不好，不是索引。\n6. **召回体检**：`v2` 自己的 recall@10（精确 kNN 抽样），确认索引没问题。\n7. **切 alias**：按租户逐批切，先内部租户，再小租户，最后大租户。\n8. **观察 + 回滚**：切完观察若干天，出问题就把 alias 切回 `v1`；**回滚之所以能秒级，是因为 `v1` 还在**。\n9. **下线 `v1`**：确认后释放。\n\n**成本怎么控**：\n- 两份索引同时占内存 / 磁盘：int8 索引约 1 TB 一份。所以按租户分批，**切完一批就释放这批的 `v1`**，峰值只多出一批。\n- 回填算力：新模型要重算 10 亿条，是一次性大开销，用低优先级 GPU（夜里填谷）。\n- 小租户可以直接停写、重建、切换，不用双写。\n\n**反问一句：这个租户真的要换吗？** 新模型在这个租户的数据上不一定更好；先用评测集（影子对比）证明有收益再迁，别因为「新模型发布了」就全量迁。",
+   "en": "Why can't we switch incrementally? The old and new models produce different vector spaces. Even at 768 dimensions, cosine between an old and a new vector is meaningless, and a mixed index returns garbage.\n\nThe process, for docs v1 to v2. Register docs at v2 in the metadata store. Backfill: a batch job reads the source documents, re-embeds them with the new model and writes into v2 through the same API as v1; the compute math for a billion documents is its own problem. Dual-write new documents to both versions during the backfill, otherwise v2 misses the latest ones. Run a completeness check comparing id sets and counts. Then shadow queries: production queries go to both versions, the caller embeds the query with the new model as well, and we compare overlap and downstream quality, for example the hit rate on a RAG eval set. That measures the model, not the index. Separately, measure v2's own recall at 10 with sampled exact kNN to confirm the index is healthy. Then flip the alias tenant by tenant: internal tenants first, small ones next, big ones last. Observe for some days, and if something is wrong, flip the alias back to v1; rollback is instant exactly because v1 still exists. Finally decommission v1.\n\nCost: two indexes at once is about a terabyte each in int8, so I migrate in tenant batches and free each batch's v1 right after its cutover, so the peak is only one batch extra. The backfill compute is a one-time cost on low-priority GPUs, filling idle night time. Small tenants can just pause writes, rebuild and switch with no dual write.\n\nThe senior question: does this tenant really need the new model? It isn't necessarily better on their data, so prove a gain with the shadow comparison before migrating, instead of migrating everything because a new model was released."
+  },
+  {
+   "tag": "痛点",
+   "q_zh": "面试官：「我们的向量检索白天 p99 从 40ms 涨到 200ms，偶尔 1 秒；而且下游同事说答案质量好像变差了，但没有报错。」你怎么接？",
+   "q_en": "Interviewer: \"Our vector search p99 goes from 40 milliseconds to 200 during the day, sometimes a full second, and downstream teams say answer quality seems worse, with no errors.\" How do you respond?",
+   "zh": "**先给判断顺序**（30 秒说完）：延迟和召回「同时」变差、还没有报错，我首先怀疑**段数变多 / 合并没跟上 / tombstone 太多**，因为它同时拖延迟和召回。\n\n1. **先看 shard 内部**：每个 shard 的段数、tombstone 比例、合并队列、写入日志滞后。白天写入高，如果段数从十几涨到几百，延迟就是线性涨；tombstone 比例高，召回会掉。\n2. **再看是不是某一个 shard 拖尾**：看每个 shard 的 p99，不是整体 p99。1 个慢 shard 会拖死整体；8 个 shard 时 7.7% 的请求会被至少一个 p99 的 shard 拖慢。看 hedge 触发率和 partial 率。\n3. **再看过滤路径**：白天某个租户的查询带了低选择率的过滤条件？post-filter 把 ef 抬高，延迟变高，或者返回少于 k 条 —— 这就是「答案变差」的另一个来源。\n4. **最后看有没有人调了 ef / 量化参数 / 换了引擎版本**：配置变更日志。\n\n**方案，按成本从低到高**：\n- 立刻：给合并 / 构建加配额、避开高峰；暂停大租户的批量灌入或降速（限流）；开 hedged request，shard 超时返回 partial。\n- 当天：对 tombstone 高的段强制重建；对低选择率过滤改走位图暴力路径。\n- 本周：把「段数 / shard、tombstone 比例、分桶召回」做成告警；每天跑精确 kNN 抽样，**把「质量变差」变成一个数**，不再靠下游同事感觉。\n- 长期：减少分片扇出、小租户不散射；大租户专用 shard。\n\n**最后两个反问**：\n「这个延迟上升是所有租户一起，还是集中在某几个租户或某几个 shard？」\n「你们现在有没有每天对比精确 kNN 的召回数据？最近一次发版或参数改动是什么时候？」",
+   "en": "My first thought: latency and recall both getting worse together with no errors points first to too many segments, merging falling behind, or too many tombstones, because that hurts both at once.\n\nMy order of checks. One, inside the shards: segment count, tombstone ratio, merge queue and write-log lag per shard. If writes are high in the daytime and segments grow from a dozen to hundreds, latency grows linearly, and high tombstone ratios drag recall. Two, whether one shard is the tail: look at each shard's p99, not just the overall one, since with 8 shards about 7.7 percent of requests are slowed by at least one shard hitting its p99; check hedge rate and partial rate. Three, the filter path: did some tenant start sending low-selectivity filters in the daytime? Post-filtering raises ef and latency, or silently returns fewer than k results, which is another source of worse answers. Four, any change to ef, quantization or the engine version, from the config change log.\n\nFixes, cheapest first. Immediately: cap merge and build resources and avoid peak hours, throttle or pause a big tenant's bulk load, turn on hedged requests and partial results on timeout. Same day: force-rebuild the segments with high tombstone ratios, and route low-selectivity filters to the bitmap brute-force path. This week: alert on segments per shard, tombstone ratio and per-bucket recall, and run sampled exact kNN daily so that worse quality becomes a number instead of a feeling. Longer term: reduce fan-out, don't scatter small tenants, and give very large tenants dedicated shards.\n\nThen two questions back: is the latency increase across all tenants or concentrated in a few tenants or shards? And do you have a daily recall measurement against exact kNN, and when was the last release or parameter change?"
+  },
+  {
+   "tag": "多问合一",
+   "q_zh": "面试官一口气问：「你要多少台机器？过滤选择率很低的查询怎么办？模型升级怎么不停服务？」",
+   "q_en": "Interviewer, all at once: \"How many machines do you need, what about queries with very low filter selectivity, and how do you upgrade the embedding model without downtime?\"",
+   "zh": "**先复述成编号**：「好，三个问题：一是要多少台机器，二是低选择率的过滤查询怎么办，三是换模型怎么不停服务。我按顺序说。」\n\n**一、多少台机器**（假设都写出来）\n- 原始 10^9 × 768 × 4 B = 3.07 TB。\n- int8 向量 768 B + HNSW 图（M=32，layer 0 是 64 × 4 B = 256 B）→ 1,024 B/条 → **约 1.03 TB 一份**。\n- 分 8 个 shard，每片 1.25 亿条 ≈ **128 GB 内存**，放一台 256 GB 机器（另一半给可变段、过滤位图、构建、系统）。fp32 原始向量约 384 GB 放本机 NVMe（1 TB 够）。\n- 2 副本 → **16 台**（对比 fp32 全内存一份拷贝 3.3 TB、两副本 50 多台）。\n- 再验一下 CPU：峰值 5,000 QPS，假设一次 shard 内查询约 3ms CPU → 每台 15 核忙；32 vCPU 机器约 50% 利用率，**够用，但要压测**。\n- 另外加 Builder / 合并机器、Coordinator、日志集群，量级各几台。\n\n**二、低选择率过滤**\n- 选择率 1%：post-filter 要拿约 1,000 个候选；0.01% 要 10 万个，不可行，还会静默返回不足 k 条。\n- 所以查询规划器按估计匹配数切路径：匹配少（< 约 10 万，假设）→ 位图 + 暴力精确，100% 召回；高选择率 → 图遍历 + 过滤；中间放大 ef。\n- 租户过滤不当过滤用，segment 不混租户。召回监控按选择率分桶。\n\n**三、换模型不停服**\n- 新旧向量空间不同，不能混。新建 `v2` collection，回填 + 双写，影子对比，alias 切换，按租户分批，`v1` 留着回滚。\n- 代价是切换期间两份索引（约 1 TB 一份），所以分批释放。\n\n最后问：「这三个里，你最想让我展开哪一个？」",
+   "en": "Restate first: \"Three questions: how many machines, what about low-selectivity filters, and how to switch the embedding model with no downtime. I'll take them in order.\"\n\nMachines, with assumptions. Raw is 10 to the 9 times 768 times 4 bytes, 3.07 terabytes. With int8, a vector is 768 bytes, plus the HNSW graph at M of 32, 64 links times 4 bytes, 256 bytes, so 1,024 bytes per vector, about 1.03 terabytes per copy. Eight shards of 125 million vectors, about 128 gigabytes of RAM each, on 256 gigabyte machines, with the other half for the mutable segment, filter bitmaps, builds and the OS. The fp32 originals are about 384 gigabytes per machine on local NVMe. Two replicas is 16 machines, versus over 50 for fp32 fully in memory. Check CPU: 5,000 queries a second at an assumed 3 milliseconds of CPU per shard query is 15 busy cores per machine, about 50 percent of 32 vCPUs, enough but to be load tested. Plus a few machines each for builders, coordinators and the log.\n\nLow selectivity: at 1 percent, post-filtering needs about 1,000 candidates; at 0.01 percent, 100 thousand, which is infeasible and silently returns fewer than k. So a query planner switches path by estimated match count: under about 100 thousand matches, bitmap plus exact brute force with 100 percent recall; above roughly 10 percent, graph traversal with the filter; in between, a larger ef. The tenant is a partition, not a filter, and recall is monitored per selectivity bucket.\n\nModel switch: the vector spaces differ, so no mixing. Create v2, backfill and dual-write, shadow compare, flip the alias tenant by tenant, and keep v1 for rollback. The cost is two indexes of about a terabyte each, so I release in batches.\n\nThen: \"Which of the three would you like me to go deeper on?\""
+  },
+  {
+   "tag": "设计",
+   "q_zh": "写入后 5 秒内可搜，具体怎么保证？min_write_seq 是怎么实现的？",
+   "q_en": "How do you guarantee a write is searchable within 5 seconds, and how does min_write_seq work?",
+   "zh": "**先说清楚承诺是什么**：不是强一致，是「最终可见 + 有上界」：写入成功后 ≤ 5s 能被搜到；需要更强的调用方显式带 `min_write_seq`。\n\n**可见性路径上有三段延迟**：\n1. **日志 → Writer**：写入日志的消费滞后。正常是毫秒到百毫秒，写入突发时会堆积。\n2. **Writer → 可变段**：往内存小 HNSW 插入，几万条的图上一条约毫秒级（假设），批量插入。\n3. **可变段对查询可见**：插入完成后，查询线程能看到。可变段要用读写锁或者 copy-on-write 的快照，不能让插入阻塞查询。\n\n**min_write_seq 怎么做**：\n- 写入返回 `write_seq`（日志里的位点）。\n- 每个 shard 的 Writer 持续上报「我已经应用到的位点」`applied_seq`。\n- 查询带 `min_write_seq = 9001`：Coordinator 只把查询发给 `applied_seq >= 9001` 的副本；如果所有副本都没到，就等，最多等一个超时（比如 200ms），超时返回错误或不带保证的结果（由调用方选）。\n- 注意：不同 shard 的日志分区位点是各自的，所以 `write_seq` 要带上分区信息，或者用一个全局的向量时钟；实践里常见做法是调用方只对「自己刚写的那个 shard」要求位点。\n\n**怎么保证 ≤ 5s**：\n- 日志滞后告警：消费滞后 > 2s 就报警。\n- 写入突发时 Writer 要能扩（日志分区多一点），或者对租户限流（写入速率配额），否则一个租户灌入会把别人的可见性延迟拖到几十秒。\n- **端到端探针**：每分钟写一条带时间戳的探针向量，轮询它什么时候能被搜到，把这个耗时作为 SLI。\n\n**反问一句：真的需要写完就搜吗？** 大多数 RAG 场景文档入库后几十秒到几分钟才被问到，5 秒已经很宽。要「写完就读」的是少数交互场景（比如用户刚上传一个文件马上问它），这时让那个调用方带 min_write_seq，别给所有人加这个约束。",
+   "en": "First, what exactly do we promise? Not strong consistency; it's eventual visibility with an upper bound: a successful write is searchable within 5 seconds, and callers that need more pass min write seq explicitly.\n\nThree latencies sit on the visibility path. One, log to writer: consumer lag on the write log, normally milliseconds to a hundred milliseconds, but it piles up during write bursts. Two, writer to mutable segment: inserting into a small in-memory HNSW, around a millisecond per vector on a graph of tens of thousands, as an assumption, done in batches. Three, making the insert visible to query threads: the mutable segment needs a read-write lock or copy-on-write snapshots, so inserts don't block queries.\n\nHow min write seq works: a write returns a write seq, which is a position in the log. Each shard's writer continuously reports the applied sequence it has reached. A query carrying min write seq 9001 goes only to replicas whose applied sequence is at least 9001; if none has reached it, the coordinator waits up to a timeout, say 200 milliseconds, then returns an error or a result without the guarantee, the caller's choice. Log partitions have their own positions, so the sequence has to carry the partition, and in practice the caller only demands a position on the shard it just wrote to.\n\nTo keep it under 5 seconds: alert when consumer lag exceeds 2 seconds; scale writers or add log partitions for bursts and rate limit tenants, otherwise one tenant's bulk load pushes everyone's visibility delay to tens of seconds; and run an end-to-end probe that writes a timestamped vector every minute and measures how long until it appears, as the SLI.\n\nThe senior question: do we really need search right after write? In most RAG use a document is asked about tens of seconds to minutes after ingestion, so 5 seconds is generous. Only a few interactive flows, like a user uploading a file and asking about it right away, need it, and those callers opt in with min write seq instead of everyone paying for it."
+  },
+  {
+   "tag": "设计",
+   "q_zh": "为什么不直接用 Elasticsearch / pgvector / 现成向量库？自研的理由是什么？",
+   "q_en": "Why not use Elasticsearch, pgvector or an existing vector database? What justifies building it?",
+   "zh": "**先说我的默认立场**：**能买就不自研**。面试里讲的是「如果要自己搭，需要想清楚什么」，现实里多数团队应该先选现成引擎（Milvus、Qdrant、Weaviate、Vespa、Elasticsearch / OpenSearch 的向量能力、pgvector 等），然后把精力放在「怎么运维它、怎么证明它的召回」上。\n\n**按规模判断**：\n- **< 几百万条、QPS 不高**：pgvector 放在已有的 Postgres 里，**没有额外系统要运维**，事务、过滤、join 都是现成的。别上专用向量库。\n- **千万到几亿条、过滤多**：专用向量库（Qdrant 这类过滤感知好的、Milvus 这类分布式的、Vespa 这类带排序的）。\n- **10 亿级、多租户、混合负载、SLO 严**：现成引擎可能要大量定制，自研或深度二次开发才有意义。\n\n**自研（或深度定制）要有的理由**：\n1. 租户形态特殊：几万个小租户 + 几个巨型租户，现成引擎的分区模型放不下。\n2. 成本：向量和图分开存、小租户暴力扫、按租户分层 —— 要压到现成引擎默认不会给的成本。\n3. 和现有基础设施的结合：写入日志、对象存储、权限、计量。\n4. 召回 / 延迟的可控性：需要自己调查询规划器、合并策略。\n\n**不管买还是自研都要自己做的**：\n- 召回监控（精确 kNN 抽样）—— 没有引擎替你保证。\n- 容量规划（内存账、分片）、换 embedding 版本的流程。\n- 过滤选择率的压测。\n\n**判断标准**：先用现成引擎做到「召回、延迟、成本」三项里卡住的那一项，**证明卡在哪**，再决定是配置、换引擎还是自研。没证据就自研，是最贵的选择。",
+   "en": "My default position is: buy before you build. The interview asks what you'd need to think through if you build it, but in reality most teams should start with an existing engine, such as Milvus, Qdrant, Weaviate, Vespa, the vector features of Elasticsearch or OpenSearch, or pgvector, and spend their effort on operating it and proving its recall.\n\nBy scale. Under a few million vectors with modest QPS, pgvector inside an existing Postgres means no extra system to run, and transactions, filters and joins are already there. Don't add a dedicated vector database. From tens of millions to a few hundred million with heavy filtering, a dedicated engine: Qdrant for filter-aware search, Milvus for a distributed setup, Vespa when ranking matters. At a billion with many tenants, mixed load and a strict SLO, existing engines may need heavy customization, and building or deeply extending one starts to make sense.\n\nReasons to build or deeply customize: an unusual tenant shape, tens of thousands of small tenants plus a few giants that an engine's partition model can't hold; cost, such as splitting graph from vectors, brute-forcing small tenants and tiering by tenant, beyond what defaults give; integration with existing infrastructure like the write log, object storage, permissions and metering; and control over the query planner and merge policy.\n\nWhether you buy or build, you still own recall monitoring with sampled exact kNN, because no engine guarantees it for you, plus capacity planning, the embedding version change process, and load testing of filter selectivity. My criterion: first push an existing engine until one of recall, latency or cost is stuck, prove where it's stuck, then decide between configuration, another engine, or building. Building without evidence is the most expensive choice."
+  }
+ ],
+ "skeleton": "**一句话主线**：先把 [[3 TB]] 压到放得下，再让[[写入]]不毁掉读，最后证明[[召回]]没掉。\n\n**需求**\n- 功能：写入 / 更新 / 删除，[[5 秒]]内可搜 / 查询向量 + [[过滤]]拿 top-k / 换 [[embedding 版本]]不停服\n- 非功能：p99 < [[50ms]] / recall@10 ≥ [[0.95]]（对比精确 kNN）/ 500 写入/s / 内存成本 / 租户隔离 + 99.9\n\n**实体**：Collection · Vector · [[Segment]]（可变 / 不可变）· Shard · Tenant · Embedding Version\n\n**API**：写入返回 [[202]] + write_seq；查询用 POST；返回 [[partial]] 标记；换版本是长任务 + alias 切换\n\n**HLD 三条**\n1. 写入：日志 → Writer → [[可变段]]；封段后 Builder 建 [[HNSW]]；LSM 思路，[[后台合并]]；删除 = [[tombstone]]\n2. 查询：Coordinator [[散射]]到 shard → 本地 top-k 用 [[fp32 重排]] → k 路[[归并]]；内存 1B × 768 × 4 = [[3.07 TB]]，int8 + 图约 [[1.03 TB]]\n3. 换版本：新 collection version + 回填 + 双写 + [[影子对比]] + alias 切换，[[按租户分批]]\n\n**深挖六个**\n- 延迟：尾延迟放大 1 − 0.99^8 ≈ [[7.7%]] → 少分片、[[hedged request]]、超时 partial\n- 过滤：post-filter 选择率 1% 要取约 [[1,000]] 个候选 → 规划器选 位图暴力 / 图遍历 / 放大 ef\n- 召回监控：采样 + [[同快照]]精确 kNN + 按[[选择率]]分桶 + 金丝雀\n- 写入：tombstone 超 [[20%]] 重建；分层合并写放大约 [[4]]\n- 成本：图在内存、fp32 在 [[NVMe]]；反问「小租户[[真需要 ANN]] 吗」\n- 隔离：segment [[不混租户]]；限流按 [[ef × segment 数]]；shard 全挂返回 [[partial]]\n\n**数字**：PQ96 = [[96 B]]/条（32 倍）；HNSW 每条图 [[256 B]]（M=32）；8 shard × [[1.25 亿]]；2 副本 [[16 台]]",
+ "numbers": [
+  {
+   "k": "本题原始数据量",
+   "v": "约 3.07 TB",
+   "src": "10^9 × 768 × 4 B"
+  },
+  {
+   "k": "int8 标量量化大小",
+   "v": "768 B/条，共约 768 GB（4 倍压缩）",
+   "src": "每维 1 字节"
+  },
+  {
+   "k": "PQ（m=96，8 位）大小",
+   "v": "96 B/条，共约 96 GB（32 倍压缩）",
+   "src": "768 维切 96 段，每段 1 字节编号"
+  },
+  {
+   "k": "HNSW 图的内存（假设 M=32）",
+   "v": "layer 0 每点 2M = 64 条边 × 4 B = 256 B，10 亿条约 260 GB",
+   "src": "HNSW 论文：layer 0 最多 2M 条边；4 字节 id 为假设"
+  },
+  {
+   "k": "fp32 + HNSW 全内存",
+   "v": "约 3.3 TB 一份拷贝",
+   "src": "3.07 TB + 约 0.26 TB"
+  },
+  {
+   "k": "int8 + 图 一份拷贝",
+   "v": "约 1.03 TB；8 shard 各约 128 GB",
+   "src": "假设 8 个 shard × 1.25 亿条"
+  },
+  {
+   "k": "本题机器数估算",
+   "v": "2 副本 16 台 256 GB 机器（对比 fp32 全内存 50+ 台）",
+   "src": "假设：8 shard × 2 副本，内存留一半余量"
+  },
+  {
+   "k": "尾延迟放大",
+   "v": "8 个 shard：1 − 0.99^8 ≈ 7.7%；40 个：≈ 33%",
+   "src": "每个 shard 的 p99 概率独立，纯算术"
+  },
+  {
+   "k": "整体 p99 要求每个 shard 做到",
+   "v": "8 个 shard 约 p99.87；40 个约 p99.975",
+   "src": "0.99 的 1/S 次方"
+  },
+  {
+   "k": "post-filter 要取的候选数",
+   "v": "k / s：s=1% 时约 1,000（k=10）；s=0.01% 时约 10 万",
+   "src": "纯算术"
+  },
+  {
+   "k": "精确 kNN 一次抽样的算量",
+   "v": "1,000 条查询 × 10^9 × 768 × 2 ≈ 1.5 × 10^15 FLOP",
+   "src": "纯算术；耗时是分钟级（假设，看 GPU）"
+  },
+  {
+   "k": "分层合并写放大",
+   "v": "约 4（合并因子 8，5 万条 → 约 2 亿条）",
+   "src": "假设：合并因子 8"
+  },
+  {
+   "k": "DiskANN 单机能力",
+   "v": "64 GB 内存 + SSD 服务十亿点",
+   "src": "DiskANN, NeurIPS 2019（Subramanya 等）"
+  },
+  {
+   "k": "Hedged request",
+   "v": "等到 p95 再发第二份，约 5% 请求被复制，大幅压低尾延迟",
+   "src": "Dean & Barroso, The Tail at Scale, CACM 2013"
+  }
+ ],
+ "defs": [
+  {
+   "term": "ANN",
+   "zh": "近似最近邻：用一点精度换很大的速度，不保证返回真正的 top-k。",
+   "en": "Approximate nearest neighbor search: trades some accuracy for large speedups and doesn't guarantee the true top k."
+  },
+  {
+   "term": "Recall@k",
+   "zh": "ANN 返回的 top-k 里有多少个在精确 top-k 里。",
+   "en": "The fraction of the true top k that the ANN result contains."
+  },
+  {
+   "term": "HNSW",
+   "zh": "多层近邻图，从上层贪心下探到底层做 beam search；召回高、吃内存、不能真删。",
+   "en": "A multi-layer proximity graph searched greedily from the top layer down; high recall, memory hungry, no real delete."
+  },
+  {
+   "term": "IVF",
+   "zh": "先用 k-means 把向量分到很多桶，查询只扫最近的几个桶（nprobe）。",
+   "en": "An inverted file index: k-means buckets, and a query scans only the few nearest buckets."
+  },
+  {
+   "term": "Product Quantization",
+   "zh": "把向量切成几十段，每段用一个字节的聚类中心编号代替，查询时用查表算近似距离。",
+   "en": "Split a vector into segments, store a one-byte centroid id per segment, and compute approximate distances with lookup tables."
+  },
+  {
+   "term": "DiskANN",
+   "zh": "PQ 码放内存、图和原始向量放 SSD 的图索引，单机能服务十亿点。",
+   "en": "A graph index with PQ codes in RAM and the graph plus full vectors on SSD, serving a billion points on one machine."
+  },
+  {
+   "term": "Tombstone",
+   "zh": "删除标记：数据不真删，只标「已删」，等合并时物理清除。",
+   "en": "A delete marker: the data isn't removed, just flagged, and physically dropped at merge time."
+  },
+  {
+   "term": "Selectivity",
+   "zh": "过滤条件放行的向量占全部的比例，越低越难。",
+   "en": "The fraction of vectors that pass a filter; the lower it is, the harder the search."
+  },
+  {
+   "term": "Scatter-gather",
+   "zh": "把查询发给所有相关 shard，再把各自的 top-k 归并成全局 top-k。",
+   "en": "Send the query to all relevant shards and merge their local top k into a global top k."
+  },
+  {
+   "term": "ef_search",
+   "zh": "HNSW 查询时候选队列的大小，是召回和延迟之间的旋钮。",
+   "en": "The candidate list size at HNSW query time; the knob between recall and latency."
+  },
+  {
+   "term": "Immutable segment",
+   "zh": "建好后只读的索引单元，写入靠新建段，清理靠合并。",
+   "en": "A read-only index unit; writes create new segments and cleanup happens by merging."
+  },
+  {
+   "term": "Rerank",
+   "zh": "先用压缩向量找较多候选，再用原始向量重算精确距离、取最终 top-k。",
+   "en": "Find more candidates with compressed vectors, then recompute exact distances with the originals to pick the final top k."
+  }
+ ],
+ "asks": [
+  {
+   "zh": "你们现在的向量检索，召回是怎么监控的？有没有对比精确 kNN 的抽样数据？",
+   "en": "How do you monitor recall today? Do you have sampled comparisons against exact kNN?"
+  },
+  {
+   "zh": "租户大小分布是怎样的？有没有少数几个巨型租户在带来大部分的写入和内存压力？",
+   "en": "What does your tenant size distribution look like, and do a few giant tenants drive most of the write and memory pressure?"
+  }
+ ]
+}

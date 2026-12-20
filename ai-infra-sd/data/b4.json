@@ -1,0 +1,758 @@
+{
+ "id": "b4",
+ "track": "agent",
+ "title": "Agent 记忆系统",
+ "subtitle": "短期压缩 · 长期记忆 · 写入时机 · 隐私删除",
+ "prompt_en": "Design the memory system for an assistant agent used by tens of millions of people. It should remember each user's preferences and past conversations across sessions, use that memory when it helps, and forget it when the user asks.",
+ "prompt_zh": "给一个面向千万用户的助手类 agent 设计记忆系统：要记住每个用户的偏好和过往对话，跨会话可用，相关时用上，用户要求时能删干净。",
+ "hook": "这题考的不是「会不会接一个向量库」。\n面试官想看三件事：\n\n1. 你知道记忆不是一个东西 —— 短期（当前会话的上下文怎么装得下）、长期（事实 / 事件 / 程序性）是两套问题，写入、检索、淘汰的规则都不一样。\n2. 你把「写错」当成第一风险 —— 记错比不记更糟：抽取会出错、旧信息会过期、敏感信息不该存、用户说删就得删干净（包括 embedding 和摘要里的派生信息）。\n3. 你会算账 —— 每轮往 prompt 里放多少条记忆、抽取一次花多少 token、一个用户的记忆为什么可以不用全局 ANN。\n\n所以整场的主线是：**写入要谨慎、检索要克制、删除要能证明。**",
+ "steps": [
+  {
+   "key": "req",
+   "zh": "开场先报路线：「我先对需求，再列实体和接口，画一下一轮对话怎么走，然后按功能一条条搭高层设计，最后挑几个点深挖。」\n\n### 功能需求（top 3）\n\n1. 用户在同一个会话里和 agent 聊，agent 不丢上下文，会话再长也不会因为窗口满了报错或失忆。\n2. agent 跨会话记住用户的偏好、事实和做过的事，**相关时**自然用上（「你上次说不吃辣」），不相关时不提。\n3. 用户能查看、纠正、删除自己的记忆；删除要删干净。\n\n**Out of scope**：agent 本身的推理和工具编排、企业知识库 RAG（那是公司的文档，不是用户的记忆）、多模态记忆（图片、语音）、跨用户的共享记忆。\n\n### 非功能需求（量化）\n\n1. **延迟**：记忆检索 + 上下文组装 p95 < 150ms（不含 LLM），对用户看到首个 token 的增量 < 200ms。\n2. **成本 / token**：每轮注入的长期记忆 ≤ 1,500 tokens；抽取 + 摘要的额外 LLM 成本 ≤ 主对话成本的 10%（这是目标假设，实测后调）。\n3. **正确性**：抽取出来的记忆人工抽检 precision ≥ 90%，**宁缺勿错**；无关时不提记忆（不该用就不用）。模型本身不确定，所以目标是「错了能发现、能改、能删」，不是「永不出错」。\n4. **隔离与隐私**：串读别人的记忆 = 0 次（零容忍）；用户删除后，线上 1 分钟内不可见，所有派生数据和备份 30 天内清完（假设的内部 SLA）。\n5. **可用性**：99.9%。记忆服务挂了，agent 仍然能无记忆地正常回答。\n\n**Out of scope**：跨 region 强一致；记忆的实时协同编辑。\n\n### 规模（先问，再报假设）\n\n- 注册用户 1,000 万，DAU 300 万，每人每天 2 个会话，每会话 8 轮 → 每天 4,800 万轮，平均约 560 轮/s，峰值按 3 倍约 1,700 轮/s。\n- 每个用户长期记忆平均 100 条，重度用户 2,000 条 → 全部约 10 亿条。\n- 估算先不做，到「检索要不要全局 ANN」和「抽取多久做一次」这两个决策点再算。",
+   "en": "I'll start with the route: requirements, core entities, the API, a quick walk through one conversation turn, then build the high-level design one functional requirement at a time, and finish with deep dives.\n\n**Functional.** One, a user chats with the agent in a session and the agent never loses the thread, even when the context window fills up. Two, the agent remembers preferences, facts and past events across sessions, and uses them when relevant, like \"you said you don't eat spicy food\", and stays quiet when not relevant. Three, the user can view, correct and delete their memories, and deletion has to really delete. Out of scope: the agent's reasoning and tool orchestration, enterprise knowledge-base RAG, multimodal memory, and memory shared across users.\n\n**Non-functional.** Latency: memory retrieval plus context assembly under 150 milliseconds at p95, excluding the LLM, so the first token is delayed by under 200 milliseconds. Cost: at most 1,500 tokens of long-term memory injected per turn, and extraction plus summarization costing no more than 10 percent of the main conversation, which is a target I'd tune after measuring. Correctness: at least 90 percent precision on audited extracted memories, and I prefer missing a memory to storing a wrong one. Since the model is uncertain, the goal is not never wrong, it's that wrong memories can be detected, corrected and deleted. Isolation and privacy: zero reads of another user's memory, and after a delete request the memory is invisible online within a minute, with derived data and backups cleared within 30 days, which is an internal SLA I'm assuming. Availability: three nines, and if the memory service is down the agent still answers without memory.\n\n**Scale.** I'll assume 10 million registered users, 3 million daily active, two sessions a day with eight turns each, so 48 million turns a day, about 560 a second on average and roughly 1,700 at peak. Average 100 long-term memories per user, up to 2,000 for heavy users, about a billion in total. I'll do the math when it changes a decision."
+  },
+  {
+   "key": "ent",
+   "zh": "初版，只列名词，字段到 HLD 落库的时候再补：\n\n- **User**：记忆的主人。所有记忆都按 user 分区，这是隔离的根。\n- **Session**：一次连续的对话，有开始和结束。\n- **Turn**：一轮对话（用户一句 + agent 一句，可能含工具调用）。\n- **Summary**：会话内滚动摘要，窗口装不下时代替旧的原文。\n- **Memory**：一条长期记忆，分三类：事实 / 偏好（semantic）、事件（episodic）、做事方式（procedural）。\n- **Memory Version**：同一条记忆的历史版本。「搬到上海了」是新版本，旧版本标记失效，不是再追加一条。\n- **Deletion Request**：一次删除请求，要追踪到每个存储都删完了。\n\nMemory Version 和 Deletion Request 是这题特有的。很多人把记忆当成「只增不减的一堆文本」，后一半深挖都是在补这个洞。",
+   "en": "Nouns only for now. User is the owner, and everything is partitioned by user, which is the root of isolation. Session is one continuous conversation. Turn is one exchange. Summary is the rolling summary inside a session that replaces old raw turns when the window fills up. Memory is one long-term item, of three kinds: facts and preferences, episodes, and procedures. Memory Version is the history of one memory: \"I moved to Shanghai\" creates a new version and invalidates the old one instead of appending a contradiction. And Deletion Request is a tracked job that must be confirmed in every store. The last two are specific to this problem. Many people treat memory as an append-only pile of text, and half of the deep dives are about fixing that."
+  },
+  {
+   "key": "api",
+   "zh": "```\nPOST   /v1/sessions                       -> 201 {session_id}\nPOST   /v1/sessions/{id}/turns            {content}   -> SSE: data: {delta} ... data: [DONE]\nPOST   /v1/sessions/{id}/end              -> 202       （触发异步抽取）\n\nGET    /v1/memories?kind=&q=              -> {items:[{id, kind, text, updated_at, source_session}]}\nPATCH  /v1/memories/{id}                  {text}       -> 新版本\nDELETE /v1/memories/{id}                  -> 202 {deletion_id}\nDELETE /v1/memories                       -> 202 {deletion_id}      （全部清空）\nGET    /v1/deletions/{deletion_id}        -> {status, stores:{...}}\nPOST   /v1/memories:remember              {text}       （「记住这个」）\n```\n\n几个要讲出来的点：\n\n- **user_id 从 token 取**，绝不从 body 或 query 里取。隔离从这里开始。\n- 发一轮对话是 **SSE**，和普通聊天一样；记忆的读写对调用方是透明的。\n- 会话结束是 **202**：抽取是异步长任务，不阻塞用户。\n- 记忆是**用户可见、可改、可删的资源**，不是黑盒。`source_session` 让用户能看到「你为什么记得这个」。\n- 删除是 **202 + 轮询**，因为要走完好几个存储（原文、向量、摘要、备份），`stores` 里每个存储一个状态。",
+   "en": "Sessions and turns are the conversation path: a turn streams back over server-sent events, and ending a session returns 202 because extraction is asynchronous. Memories are a first-class resource that the user can list, patch and delete, plus a remember endpoint for explicit \"remember this\". A few points. The user id comes from the token, never the body. Memories are visible and editable by the user, with a source session so they can see why the agent remembers something. And delete returns 202 with a deletion id, because it has to go through several stores, raw transcripts, vectors, summaries and backups, and the status endpoint shows each store separately."
+  },
+  {
+   "key": "flow",
+   "zh": "一轮对话在记忆系统里怎么走，后面所有取舍都挂在这几步上：\n\n1. **Agent 服务**：鉴权 → 拿到 user_id → 取出本会话的短期状态（滚动摘要 + 最近几轮原文）。\n2. **检索**：拿当前这句话（必要时先让小模型改写成查询）去查这个用户的长期记忆，打分取前几条，**总量受 token 预算限制**。\n3. **上下文组装**：system prompt + 长期记忆 + 会话摘要 + 最近原文 + 用户这句话，超预算就裁。\n4. **LLM 生成**：流式返回；本轮原文追加进会话缓存。\n5. **会话结束 / 空闲超时**：把整段对话丢进抽取队列。\n6. **异步抽取**：小模型抽出候选记忆 → 过滤敏感信息 → 和已有记忆比对（新增 / 更新 / 忽略）→ 写库 → 异步建索引。",
+   "en": "Here is one turn. The agent service authenticates, gets the user id, and loads short-term state: a rolling summary plus the last few raw turns. Retrieval queries this user's long-term memory with the current message, scores candidates, and takes the top few under a token budget. Context assembly puts together the system prompt, memories, summary, recent turns and the new message, trimming if over budget. The LLM streams the answer and the turn is appended to the session cache. When the session ends or goes idle, the transcript goes into an extraction queue. An asynchronous extractor uses a small model to propose candidate memories, filters sensitive content, compares them with existing memories to decide add, update or ignore, writes them, and builds the index in the background."
+  }
+ ],
+ "hld": [
+  {
+   "fr": "1) 用户在同一会话里聊，agent 不丢上下文",
+   "zh": "先搭最少的组件：\n\n用户 → **Agent 服务**（无状态）→ **上下文组装** → **LLM**。本会话的历史放在 **会话缓存**（Redis，key 是 session_id，TTL 比如 24 小时）：最近 N 轮原文 + 一份滚动摘要。\n\n难点只有一个：**窗口会满。**\n\n假设：模型上下文窗口够用，但我们每轮给对话历史的预算是 6k tokens（成本和延迟都要付钱）。\n用户聊了 40 轮，每轮 400 tokens，原文累计 16k —— 超了。\n这时要决定旧的那 10k 怎么办（见取舍卡）。\n\n我的选择是：**最近 6 轮留原文，更早的压成摘要，摘要里再保留少量关键原文**（用户的明确约束、数字、ID、代码片段）。\n原因是摘要会丢细节，而「细节」恰好是用户下一句最可能追问的东西：「你刚才说的那个订单号再给我一次」。\n\n摘要怎么更新：**滚动**，不是每次重写。每当原文区超了，把最老的几轮 + 现有摘要一起让小模型合并成新摘要。\n这是一次额外的 LLM 调用，所以要异步、要有 token 上限（比如摘要 ≤ 500 tokens），失败了就退回「截断最老的」，不能卡住这一轮。",
+   "en": "Minimum setup: the user talks to a stateless agent service, which assembles context and calls the LLM. Session history lives in a cache like Redis keyed by session id with a TTL of, say, 24 hours: the last N raw turns plus a rolling summary.\n\nThe only hard part is that the window fills up. Say we budget 6k tokens of history per turn because tokens cost money and latency. After 40 turns at 400 tokens each we have 16k, over budget, so we must decide what happens to the old 10k.\n\nMy choice is to keep the last six turns verbatim, compress older turns into a summary, and let the summary carry a few key verbatim items: explicit user constraints, numbers, ids, code snippets. Summaries lose detail, and detail is exactly what the next question is likely to ask about, like \"give me that order number again\".\n\nThe summary is rolling, not rewritten each time. When the raw area overflows, a small model merges the oldest turns with the current summary. That's an extra LLM call, so it's asynchronous with a token cap, say 500 tokens, and if it fails we fall back to truncating the oldest turns rather than blocking the turn.",
+   "add": [
+    "client",
+    "agent",
+    "ctx",
+    "llm",
+    "stm"
+   ],
+   "edges": [
+    "client>agent:SSE",
+    "agent>ctx",
+    "ctx>llm",
+    "ctx>stm:摘要+近几轮",
+    "agent>stm:追加本轮"
+   ],
+   "choices": [
+    "c_window"
+   ]
+  },
+  {
+   "fr": "2) agent 跨会话记住偏好和事实，相关时用上",
+   "zh": "加两条路：**写入路径**和**读取路径**。\n\n**写入（异步，不在用户等待的路径上）**\n- 会话结束或空闲 10 分钟，Agent 服务把对话发到 **抽取队列**（Kafka），原文同时存进 **对话归档**（对象存储，带 user_id 前缀）。\n- **记忆抽取器**消费队列，用小模型把对话变成候选记忆，格式固定：`{kind, text, evidence_turn_ids, confidence}`。\n- 过 **写入过滤**（敏感信息、置信度太低的丢掉）。\n- 写进 **记忆库**（Postgres，按 user_id 分片），再异步建索引到 **混合索引**（向量 + BM25 关键词）。\n\n**读取（同步，在延迟预算里）**\n- Agent 服务调 **检索服务**，只查这个 user_id 的分区，返回前几条。\n- 上下文组装把它们放进 prompt。\n\n**记忆库里每条记忆要写的字段**：`user_id`、`kind`（fact / preference / episode / procedure）、`text`、`evidence`（来自哪个 session 的哪几轮）、`confidence`、`importance`、`valid_from`、`valid_to`、`version`、`created_at`、`last_used_at`。\n这些字段支撑了后面所有深挖：`valid_to` 做更新，`importance + last_used_at` 做打分和遗忘，`evidence` 做溯源和删除。\n\n写入时机和分类怎么存，是这一步的两个关键选择（见取舍卡）。",
+   "en": "Two new paths. The write path is asynchronous and off the user's critical path. When a session ends or goes idle for ten minutes, the agent service publishes the transcript to an extraction queue like Kafka and archives the raw text in object storage under a user prefix. The extractor consumes it and uses a small model to produce candidate memories in a fixed shape: kind, text, evidence turn ids and confidence. A write filter drops sensitive or low-confidence candidates. Survivors go into the memory store, a Postgres sharded by user id, and are indexed asynchronously into a hybrid index with vectors and keyword search.\n\nThe read path is synchronous and inside the latency budget. The agent calls the retrieval service, which queries only this user's partition and returns the top few memories, and context assembly puts them in the prompt.\n\nFields on each memory row: user id, kind, text, evidence pointing to session and turns, confidence, importance, valid from, valid to, version, created at and last used at. Those fields drive the deep dives: valid to handles updates, importance and last used handle scoring and forgetting, and evidence handles provenance and deletion. Write timing and how to store each kind are the two key choices here.",
+   "add": [
+    "extq",
+    "ext",
+    "pol",
+    "mstore",
+    "idx",
+    "ret",
+    "arch"
+   ],
+   "edges": [
+    "agent>extq:会话结束",
+    "agent>arch:原文归档",
+    "extq>ext",
+    "ext>pol",
+    "pol>mstore:通过才写",
+    "mstore>idx:异步建索引",
+    "ctx>ret:查记忆",
+    "ret>idx",
+    "ret>mstore:取全文"
+   ],
+   "choices": [
+    "c_write",
+    "c_kind"
+   ]
+  },
+  {
+   "fr": "3) 用户能查看、纠正、删除自己的记忆",
+   "zh": "加一个 **删除服务**，和一个原则：**记忆是用户的数据，不是我们的缓存。**\n\n查看和纠正：走 `GET / PATCH /v1/memories`。纠正不是原地改，是**新版本** —— 旧版本 `valid_to` 置为现在，新版本 `valid_from` = 现在。这样也能回答「你以前记的是什么」，并且审计查得到。\n\n冲突和更新也在这一步讲清楚。\n假设：三月用户说「我住北京」，记成 `{key: 居住地, text: 北京}`。十月说「我搬到上海了」。\n- 如果只追加：库里同时有北京和上海，检索时两条都命中，模型一个说北京一个说上海。\n- 正确做法：抽取器抽到「居住地=上海」时，先在这个用户的记忆里按 `key + 向量相似度` 找同一件事的旧记忆，找到就走**更新**：旧版本失效、新版本生效。\n- 拿不准是更新还是并存时（「我喜欢川菜」和「我最近在吃素」），保留两条并标低置信度，等下次再被提到时确认，不要自作主张覆盖。\n\n**敏感信息不入记忆**：写入过滤里放一层规则 + 小模型分类：身份证号、银行卡、密码、健康 / 宗教 / 性取向这类类别，默认不存；用户显式说「记住这个」也要先提示一下再存（见取舍卡）。\n\n删除服务本身怎么做，放到深挖里讲，因为它要碰每一个存储。",
+   "en": "Add a delete service and one principle: memory is the user's data, not our cache.\n\nViewing and correcting go through the memories endpoints. A correction is not an in-place edit but a new version: the old version gets a valid-to of now and the new one starts now. That also answers \"what did you remember before\", and audit can see it.\n\nConflicts and updates belong here too. Say in March the user said \"I live in Beijing\", stored as key residence, text Beijing. In October they say \"I moved to Shanghai\". If we only append, both match at retrieval and the model flips between them. The right way: when the extractor produces residence equals Shanghai, it first looks in this user's memories for the same thing by key plus vector similarity, and if found it performs an update: old version invalid, new version valid. When it's unclear whether it's an update or coexistence, like \"I like Sichuan food\" and \"I've been eating vegetarian lately\", keep both with low confidence and confirm next time it comes up, instead of overwriting on a guess.\n\nSensitive data stays out: the write filter uses rules plus a small classifier for ID numbers, card numbers, passwords, and categories like health, religion and sexual orientation, which are off by default. Even an explicit \"remember this\" gets a prompt first. The delete service itself I'll cover in a deep dive, because it touches every store.",
+   "add": [
+    "del"
+   ],
+   "edges": [
+    "del>mstore:tombstone"
+   ],
+   "choices": [
+    "c_conflict",
+    "c_sensitive"
+   ]
+  }
+ ],
+ "dives": [
+  {
+   "nfr": "延迟（检索 + 组装 p95 < 150ms）",
+   "focus": [
+    "ret",
+    "idx",
+    "mstore"
+   ],
+   "q": "记忆那么多，每轮怎么 150ms 内捞出对的几条？这里真的需要向量库吗？",
+   "zh": "**先算：检索的范围是「一个用户」，不是 10 亿条**\n\n假设：平均 100 条，重度 2,000 条。1,024 维向量，一条约 2–4 KB。\n一个用户的全部向量 = 2,000 × 4 KB = 8 MB。把它们读出来暴力算 cosine，2,000 × 1,024 次乘加，几百万次运算，**不到 1ms**。\n\n所以**反过来问一句：这里真的需要全局 ANN 吗？**\n- 全局 HNSW 加 `user_id = X` 的过滤，过滤条件极窄（万分之一），图索引上做过滤搜索，要么凑不够 top-k，要么为了凑够去扫很多节点，延迟和召回都不稳。\n- 更对的形状：**分区键 = user_id**，每个用户一个小分区，分区内暴力或小索引。10 亿条是总量，不是任何一次查询的搜索空间。\n- 向量库还是要的（存储、更新、分片），但选型标准是「按 user 分区的读取 + 过滤」，不是「全局 ANN 召回」。\n\n**打分：向量 + 关键词 + 时间 + 重要性**\n- 向量检索抓语义（「忌口」↔「不吃辣」），关键词（BM25）抓专名和 ID（「订单 A123」「Kubernetes」）。两路各取前 20，用 **RRF**（Reciprocal Rank Fusion，k=60）合并，不用调两种分数的量纲。\n- 再乘上时间衰减和重要性：`score = rrf × recency(last_used_at) × importance`。思路来自 Generative Agents 的 recency / importance / relevance 三项打分。\n- 衰减按 kind 区分：「对花生过敏」这类事实不衰减；「上周在找房子」这类事件衰减快。\n\n**放多少条进 prompt**\n- 不是越多越好。无关记忆会让模型硬去用它（「你不是喜欢川菜吗」），还吃 token。\n- 做法：按分数排序，贪心装到 1,500 tokens 的预算为止，**同时设一个相对分数门槛**，低于第一名的一半就不放。没有相关记忆就放 0 条。\n- 查询怎么构造：直接用用户这句话，往往太短（「那就这样吧」）。拼上最近 2 轮，或者让小模型改写，但改写要 +100ms 左右，所以只在句子太短 / 指代不清时才做（假设，要实测）。\n\n**监控（怎么知道它正常、慢在哪）**\n- 分段打点：查询改写 / 向量 / BM25 / 合并 / 取全文，各自 p50 / p95。\n- 每轮记录 `injected_count`、`injected_tokens`、「被模型实际用到的记忆比例」（后者靠评测，见深挖 3）。\n- 告警：检索 p95 > 150ms 持续 5 分钟；注入 0 条的比例突然变化（往往是索引落后或 user 分区丢了）。",
+   "en": "First the math: retrieval is scoped to one user, not a billion rows. Say a user has 100 memories on average and 2,000 at the heavy end, with 1,024-dimensional vectors at 2 to 4 kilobytes each. All of a heavy user's vectors are about 8 megabytes, and a brute-force cosine over 2,000 vectors is a couple of million multiply-adds, under a millisecond.\n\nSo the senior question: do we need a global ANN index at all? Running HNSW with a user-id filter that matches one in ten thousand rows is a known weak spot: graph search with a very selective filter either returns fewer than k results or walks many nodes to find enough, so latency and recall get unstable. The better shape is a partition key of user id, with brute force or a tiny index inside each partition. A billion is the total size, not the search space of any query. We still need a store for sharding and updates, but we choose it for partitioned reads with filters, not for global recall.\n\nScoring: vector search catches meaning, like dietary restriction versus no spicy food, and BM25 catches names and ids, like an order number. Take the top 20 from each and merge with reciprocal rank fusion, k equals 60, so we don't need to reconcile score scales. Then multiply by recency and importance, an idea from the Generative Agents paper. Decay depends on kind: an allergy doesn't decay, \"looking for an apartment last week\" decays fast.\n\nHow many go into the prompt? Not as many as possible. Irrelevant memories make the model force them into the answer and cost tokens. Sort by score, fill greedily up to 1,500 tokens, and also apply a relative cutoff: drop anything below half the top score. Zero relevant memories means inject zero. For the query, the raw message can be too short, like \"okay, go with that\", so I'd append the last two turns, or rewrite it with a small model only when the message is short or ambiguous, since rewriting adds around 100 milliseconds, which is an assumption to measure.\n\nMonitoring: timing per stage, rewrite, vector, keyword, merge, fetch, each with p50 and p95; injected count and tokens per turn; and alerts when retrieval p95 passes 150 milliseconds for five minutes, or when the share of turns with zero injected memories suddenly shifts, which usually means a stale index or a lost partition.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_retrieve"
+   ]
+  },
+  {
+   "nfr": "成本 / token",
+   "focus": [
+    "ctx",
+    "ext",
+    "llm"
+   ],
+   "q": "抽取、摘要、注入都要花 token，怎么把额外成本压在主对话的 10% 以内？",
+   "zh": "**先算三笔账**（假设：每会话 8 轮、约 3k tokens 的对话）\n\n1. **注入**：每轮多 1,500 tokens 的 prompt。1,700 轮/s 峰值 × 1,500 = 约 250 万 tokens/s 额外输入。这是最大的一笔，因为**每一轮都付**。\n2. **会话摘要**：每次窗口溢出才触发，每次输入约 2k、输出 500。\n3. **抽取**：\n   - 会话结束一次：输入 3k + 已有相关记忆 500，输出 300。每天 600 万次，约 70 次/s。\n   - 每轮都抽：调用次数是 8 倍，约 560 次/s，还得把每轮前面的上下文重复送一遍。\n\n**最大杠杆是注入，不是抽取**\n- 注入设**硬上限**（1,500 tokens）+ **相对门槛**（深挖 1），大多数「你好」「谢谢」类轮次是 0 条。\n- 稳定的那部分（用户画像摘要：姓名偏好、固定设置，200–300 tokens）放在 prompt **最前面**，利用 provider 的 prompt caching / 前缀缓存：同一用户连续几轮前缀不变，命中后输入成本和延迟都降。**易变的检索结果放后面**，否则每轮前缀都变，缓存废了。\n- 抽取用小模型 + 结构化输出，不用主模型。\n\n**单任务 token 上限（agent 特有）**\n- 记忆也可以是 agent 的**工具**（`memory_search`）而不是每轮自动注入：模型自己决定查不查。好处是省 token，坏处是模型可能该查不查、或者反复查。\n- 所以要有预算：**一轮里 memory 工具最多调 2 次**，总预算用完就停，返回「已达上限」让模型用现有信息回答。这是防死循环的最简单办法。\n- 默认走**自动注入 + 小预算**，工具只留给「需要深挖旧事」（「我们去年聊过的那个方案」）这种场景。\n\n**抽取的成本控制**\n- 短会话（< 3 轮）、纯问答没有个人信息的，先用一个便宜的规则 / 小分类器判断「值不值得抽」，不值得就不调大模型。\n- 批处理：队列里攒几个同用户的会话一起抽，共享已有记忆作为上下文。\n\n**监控**：按 user 分层看「记忆相关 token / 主对话 token」的比例，P95 用户的比例；某个用户异常高通常是他的记忆里有一堆重复的垃圾。",
+   "en": "Three cost lines, with assumptions: eight turns and about 3k tokens of conversation per session.\n\nInjection adds up to 1,500 prompt tokens per turn. At 1,700 turns a second at peak that's about 2.5 million extra input tokens a second, and it's the biggest line because it's paid every turn. Session summarization only fires when the window overflows, roughly 2k in and 500 out each time. Extraction at session end is about 3k plus 500 tokens of related memories in and 300 out, six million times a day, about 70 a second. Extracting every turn is eight times as many calls, about 560 a second, and each repeats the earlier context.\n\nSo the biggest lever is injection, not extraction. Put a hard cap of 1,500 tokens and a relative cutoff, so greetings and thank-yous inject zero. Keep the stable part, a short profile summary of 200 to 300 tokens, at the very front of the prompt to benefit from the provider's prompt or prefix caching, since consecutive turns for one user share that prefix. Volatile retrieved memories go after it, otherwise the prefix changes every turn and the cache is wasted. Use a small model with structured output for extraction.\n\nThe agent-specific part is the per-task token budget. Memory can also be a tool, memory search, where the model decides whether to look up. That saves tokens, but the model may skip it when it should look, or call it repeatedly. So a turn gets at most two memory tool calls, and when the budget is gone the tool returns \"limit reached\" and the model answers with what it has. That's the simplest loop guard. My default is automatic injection with a small budget, and the tool only for digging into old events, like \"that plan we discussed last year\".\n\nFor extraction cost, a cheap rule or classifier first decides whether a session is worth extracting: very short sessions or pure Q and A with no personal information skip the large model. And we can batch several sessions of the same user so they share the existing-memory context.\n\nMonitoring: memory tokens as a share of main conversation tokens, looked at at p95 across users. A user with an abnormally high ratio usually has a pile of duplicated junk in their memory.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_budget"
+   ]
+  },
+  {
+   "nfr": "正确性（宁缺勿错）",
+   "focus": [
+    "ext",
+    "pol",
+    "mstore"
+   ],
+   "q": "抽取出来的记忆是错的怎么办？怎么评测「记得对不对」和「该不该用」？",
+   "zh": "**为什么会错**：抽取本身是 LLM 在猜。常见三种：\n- **张冠李戴**：用户说「我同事喜欢爬山」，记成了「用户喜欢爬山」。\n- **一次性说法当成长期事实**：「今天想吃火锅」变成「喜欢火锅」。\n- **幻觉**：对话里根本没说，模型补出来的。\n\n**抽取这一步怎么压错误**（成本从低到高）：\n1. **强制带证据**：每条候选必须给出 `evidence_turn_ids`，并引用原句；校验层检查引用的句子真的在对话里。没有证据的直接丢。这一条几乎免费，能挡掉大部分幻觉。\n2. **主语检查**：prompt 里明确「只记录用户本人的信息」；对第三人称有专门的字段。\n3. **置信度 + 类型**：一次性说法标成 episode（带时间）而不是 preference；置信度低的先存「待确认」，在后续对话里被再次印证才升级。\n4. **二次校验**：对重要或会影响决策的类别（地址、饮食禁忌、工作），用另一次 LLM 调用做 yes / no 判断：「这条记忆能被这段原文直接支持吗？」。多花一次调用，只给高价值的条目。\n\n**模型用错记忆**同样是错：用户问一个通用问题，模型硬扯上「你不是喜欢川菜吗」。所以评测要分两个方向。\n\n**评测（记得对不对 / 该不该用）**\n- **离线集**：公开的长期对话记忆基准有 LoCoMo、LongMemEval（后者按信息抽取、多会话推理、知识更新、时序推理、拒答五类能力出题），拿来对照方法；但**主力还是自建集**：从脱敏的真实对话里标注「应该记住什么」「后面哪一句应该用到它」「哪些轮次不该用」。\n- **抽取评测**：precision（记下的有多少是对的）优先于 recall（该记的有多少记了）。目标 precision ≥ 90%。\n- **使用评测**：构造三类用例 —— 该用而用了、该用而没用、不该用而用了（最伤用户体验）。最后一类要单独成指标。\n- **知识更新用例**：搬家后问「我住哪」，答旧地址就是 fail。\n- LLM judge 做自动打分，要先拿人工标注校准，见 b7。\n\n**线上信号**：用户在记忆管理页纠正 / 删除的比例（这是最硬的「记错了」信号）、对话里出现「不对 / 我没说过」的比例。这两个也是回流进评测集的来源。\n\n**什么时候转人工**：用户明确投诉「你记错了 / 你为什么知道这个」时，不让 agent 自己辩解，直接给记忆管理入口和删除按钮；涉及敏感类别被误存，进人工复核队列，并抽查同批抽取器输出。",
+   "en": "Why extraction is wrong: it's an LLM guessing. Three common failures: misattribution, where the user says \"my coworker likes hiking\" and it's stored as the user's preference; a one-off statement turned into a lasting fact, \"I want hotpot today\" becoming \"likes hotpot\"; and hallucination, where the model invents something that was never said.\n\nReducing errors at extraction, cheapest first. Require evidence: each candidate must cite turn ids and quote the original sentence, and a validator checks the quote really exists in the transcript. No evidence, dropped. That's nearly free and kills most hallucinations. Check the subject: the prompt says to record only facts about the user themself, with separate handling for third parties. Use confidence and type: one-off statements become episodes with a date rather than preferences, and low-confidence items are stored as pending and promoted only when confirmed later. And for high-impact categories like address, dietary restrictions or job, run a second yes-or-no check with another LLM call: does this passage directly support this memory? That costs an extra call, so only for high-value items.\n\nThe model using a memory wrongly is also an error, like forcing in \"you like Sichuan food\" on an unrelated question. So evaluation has two directions. Offline, public benchmarks like LoCoMo and LongMemEval, the latter covering information extraction, multi-session reasoning, knowledge updates, temporal reasoning and abstention, are good for comparing approaches, but the main set is our own: anonymized real conversations labeled with what should be remembered, which later turn should use it, and which turns should not. For extraction I optimize precision over recall, target at least 90 percent. For usage I build three kinds of cases: used when it should be, missed when it should be used, and used when it should not be, the last being the most damaging, tracked as its own metric. Plus knowledge-update cases: after the user moves, asking where they live and answering the old city is a fail. An LLM judge does the scoring after calibration against human labels, which I'd cover in the observability design.\n\nOnline signals: the rate of users correcting or deleting memories in the management page, the hardest \"wrong memory\" signal, and the rate of messages like \"that's not right, I never said that\". Both feed back into the eval set. For human handoff: when a user complains that the agent remembered something wrong or knows something it shouldn't, the agent doesn't argue, it points to the memory management page and delete button, and a wrongly stored sensitive memory goes to a human review queue, with a spot check of that extractor batch.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_extract",
+    "c_eval"
+   ]
+  },
+  {
+   "nfr": "隔离",
+   "focus": [
+    "ret",
+    "idx",
+    "mstore"
+   ],
+   "q": "检索时怎么保证绝不捞到别人的记忆？",
+   "zh": "**为什么这条要零容忍**：串读别人的记忆，不是体验问题，是数据泄露事故。而且它很隐蔽 —— 模型会很自然地把别人的偏好说出来，没有报错。\n\n**最常见的出事方式**\n- 检索服务的函数签名是 `search(query, top_k)`，user_id 靠调用方「记得」加过滤条件。某个新代码路径忘了加。\n- 向量库的 metadata 过滤写在 post-filter：先全局取前 100，再按 user 过滤，不仅召回差，还让别人的数据进入了内存里的候选集。\n- 缓存的 key 没带 user_id：`cache[query]` 让 A 问过的「推荐餐厅」结果被 B 命中。\n- 多租户（B 端客户）下 tenant_id 和 user_id 混着用，只过滤了其中一个。\n\n**分层防护**（不要只靠一层）\n1. **接口不让你忘**：检索 SDK 的入口只接受一个 `Scope(tenant_id, user_id)` 对象，**从 token 里解析出来**，业务代码构造不了别的 scope，也没有「不带 scope 的查询」这个方法。\n2. **存储层物理隔离**：分区键 = (tenant_id, user_id)；Postgres 用 Row Level Security 强制每个查询带 `user_id = current_setting(...)`；向量按 user 分区（深挖 1），查询天然只在这个分区里，不是「查全局再过滤」。\n3. **缓存键**：所有缓存 key 以 `tenant:user:` 开头，用封装好的 cache 客户端，不允许直接拼 key。\n4. **加密**：按租户 / 用户的数据密钥加密静态数据，删除密钥就是「密码学删除」（深挖 5 会用到）。\n5. **输出侧兜底**：每条被注入 prompt 的记忆，注入前再校验一次 `memory.user_id == scope.user_id`，不一致直接丢并报警。这是「纵深防御」：前面都对的话它永远不触发。\n\n**怎么验证这个「零」是真的**（没失败 ≠ 没测到）\n- **金丝雀测试**：每天在线上给两个测试用户 A、B 各写一条独特的「金丝雀」记忆（一串随机字符），然后以 B 的身份用各种方式（直接问、改写查询、同 query 缓存）尝试检索，断言永远拿不到 A 的金丝雀。这个测试必须先证明它是活的：故意关掉一层过滤，它必须变红。\n- 输出侧兜底的触发次数是告警指标，期望值 0，任何一次都是 P0。\n\n**转人工**：只要兜底触发过一次，就自动冻结相关代码路径的发布，安全团队介入。",
+   "en": "Why zero tolerance: reading another user's memory is not a UX bug, it's a data breach, and it's quiet. The model happily states someone else's preference and nothing errors.\n\nTypical ways it happens. A search function with the signature query and top k, relying on callers to remember the user filter, and one new code path forgets. A post-filter: take the global top 100, then filter by user, which hurts recall and also pulls other users' data into the candidate set in memory. A cache key without the user id, so user B hits the cached answer of user A's \"recommend a restaurant\". Or in a multi-tenant setting, filtering by user id but not tenant id.\n\nSo defend in layers. First, make it impossible to forget: the retrieval SDK only accepts a Scope object of tenant and user, parsed from the token, with no method for an unscoped query. Second, physical isolation in storage: partition key of tenant and user, Postgres row-level security enforcing the user predicate, vectors partitioned per user as in the previous dive, so a query only ever touches that partition instead of searching globally and filtering. Third, cache keys always begin with tenant and user through a wrapper client that doesn't allow hand-built keys. Fourth, encrypt at rest with per-user or per-tenant data keys, which also gives us cryptographic deletion. Fifth, an output-side check: before a memory is injected into a prompt, verify its user id equals the scope's user id, drop and alert if not. That's defense in depth, and if everything upstream is right it never fires.\n\nHow do I know the zero is real? Absence of failures is not coverage. A daily canary test writes a unique random-string memory for test user A and another for B in production, then tries as B to retrieve A's canary every way we can: asking directly, rephrasing, hitting the same cached query. It must never succeed. And first I prove the test is alive: deliberately disable one layer of filtering and check that it turns red. The output-side check's trigger count is an alert metric with an expected value of zero, and any hit is a P0. On a hit we freeze releases for that code path and involve the security team.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_tenant"
+   ]
+  },
+  {
+   "nfr": "隐私删除（删干净）",
+   "focus": [
+    "del",
+    "mstore",
+    "idx",
+    "arch"
+   ],
+   "q": "用户点了「删除我的记忆」，怎么证明真的删干净了？旧的和过期的又怎么处理？",
+   "zh": "**先列「一条记忆在哪些地方留了痕迹」** —— 这是答这题的第一步：\n1. **记忆库**的行（含历史版本）。\n2. **向量索引**里的 embedding（embedding 不是匿名的，能被反演出大量原文信息，要当原文对待）。\n3. **关键词索引**里的分词。\n4. **对话归档**里的原始对话（对象存储）。\n5. **会话缓存**里的滚动摘要和近几轮原文。\n6. **摘要里的派生信息**：会话摘要、用户画像摘要里已经把这条信息融进去了。\n7. **抽取队列**里还没消费的消息、日志、评测集 / 训练样本里的拷贝。\n8. **备份和快照**。\n9. LLM provider 那边的数据：合同里是否零留存，要写进数据合规。\n\n**做法：删除是一个有状态的任务，不是一条 DELETE**\n1. `DELETE /v1/memories/{id}` 先在记忆库写一条 **tombstone**（墓碑）并让检索层**立刻**过滤掉 —— 线上一分钟内不可见，这是承诺的第一档。\n2. 删除服务把任务拆成每个存储一步，写进任务表 `deletion(id, user, scope, store, status)`，各自幂等重试，直到都 `done`。`GET /v1/deletions/{id}` 就是这张表。\n3. **派生信息**最难：用户画像摘要里融进了「他住上海」。做法是**把摘要当成可重新生成的视图**：删除后，用剩下的记忆重新生成画像摘要，而不是在文本里「抠掉一句」。会话摘要同理：对被删记忆的 `evidence` 对应的会话，摘要重生成或整体丢弃。**这也是 `evidence` 字段存在的理由 —— 没有溯源就没法精确删派生物。**\n4. **备份**：不可能逐条去改快照。两种做法：快照保留期 ≤ 30 天，到期自然消失，并且恢复流程里必须先重放「删除日志」；或者用数据密钥加密，用户删除 = 销毁该用户的密钥（密码学删除）。承诺里写清楚「备份 30 天内清完」。\n5. **证明**：删完后跑一次**对账**：用这个 user 的金丝雀 / 之前记下的几条 id，到每个存储里查，必须查不到，结果记进任务表。公开层面，GDPR 第 17 条是删除权，第 12 条要求在一个月内答复。\n\n**什么时候不该存**：最彻底的删除是没存。敏感类别默认不入库（HLD 第 3 步），用户说「别记这个」要在当前会话里立刻生效、并且连抽取也跳过。\n\n**遗忘与过期（不是用户要求的那种）**\n- **TTL 按类型**：事件类 90 天后降权、一年后归档；偏好类一年内没被用到降权；事实类（过敏）不过期但要定期确认。\n- **打分遗忘**：`importance × recency × 使用频率` 低于阈值的，先降权出检索，再转冷存，最后删。每周跑一次离线任务。\n- **合并**：重复的、相似的记忆合并成一条（「爱喝美式」说过十次），减少噪声，也节省检索和 token。\n- 但过期**也是删除的一种**：同样要走完每个存储，不能只在记忆库里删。\n\n**监控**：删除任务 p95 完成时间、卡住的任务（某个 store 失败超过 N 次）、对账失败数（期望 0）。",
+   "en": "First list every place a memory leaves a trace, because that's step one of the answer. The memory store rows including old versions. The embedding in the vector index, which is not anonymous, since embeddings can leak a lot of the source text, so treat it like the text. Tokens in the keyword index. The raw transcript in the archive. The session cache with its rolling summary and recent turns. Derived information in summaries, where the fact has already been folded into the session summary or the user profile summary. Unconsumed messages in the extraction queue, logs, and copies in eval or training sets. Backups and snapshots. And data at the LLM provider, where the contract should say zero retention, which belongs in the compliance story.\n\nDeletion is a stateful job, not one DELETE. The call first writes a tombstone and the retrieval layer filters on it immediately, so the memory is invisible online within a minute, the first tier of the promise. The delete service then splits the job per store in a task table, user, scope, store, status, with idempotent retries until every store says done. The status endpoint just reads that table.\n\nDerived data is the hardest. Treat summaries as regenerable views: after a delete, regenerate the profile summary from the remaining memories instead of trying to scrub one sentence out of text. For session summaries, regenerate or drop those that match the deleted memory's evidence. That's why the evidence field exists: without provenance we can't precisely delete derived data.\n\nBackups: we can't edit snapshots item by item. Either keep snapshots at most 30 days and require that any restore first replays the deletion log, or encrypt with per-user data keys and destroy the key, which is cryptographic deletion. The promise says backups are cleared within 30 days. Then prove it: after the job, run a reconciliation that queries every store for that user's remembered ids and expects nothing, and record the result. For public context, GDPR Article 17 is the right to erasure and Article 12 asks for a response within one month.\n\nThe cleanest deletion is not storing: sensitive categories are off by default, and when a user says \"don't remember this\", it takes effect in the current session and extraction skips it too.\n\nForgetting not requested by the user: TTL by kind, so events decay after 90 days and archive after a year, preferences decay if unused for a year, and facts like allergies don't expire but get periodically reconfirmed. A weekly offline job scores importance times recency times usage, then demotes below a threshold out of retrieval, then moves to cold storage, then deletes. Duplicates get merged, since saying \"I like Americano\" ten times should be one memory. But expiry is also a deletion and must go through every store, not just the memory table. Monitor deletion job p95 completion time, stuck jobs where one store has failed repeatedly, and reconciliation failures, expected at zero.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_delete",
+    "c_forget"
+   ]
+  },
+  {
+   "nfr": "可用性",
+   "focus": [
+    "agent",
+    "ret",
+    "extq"
+   ],
+   "q": "记忆服务慢了或挂了，agent 怎么办？工具失败怎么喂回模型？",
+   "zh": "**原则：记忆是增强，不是依赖。** 记忆服务挂了，agent 应该变「笨一点」，不是「不可用」。\n\n**同步读路径**\n- 检索设**硬超时 300ms**（比 150ms 的 p95 宽一档），超时 **不重试**：重试只会在服务已经慢的时候再加压，并且用户在等。\n- 超时或失败 → 本轮按「无长期记忆」继续，只用会话内上下文。同时记一次降级指标。\n- **熔断**：连续失败率超阈值就短时间内直接跳过检索，不再每轮等 300ms，定期放一个探测请求。\n- 会话缓存（Redis）挂了：退回到客户端每轮带上最近几轮原文（或从对话归档里取），摘要丢了就重新生成。\n\n**记忆作为工具时，失败怎么喂回模型**（agent 特有）\n- 工具返回**结构化的错误**，不是异常：`{\"status\":\"unavailable\",\"note\":\"记忆服务暂时不可用，请不要假设用户的偏好，按通用方式回答；需要时向用户询问\"}`。\n- 关键是告诉模型**别编**：不能因为查不到就说「我记得你喜欢……」。system prompt 里明确「查询失败 ≠ 没有这条记忆」。\n- 一轮内工具调用次数、总耗时都有上限（深挖 2），超了就停止调用，直接回答。\n\n**异步写路径**\n- 抽取队列（Kafka）堆积 = 记忆变新鲜得慢，用户感知是「刚说的事下一次对话还没记住」。\n- 抽取器失败：重试 3 次，指数退避，之后进**死信队列**，人工或定时任务处理。抽取是幂等的（用 `session_id + 抽取版本` 去重），重放不产生重复记忆。\n- 积压时的降级：**优先处理活跃用户和短会话**，长会话 / 低价值的往后排；告警看 `队列延迟 p95`，不看 CPU。\n\n**写入失败不能丢**：对话归档（对象存储）先写，抽取是从归档读的。队列丢了可以从归档重建。\n\n**什么时候转人工**\n- 抽取器的死信队列里同一类错误持续增长（比如新版 prompt 导致输出格式坏了）→ 值班人员。\n- 用户反馈记错且涉及敏感类别（深挖 3）→ 复核队列。\n- 其它的靠降级自己兜住，不需要人。\n\n**监控**：降级率（无记忆回答的比例）、检索超时率、队列延迟 p95、死信数、抽取失败率。降级率的基线要有，否则「一直在降级」看不出来。",
+   "en": "The principle: memory is an enhancement, not a dependency. If the memory service dies, the agent should get a bit dumber, not unavailable.\n\nOn the synchronous read path, retrieval has a hard timeout of 300 milliseconds, one notch above the 150 millisecond p95, and no retry on timeout: retrying piles load on a service that is already slow while the user is waiting. On timeout or error, the turn continues without long-term memory, using only session context, and we count a degradation. A circuit breaker skips retrieval after a high failure rate so we don't wait 300 milliseconds every turn, with periodic probes. If the session cache is down, we fall back to the client sending recent turns or reading from the archive, and the summary is regenerated.\n\nWhen memory is a tool, the failure goes back to the model as structured data, not an exception: a status of unavailable and a note saying the memory service is temporarily down, don't assume the user's preferences, answer generally, ask if needed. The key is to tell the model not to invent: a failed lookup is not the same as no such memory, so it must never say \"I remember you like\" after a failure. Calls per turn and total time are capped, as in the cost dive, so once the cap is hit it stops calling and answers.\n\nOn the asynchronous write path, queue backlog means memory gets fresh slowly: the user says something and the next conversation hasn't picked it up yet. Extractor failures retry three times with exponential backoff and then go to a dead-letter queue. Extraction is idempotent, deduplicated by session id plus extraction version, so replays don't create duplicates. During a backlog, process active users and short sessions first and alert on queue lag at p95, not CPU. Nothing is lost because the archive is written first and extraction reads from it, so a lost queue can be rebuilt.\n\nWhen do we hand off to a human? When a dead-letter queue keeps growing with the same error class, like a new prompt version breaking the output format, that goes to on-call. When a user reports a wrong memory in a sensitive category, that goes to review. Everything else degrades on its own. For monitoring: degradation rate, meaning the share of answers given without memory, retrieval timeout rate, queue lag p95, dead-letter count and extraction failure rate. The degradation rate needs a baseline, otherwise \"always degraded\" is invisible.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_degrade"
+   ]
+  }
+ ],
+ "final": {
+  "zh": "**终版**：用户 → Agent 服务（鉴权出 scope）→ 上下文组装（system + 稳定画像在前、检索到的记忆在后，受 1,500 tokens 预算和相对门槛约束）→ LLM。会话内：Redis 里放最近 6 轮原文 + 滚动摘要（带关键原文）。会话结束 → 对话归档 + 抽取队列 → 抽取器（小模型，必须带证据）→ 写入过滤（敏感 / 低置信度丢弃）→ 记忆库（按 user 分区，版本化，`valid_to` 表示失效）→ 混合索引（向量 + BM25，按 user 分区）。检索 = 单用户分区内 RRF 合并，再乘时间和重要性。删除服务走 tombstone → 每个存储一步 → 派生摘要重生成 → 备份靠 30 天保留或密钥销毁 → 对账。记忆服务降级不影响回答，隔离靠 Scope + 行级安全 + 输出侧兜底 + 金丝雀。",
+  "en": "Final design: the user goes through the agent service, which derives a scope from the token, then context assembly, with the stable profile first and retrieved memories after, bounded by a 1,500 token budget and a relative score cutoff, then the LLM. Inside a session, Redis holds the last six raw turns plus a rolling summary that keeps key verbatim items. When a session ends, the transcript goes to the archive and the extraction queue, then the extractor, a small model that must cite evidence, then a write filter that drops sensitive or low-confidence candidates, then the memory store, partitioned by user and versioned with valid-to marking invalidation, then a hybrid index of vectors and BM25, also partitioned by user. Retrieval merges with reciprocal rank fusion inside one user's partition and then weights by recency and importance. Deletion runs as a tombstone, one step per store, regeneration of derived summaries, backups cleared by 30-day retention or key destruction, and a final reconciliation. Memory degradation never breaks answers, and isolation comes from scope, row-level security, an output-side check and canary tests.",
+  "levels": [
+   {
+    "lvl": "Mid",
+    "t": "能把六步走完；分清短期 / 长期记忆；知道窗口满了要摘要；长期记忆用向量检索；会说用户删除要连 embedding 一起删。"
+   },
+   {
+    "lvl": "Senior",
+    "t": "讲清写入时机（会话结束异步抽取 + 显式记住）和抽取质量（带证据、precision 优先）；冲突用版本化而不是追加；检索是向量 + 关键词 + 时间 + 重要性，并受 token 预算和相对门槛约束；隔离靠 Scope 对象 + 分区 + 输出兜底；删除是有状态的任务，要处理派生摘要和备份。"
+   },
+   {
+    "lvl": "Staff",
+    "t": "指出检索范围是单用户分区所以不必上全局 ANN；稳定前缀放前面吃 prompt caching；把「该不该用」当成独立评测指标，并用金丝雀证明零串读是真的；删除用 evidence 溯源 + 密码学删除 + 对账；对「每轮都抽」「所有记忆都放进 prompt」都反问「真的需要吗」。"
+   }
+  ]
+ },
+ "choices": {
+  "c_window": {
+   "q": "会话窗口装不下了，旧的内容怎么处理？",
+   "bad": {
+    "t": "只留最近 N 轮（滑动窗口）",
+    "why": "最简单，但第 1 轮说的「我要订 3 号的票，预算 2,000」在第 20 轮被挤掉，agent 突然问你「请问日期？」。用户的硬约束是最先丢的。"
+   },
+   "good": {
+    "t": "摘要代替旧原文",
+    "why": "窗口留得住所有话题。但摘要会丢细节：订单号、数字、代码一类的东西被概括成「用户询问了订单」，用户下一句追问就答不上。"
+   },
+   "great": {
+    "t": "最近几轮原文 + 滚动摘要 + 摘要中保留关键原文",
+    "why": "最近 6 轮原文；更早的压成不超过 500 tokens 的摘要，并把用户的明确约束、数字、ID、代码原样挂在摘要里；摘要异步滚动更新，失败时退回截断最老的。"
+   },
+   "pick": "摘要换的是 token，丢的是细节，所以细节要被点名保留，而不是指望摘要自己记得。"
+  },
+  "c_write": {
+   "q": "什么时候把记忆写进长期存储？",
+   "bad": {
+    "t": "每轮对话都同步抽取并写入",
+    "why": "调用次数是按会话抽取的 8 倍（每会话 8 轮），每轮抽取还要把前文再送一遍；同步写进用户等待的路径里，抽取一慢首 token 就慢；一句「今天想吃火锅」当场被记成偏好。"
+   },
+   "good": {
+    "t": "会话结束 / 空闲后异步抽取",
+    "why": "整段对话有上下文，一次调用抽一遍，错误更少；不占用户延迟。缺点是新鲜度差：用户说完立刻开新会话，可能还没记住。"
+   },
+   "great": {
+    "t": "异步抽取 + 显式「记住这个」立即写 + 会话内热记忆",
+    "why": "默认会话结束抽取；用户明确说「记住」走即时写入路径（先做敏感检查）；会话内重要信息先放进会话缓存的「待办记忆」，下个会话前就能用，不必等抽取完成。"
+   },
+   "pick": "写入宁可晚一点也要在整段上下文里做，新鲜度的缺口用显式指令和热缓存补。"
+  },
+  "c_kind": {
+   "q": "长期记忆在存储里怎么组织？",
+   "bad": {
+    "t": "所有对话原文切块丢进向量库",
+    "why": "没有「记住了什么」的抽象：同一件事被说过十次就有十个块，更新 / 删除 / 过期都没法做，检索到的全是啰嗦的聊天片段，占 token。"
+   },
+   "good": {
+    "t": "抽取成统一格式的「记忆条目」，一个向量库",
+    "why": "条目短、可去重、可更新。但事实 / 事件 / 做事方式用同一套规则：事件该随时间衰减，事实不该，混在一起打分会互相拖累。"
+   },
+   "great": {
+    "t": "按类型存：事实偏好 key-value + 事件带时间 + 程序性规则，各用各的检索和淘汰",
+    "why": "事实 / 偏好有 key（居住地、饮食）可精确更新；事件带时间戳和衰减，可按时间范围查；程序性记忆（「他要我回复先给结论」）整理成短规则并入画像。原文留在归档里用于溯源。"
+   },
+   "pick": "分类不是为了好看，是因为三类东西的更新、衰减、检索规则不一样。"
+  },
+  "c_conflict": {
+   "q": "新信息和旧记忆冲突（「搬到上海了」vs 「住北京」）怎么办？",
+   "bad": {
+    "t": "追加一条新记忆",
+    "why": "北京和上海都在库里，检索时两条一起被捞出来，模型一句说北京一句说上海。记忆越存越多、越存越矛盾。"
+   },
+   "good": {
+    "t": "按 key 找到旧的并原地覆盖",
+    "why": "不矛盾了。但覆盖就没有历史了：无法回答「你以前记的是什么」，抽取抽错了也没法回滚，审计查不到。"
+   },
+   "great": {
+    "t": "版本化：旧版本 valid_to 置为当前，新版本生效；拿不准的保留并标低置信度",
+    "why": "检索只查 valid_to 为空的版本；历史可查可回滚；是更新还是并存拿不准（「喜欢川菜」vs「最近吃素」）时都留着，下次提到再确认，不自作主张覆盖。"
+   },
+   "pick": "记忆不是覆盖写，是带有效期的事实；不确定的时候保留分歧，别替用户决定。"
+  },
+  "c_sensitive": {
+   "q": "敏感信息（身份证、密码、健康状况）要不要进记忆？",
+   "bad": {
+    "t": "不管，抽到什么存什么",
+    "why": "用户随口说了银行卡号，进了记忆库、向量库、备份，之后还可能被模型在别的场景念出来。删除时要追很多地方。"
+   },
+   "good": {
+    "t": "关键词 / 正则过滤已知格式",
+    "why": "能挡住身份证号、卡号。但「我最近在吃抗抑郁药」没有固定格式，规则抓不到。"
+   },
+   "great": {
+    "t": "规则 + 小模型分类的写入过滤，敏感类别默认不存，显式要求也先确认",
+    "why": "格式类用规则，语义类（健康、宗教、性取向、财务）用小模型分类；命中就丢弃并计数；用户说「记住这个」遇到敏感类别，先问一句「这类信息我默认不保存，确定要我记住吗」。"
+   },
+   "pick": "最好的删除是没存。敏感类别默认关，用户主动再开。"
+  },
+  "c_retrieve": {
+   "q": "长期记忆怎么检索、往 prompt 里放多少？",
+   "bad": {
+    "t": "全局向量 top-k，直接全放进去",
+    "why": "全局索引加 user 过滤，过滤很窄时召回不稳；每次固定放 10 条，不相关的记忆让模型硬用，还多花几千 token。"
+   },
+   "good": {
+    "t": "按 user 分区的向量检索 + 关键词，固定取前 5",
+    "why": "范围对了，语义和专名都能命中。但没有时间和重要性：三年前的临时偏好和刚说的偏好同分；固定 5 条在「你好」这种轮次也会塞 5 条。"
+   },
+   "great": {
+    "t": "单用户分区内 向量 + BM25 用 RRF 合并，乘时间衰减和重要性，装到 token 预算并设相对门槛",
+    "why": "每路取前 20，RRF（k=60）合并，乘 recency / importance，按 1,500 tokens 预算贪心装，低于第一名一半的不要，无关时放 0 条；用户分区小到可以暴力算。"
+   },
+   "pick": "检索的目标不是召回最多，是只放对本轮有用的那几条。"
+  },
+  "c_budget": {
+   "q": "记忆是每轮自动注入，还是做成工具让模型自己查？",
+   "bad": {
+    "t": "全部自动注入，预算不设上限",
+    "why": "1,700 轮/s 峰值 × 每轮几千 tokens 的记忆，成本是最大的一笔；记忆多的老用户 prompt 越来越长、越来越慢。"
+   },
+   "good": {
+    "t": "全部做成工具，模型自己决定查不查",
+    "why": "省 token。但模型该查不查（答错），或者反复查（一轮调十次）；每次调用还多一次往返延迟。"
+   },
+   "great": {
+    "t": "默认自动注入 + 小预算，工具只留给深挖旧事，且单轮 memory 调用 ≤ 2 次",
+    "why": "稳定画像放前面吃前缀缓存；检索结果放后面；工具预算用完返回「已达上限」让模型直接回答——预算同时就是防死循环。"
+   },
+   "pick": "每一次让模型自己决定要不要查，都要给它一个次数上限。"
+  },
+  "c_extract": {
+   "q": "怎么保证抽取出来的记忆是对的？",
+   "bad": {
+    "t": "一次 LLM 抽取，直接信",
+    "why": "张冠李戴（把同事的爱好记成用户的）、一次性说法记成长期偏好、幻觉凭空补出来，错的记忆会被重复用很多次。"
+   },
+   "good": {
+    "t": "加置信度阈值，低的丢掉",
+    "why": "挡掉一部分。但模型自己报的置信度本身就不太可靠，幻觉往往也很自信。"
+   },
+   "great": {
+    "t": "强制引用证据并校验 + 主语检查 + 一次性说法标成事件 + 高价值条目二次校验",
+    "why": "每条候选必须带 evidence_turn_ids 和原句，校验层核对原句真的存在；地址、饮食禁忌、工作这类再让另一次调用判断「原文是否直接支持」；precision 优先，目标 ≥ 90%。"
+   },
+   "pick": "让模型给证据，比让它给置信度可靠——证据能被机器核对。"
+  },
+  "c_eval": {
+   "q": "怎么评测记忆系统「好不好」？",
+   "bad": {
+    "t": "只看公开 benchmark 的分数",
+    "why": "公开集的对话分布和我们的用户不一样；也不覆盖「不该用而用了」这类最伤体验的错误。"
+   },
+   "good": {
+    "t": "自建「该记住什么」的标注集，看抽取的 precision / recall",
+    "why": "评了写入这半边。但记对了、检索也对，模型仍可能在无关场景硬用，或者忽略它。"
+   },
+   "great": {
+    "t": "抽取 + 使用 + 更新三类用例，单独统计「不该用而用了」，线上纠正 / 删除率回流",
+    "why": "该用而用了 / 该用而没用 / 不该用而用了 三类；搬家后问「我住哪」的知识更新用例；LLM judge 先用人工标注校准；用户纠正和删除记忆的比例是最硬的线上信号。"
+   },
+   "pick": "记忆系统有两个方向会错：该记的没记，不该用的用了。后者更伤人。"
+  },
+  "c_tenant": {
+   "q": "怎么保证检索不会捞到别人的记忆？",
+   "bad": {
+    "t": "在业务代码里记得加 user_id 过滤",
+    "why": "靠每个调用方不忘：一个新的代码路径忘了加，就是一次数据泄露；先全局检索再 post-filter 还让别人的数据进了候选集。"
+   },
+   "good": {
+    "t": "存储层加行级安全 + 按 user 分区",
+    "why": "漏写过滤也查不到别人的行。但缓存、日志、评测样本这些存储层之外的地方仍然可能串。"
+   },
+   "great": {
+    "t": "Scope 对象 + 分区 + 缓存键带前缀 + 输出侧兜底 + 每天的金丝雀测试",
+    "why": "SDK 只接受从 token 解析出的 Scope；注入前再校验 memory.user_id；每天用两个测试用户互相探测，并先证明测试是活的（关掉一层过滤它要变红）。"
+   },
+   "pick": "零容忍靠机制，不靠自觉；没失败不等于没测到，要有一个会响的金丝雀。"
+  },
+  "c_delete": {
+   "q": "用户要求删除，怎么删干净？",
+   "bad": {
+    "t": "DELETE 记忆库那一行",
+    "why": "向量索引里的 embedding、归档里的原文、会话缓存、摘要里融进去的信息、备份都还在。用户以为删了，其实还能被召回。"
+   },
+   "good": {
+    "t": "级联删除：记忆库 + 向量索引 + 关键词索引 + 归档",
+    "why": "覆盖了主要存储。但画像摘要、会话摘要里的派生信息没处理；备份没处理；也没有办法证明删完了。"
+   },
+   "great": {
+    "t": "tombstone 立即屏蔽 + 按存储拆分的幂等删除任务 + 派生摘要重生成 + 备份保留期 / 密钥销毁 + 对账",
+    "why": "evidence 字段溯源出哪些摘要受影响并重新生成；备份 30 天内过期或销毁密钥；最后对每个存储做查询对账并记录，对账失败数告警，期望 0。"
+   },
+   "pick": "删除是一个要追踪到每个存储的状态机，不是一条语句。"
+  },
+  "c_forget": {
+   "q": "记忆越攒越多，旧的、过期的怎么处理？",
+   "bad": {
+    "t": "永久保存，一条不删",
+    "why": "几年后每个用户几千条，检索噪声大、token 浪费；三年前的临时偏好还在影响推荐；存储和合规面一直扩大。"
+   },
+   "good": {
+    "t": "统一的 TTL，比如 1 年后删",
+    "why": "简单。但过敏、居住地这类长期事实被一刀切删掉；而临时的事件 90 天就没用了却还留着。"
+   },
+   "great": {
+    "t": "按类型的 TTL + 打分遗忘 + 合并重复，过期同样走完整删除链路",
+    "why": "事实类不过期但定期确认，事件 90 天降权一年归档，偏好未用一年降权；importance × recency × 使用频率低于阈值先降权、再冷存、再删；重复记忆合并。"
+   },
+   "pick": "遗忘不是丢数据，是让检索保持干净；而过期的数据也是要被真正删掉的数据。"
+  },
+  "c_degrade": {
+   "q": "记忆服务慢了或挂了，agent 怎么办？",
+   "bad": {
+    "t": "同步等待，直到超时或重试成功",
+    "why": "记忆服务一慢，所有对话首 token 都慢；重试还会给已经过载的服务加压；一个附加能力拖垮了主链路。"
+   },
+   "good": {
+    "t": "设超时，超时就返回错误",
+    "why": "不会一直等。但用户收到的是一个失败，而本来无记忆也能答。"
+   },
+   "great": {
+    "t": "硬超时 300ms 不重试 + 熔断 + 无记忆继续 + 结构化错误告诉模型「别编」+ 降级率监控",
+    "why": "超时按「无长期记忆」继续；熔断后短时间直接跳过；工具失败返回 unavailable 和「查不到不等于没有」的提示；队列堆积时优先处理活跃用户；降级率有基线。"
+   },
+   "pick": "记忆是增强不是依赖：降级后变笨一点，不能变成不可用。"
+  }
+ },
+ "diagram": {
+  "w": 1040,
+  "h": 620,
+  "nodes": [
+   {
+    "id": "client",
+    "label": "用户端",
+    "sub": "App / Web",
+    "x": 80,
+    "y": 320,
+    "kind": "actor",
+    "info": "用户的客户端。只发消息、收 SSE 流，另有一个「记忆管理」页：查看、纠正、删除。"
+   },
+   {
+    "id": "agent",
+    "label": "Agent 服务",
+    "sub": "鉴权 · 编排",
+    "x": 280,
+    "y": 320,
+    "kind": "svc",
+    "info": "无状态。token → (tenant, user) 构造 Scope；读会话缓存；调检索和组装；会话结束把对话发进抽取队列并归档。记忆工具每轮最多调 2 次。"
+   },
+   {
+    "id": "ctx",
+    "label": "上下文组装",
+    "sub": "预算 · 裁剪",
+    "x": 490,
+    "y": 320,
+    "kind": "svc",
+    "info": "拼 prompt：system + 稳定画像（放最前，吃前缀缓存）+ 检索到的记忆（≤ 1,500 tokens，带相对门槛）+ 会话摘要 + 最近 6 轮 + 本句。超预算按优先级裁。"
+   },
+   {
+    "id": "llm",
+    "label": "LLM",
+    "sub": "主对话模型",
+    "x": 730,
+    "y": 320,
+    "kind": "gpu",
+    "info": "生成回答，流式返回。记忆检索失败时按「无记忆」继续；工具返回 unavailable 时被告知不要编造偏好。"
+   },
+   {
+    "id": "stm",
+    "label": "会话缓存",
+    "sub": "Redis · 24h",
+    "x": 490,
+    "y": 480,
+    "kind": "db",
+    "info": "key: session_id\n字段: recent_turns(最近 6 轮原文), rolling_summary(≤500 tokens), pinned_facts(摘要里保留的关键原文), user_id, updated_at\nTTL 24 小时。"
+   },
+   {
+    "id": "extq",
+    "label": "抽取队列",
+    "sub": "Kafka",
+    "x": 280,
+    "y": 540,
+    "kind": "queue",
+    "info": "会话结束 / 空闲 10 分钟发一条 {session_id, user_id, archive_uri}。消费者幂等（session_id + 抽取版本去重）；3 次失败进死信队列。"
+   },
+   {
+    "id": "ext",
+    "label": "记忆抽取器",
+    "sub": "小模型 · 异步",
+    "x": 730,
+    "y": 540,
+    "kind": "gpu",
+    "info": "从归档读对话，小模型 + 结构化输出，产出 {kind, text, evidence_turn_ids, quote, confidence}；校验引用的原句真的存在；和已有记忆比对决定新增 / 更新 / 忽略。"
+   },
+   {
+    "id": "pol",
+    "label": "写入过滤",
+    "sub": "敏感 · 低置信",
+    "x": 730,
+    "y": 430,
+    "kind": "svc",
+    "info": "规则 + 小模型分类：身份证 / 卡号 / 密码 / 健康等敏感类别默认丢弃并计数；低置信度的标「待确认」；显式「记住这个」遇到敏感类别先向用户确认。"
+   },
+   {
+    "id": "mstore",
+    "label": "记忆库",
+    "sub": "Postgres · 按 user",
+    "x": 960,
+    "y": 400,
+    "kind": "db",
+    "info": "字段: user_id(分区键), kind, key, text, evidence(session+turns), confidence, importance, valid_from, valid_to, version, created_at, last_used_at, tombstone。\n行级安全强制 user_id 过滤；历史版本保留。"
+   },
+   {
+    "id": "idx",
+    "label": "混合索引",
+    "sub": "向量 + BM25",
+    "x": 960,
+    "y": 200,
+    "kind": "db",
+    "info": "按 user 分区。字段: user_id, memory_id, embedding, tokens, valid_to。\n单用户分区很小，可暴力算 cosine；删除时同步剔除。"
+   },
+   {
+    "id": "ret",
+    "label": "记忆检索",
+    "sub": "RRF · 时间衰减",
+    "x": 730,
+    "y": 170,
+    "kind": "svc",
+    "info": "只在 Scope 指定的分区里查：向量 + BM25 各取前 20，RRF 合并，乘 recency 和 importance，装到 token 预算并设相对门槛。硬超时 300ms，不重试。"
+   },
+   {
+    "id": "del",
+    "label": "删除服务",
+    "sub": "tombstone · 对账",
+    "x": 960,
+    "y": 570,
+    "kind": "svc",
+    "info": "删除是有状态任务：deletion(id, user, store, status)。先 tombstone 屏蔽，再逐存储幂等删除，重生成派生摘要，备份靠 30 天保留或密钥销毁，最后对账。"
+   },
+   {
+    "id": "arch",
+    "label": "对话归档",
+    "sub": "对象存储",
+    "x": 80,
+    "y": 520,
+    "kind": "db",
+    "info": "原始对话，路径带 user_id 前缀，按用户数据密钥加密。抽取从这里读，队列丢了可重建；删除时按前缀清，销毁密钥即密码学删除。"
+   }
+  ]
+ },
+ "followups": [
+  {
+   "tag": "原理",
+   "q_zh": "短期记忆窗口满了，滑动窗口、摘要、摘要加关键原文怎么选？",
+   "q_en": "When the context window fills up, how do you choose between a sliding window, a summary, and a summary with key verbatim items?",
+   "zh": "**先说结论**：我选「最近几轮原文 + 滚动摘要 + 摘要里保留关键原文」。\n\n**走一遍 trace**\n假设用户第 1 轮说：「我要订 3 号去上海的票，预算 2,000 以内，不要红眼航班。」\n之后聊了 30 轮，中间谈了酒店、天气、行李。\n\n- **滑动窗口**（只留最近 N 轮）：第 1 轮早被挤掉。第 31 轮 agent 问「请问您的出行日期和预算？」。用户的硬约束最先丢，这是最坏的情况。\n- **只做摘要**：摘要写成「用户在计划去上海的行程，讨论了酒店和行李」。日期、预算、不要红眼这三个关键细节被概括没了。\n- **摘要 + 关键原文**：最近 6 轮原文；更早的压成 ≤ 500 tokens 的摘要，另外挂一块 `pinned_facts`：「3 号 / 预算 2,000 / 不要红眼」，原样保留。\n\n**怎么知道哪些要 pin**：摘要的 prompt 里明确「数字、日期、ID、代码、用户明确说的约束必须原样保留」，抽出来放进单独字段，摘要滚动时这块不重写，只增删。\n\n**代价和兜底**\n- 摘要是一次额外的 LLM 调用：异步做，设 500 tokens 上限；失败就退回截断最老的，不卡当前这轮。\n- 摘要有漂移：每次在上一版摘要上再摘要，会越摘越偏。所以摘要的输入是「上一版摘要 + 新溢出的几轮」，pinned_facts 不参与改写，可以定期用归档里的原文校一次。\n\n**对比**：滑动窗口便宜但丢约束；摘要保话题但丢细节；摘要加 pin 多一次调用，保住了用户下一句最可能追问的东西。",
+   "en": "My answer is the last few turns verbatim, plus a rolling summary, plus key verbatim items pinned alongside the summary.\n\nHere's a trace. In turn one the user says, \"I need a ticket to Shanghai on the 3rd, budget under 2,000, no red-eye.\" Then thirty turns about hotels, weather and luggage. With a sliding window, turn one is long gone, and at turn 31 the agent asks \"what are your dates and budget?\" The hard constraints are the first thing lost, which is the worst case. With a summary only, we get something like \"the user is planning a Shanghai trip and discussed hotels and luggage\", and the date, budget and no-red-eye detail all vanish into the generalization. With summary plus pins, the last six turns stay verbatim, older turns become a summary of at most 500 tokens, and a separate pinned-facts block keeps \"the 3rd, budget 2,000, no red-eye\" word for word.\n\nHow do we know what to pin? The summarization prompt says numbers, dates, ids, code and explicit user constraints must be preserved verbatim, and they're extracted into their own field. When the summary rolls, that block isn't rewritten, only added to or removed from.\n\nCosts and fallbacks. The summary is an extra LLM call, so it runs asynchronously with a 500 token cap, and if it fails we fall back to truncating the oldest turns instead of blocking the current turn. Summaries also drift when you summarize a summary repeatedly, so the input is the previous summary plus only the newly overflowed turns, and pinned facts are not rewritten and can be spot-checked against the archive. In short: a sliding window is cheap but loses constraints, a summary keeps topics but loses details, and summary plus pins costs one extra call but preserves what the user is most likely to ask about next."
+  },
+  {
+   "tag": "设计",
+   "q_zh": "长期记忆什么时候写？每轮都写、会话结束异步抽取、显式「记住这个」，各自的问题是什么？",
+   "q_en": "When do you write long-term memory: every turn, asynchronous extraction at session end, or explicit \"remember this\"? What is wrong with each?",
+   "zh": "**三种时机，我的组合是：默认会话结束异步抽取，加显式记住，加会话内热缓存。**\n\n**每轮都写**\n- 成本：每会话 8 轮，调用次数就是会话结束抽取的 8 倍（560 次/s vs 70 次/s），每轮抽取还要把前文再送一遍。\n- 质量：只看到一句话，没有上下文。「今天想吃火锅」当场被记成「喜欢火锅」；用户第 5 轮说「不对，我是说上海」，第 3 轮记下的北京已经写进去了，还得回头改。\n- 延迟：如果同步，写入拖慢首 token。异步也行，但成本问题还在。\n\n**会话结束后异步抽取**\n- 整段对话有完整上下文，模型能分清「一次性说法」和「长期偏好」、能看到用户后来的纠正。\n- 一次调用，成本低，不占用户延迟，失败可重试。\n- 缺点：**新鲜度**。用户说完立刻开新会话，抽取可能还没跑完（队列延迟）。另一个缺点是会话一直不结束 —— 所以要加**空闲 10 分钟视为结束**，超长会话每 N 轮做一次增量抽取。\n\n**显式「记住这个」**\n- 用户的意图最明确，质量最高，走即时写入路径。\n- 但仍然要过敏感过滤；用户说「记住我的银行卡号」，要先提示这类信息默认不存。\n- 缺点：用户大多不会说，所以不能只靠它。\n\n**补新鲜度的缺口**：会话内被模型判断为重要的信息（用户刚说搬家了），先写进会话缓存的「待办记忆」，下一个会话开头一并带上。这样不用等抽取完成，也不用每轮调抽取模型。\n\n**对比**：每轮写 = 贵而且噪声大；会话后写 = 便宜、准，但慢一点；显式写 = 最准但覆盖少。三者组合，各补各的缺。",
+   "en": "My combination: asynchronous extraction at session end by default, plus explicit remember, plus a hot cache inside the session.\n\nWriting every turn: cost first. With eight turns a session, that's eight times the calls of end-of-session extraction, 560 a second versus 70, and each one resends the earlier context. Quality is worse because the extractor sees a single sentence. \"I want hotpot today\" becomes \"likes hotpot\" on the spot, and if the user says in turn five, \"no, I meant Shanghai\", the Beijing we stored in turn three has to be fixed afterward. If the write is synchronous it also delays the first token, and if it's asynchronous the cost problem remains.\n\nAsynchronous extraction after the session: the model sees the whole conversation, so it can distinguish a one-off remark from a lasting preference and sees later corrections. It's one call, cheap, off the user's path, and retriable. The weakness is freshness: if the user starts a new session right away, extraction may not have finished. And some sessions never end, so I treat ten minutes of idle time as the end, and for very long sessions I run incremental extraction every N turns.\n\nExplicit \"remember this\": the intent is clear and quality is highest, so it takes an immediate write path. It still goes through the sensitive filter, so \"remember my card number\" gets a message that we don't store that by default. The downside is that most users never say it, so we can't rely on it alone.\n\nTo close the freshness gap, information the model flags as important during a session, like \"I just moved\", goes into a pending-memory slot in the session cache and is carried into the next session, with no waiting on extraction and no per-turn extractor call. In short: every turn is expensive and noisy, end of session is cheap and accurate but slower, explicit is the most accurate with the least coverage, and together they cover each other's gaps."
+  },
+  {
+   "tag": "取舍",
+   "q_zh": "向量检索、关键词检索、时间衰减、重要性打分，为什么要混在一起？分数怎么合并？",
+   "q_en": "Why combine vector search, keyword search, recency decay and importance? How do you merge the scores?",
+   "zh": "**每一路都有自己的盲区**\n\n- **向量检索**：抓语义。「忌口」能命中「不吃辣」。盲区是专名和编号：「订单 A123」「Kubernetes 1.29」，embedding 里这类 token 被模糊掉了，相近但不同的编号也会很像。\n- **关键词（BM25）**：抓精确匹配。专名、ID、产品型号好用。盲区是同义改写，用户说「忌口」，记忆里写「不吃辣」就命不中。\n- **时间衰减**：用户上周的偏好比三年前的更可信。盲区是它不分类型，会把「对花生过敏」这种永久事实也衰减掉，所以要按 kind 设衰减，事实类不衰减。\n- **重要性**：抽取时让模型给分，或者按被使用的次数。过敏比「喜欢蓝色」重要得多。盲区是模型打的分不稳定，所以别当唯一信号，只做乘数。\n\n**分数怎么合并**\n向量的 cosine 和 BM25 的分数量纲完全不同，直接加权相加很难调。我用 **RRF（Reciprocal Rank Fusion）**：每一路只看排名，`score = Σ 1/(k + rank)`，k 取 60（Cormack 等人论文里的经验值）。不用管量纲，鲁棒。\n再乘 `recency × importance`，思路来自 Generative Agents 的 recency / importance / relevance 三项打分。\n\n**怎么验证它值得**：在自建评测集上做消融 —— 只向量 / 向量 + BM25 / 加时间 / 加重要性，看「该用的记忆被召回」和「不该用的没被放进去」两个指标。每多一路要有收益才留，不然就是在白白增加延迟。\n\n**对比**：只向量简单，但丢专名；多一路 BM25 多一次查询，但在单用户小分区里几乎免费。",
+   "en": "Each signal has a blind spot, so we combine them.\n\nVector search catches meaning: \"dietary restriction\" finds \"doesn't eat spicy food\". Its blind spot is names and identifiers, like order A123 or Kubernetes 1.29, where embeddings blur exact tokens and similar but different ids look alike. Keyword search with BM25 is exact: names, ids and model numbers. Its blind spot is paraphrase, so a query about dietary restriction misses a memory that says no spicy food. Recency decay says last week's preference is more trustworthy than one from three years ago. Its blind spot is that it doesn't know about kind, and would decay a permanent fact like a peanut allergy, so decay is set per kind and facts don't decay. Importance comes from the extractor's score or usage counts, since an allergy matters far more than liking blue. Its blind spot is that model-assigned scores are unstable, so it's a multiplier, not the only signal.\n\nFor merging, cosine similarity and BM25 scores live on different scales and weighted sums are hard to tune. I use reciprocal rank fusion: each retriever contributes by rank only, score equals the sum of one over k plus rank, with k equal to 60, the value from the original paper. No scale reconciling, and it's robust. Then multiply by recency and importance, in the spirit of the Generative Agents scoring of recency, importance and relevance.\n\nTo verify it's worth it, I ablate on our own eval set: vector only, plus BM25, plus recency, plus importance, and watch two metrics, whether the needed memory is retrieved and whether unneeded ones stay out. Each signal has to earn its place, otherwise it's just added latency. Vector only is simple but loses names, and BM25 adds one more query, which inside a tiny per-user partition is nearly free."
+  },
+  {
+   "tag": "设计",
+   "q_zh": "「我搬到上海了」要覆盖旧地址，为什么不直接 UPDATE，要版本化？抽取器怎么判断是更新还是新增？",
+   "q_en": "When a user says \"I moved to Shanghai\", why version the old address instead of just updating it, and how does the extractor decide between update and add?",
+   "zh": "**为什么不直接 UPDATE**\n1. **抽取会出错**。如果把「我朋友搬到上海了」错记成用户搬家，原地覆盖就把正确的北京丢了，回滚不了。版本化：旧版本只是 `valid_to` 置为现在，随时能恢复。\n2. **要回答「你以前记的是什么」**：用户在记忆管理页能看到历史，也是纠错的依据。\n3. **审计和删除**：删除要追踪所有版本，如果原地覆盖又没历史，反而不知道旧值是否被别的派生物（摘要）引用过。\n4. **时序问题**：「我去年住北京时……」这类问题，需要知道某个时间点的值，版本化的 `valid_from / valid_to` 直接支持。\n\n**数据长什么样**\n`{key: 居住地, text: 北京, valid_from: 3 月, valid_to: 10 月, version: 1}` 和 `{key: 居住地, text: 上海, valid_from: 10 月, valid_to: null, version: 2}`。检索默认只查 `valid_to is null`。\n\n**抽取器怎么判断更新还是新增**\n1. 抽到候选「居住地=上海」，先在这个用户的记忆里找**同一件事**：先按 `kind + key` 精确匹配（key 是抽取器按固定词表给的，比如居住地、饮食、职业）；key 没命中再用向量相似度（阈值比检索时更严）找候选，由小模型判断「这条新信息和旧记忆是同一属性吗，是替代还是补充」。\n2. **替代**（居住地、职业、手机型号）→ 走更新：旧版本失效。\n3. **补充 / 并存**（喜欢川菜、也喜欢粤菜）→ 新增。\n4. **拿不准**（「最近在吃素」vs「喜欢吃肉」）→ 两条都留，标低置信度，下次再被提到时确认。\n\n**风险**：key 判断错，把不同属性当成同一件事覆盖掉。所以覆盖时只是失效旧版本，不物理删除，这样错了也能恢复。\n\n**对比**：追加 = 矛盾堆积；原地覆盖 = 不可逆；版本化 = 多一列 valid_to，换来可回滚、可审计、可回答时序问题。",
+   "en": "Why not a plain UPDATE? First, extraction makes mistakes. If \"my friend moved to Shanghai\" is wrongly recorded as the user moving, an in-place overwrite destroys the correct Beijing and we can't roll back. With versioning the old row only gets a valid-to of now and can be restored. Second, we need to answer \"what did you remember before\", which the user sees on the memory management page and uses to correct us. Third, for deletion and audit, we need to know which versions existed and whether derived summaries used the old value. Fourth, temporal questions like \"when I lived in Beijing last year\" need the value at a point in time, which valid-from and valid-to support directly.\n\nThe data looks like this: key residence, text Beijing, valid from March, valid to October, version one, and key residence, text Shanghai, valid from October, valid to null, version two. Retrieval by default only reads rows where valid-to is null.\n\nHow does the extractor choose between update and add? When it extracts \"residence equals Shanghai\", it first looks for the same attribute in this user's memories. It tries an exact match on kind and key, where keys come from a fixed vocabulary the extractor uses, like residence, diet, occupation. If that misses, it uses vector similarity with a stricter threshold than retrieval, and a small model judges whether the new statement is about the same attribute and whether it replaces or supplements. Replacement attributes, like residence, job or phone model, trigger an update that invalidates the old version. Supplements, like liking Sichuan food and also Cantonese, are added. If unclear, like \"eating vegetarian lately\" versus \"likes meat\", both are kept with low confidence and confirmed next time it's mentioned.\n\nThe main risk is the key judgement being wrong and overwriting a different attribute. That's why an overwrite only invalidates the old version and never physically deletes it, so a mistake is recoverable. In short, appending piles up contradictions, in-place overwrite is irreversible, and versioning costs one extra column and buys rollback, audit and temporal questions."
+  },
+  {
+   "tag": "取舍",
+   "q_zh": "记忆条目放多少进 prompt？为什么放得越多反而可能越差？",
+   "q_en": "How many memories should go into the prompt, and why can more memories make answers worse?",
+   "zh": "**反直觉的点：多放 ≠ 更好。**\n\n**为什么越多越差**\n1. **模型会硬用**：prompt 里有「用户喜欢川菜」，用户问「推荐一家适合带孩子的餐厅」，模型很可能回答「考虑到您喜欢川菜……」。记忆在 prompt 里出现 = 被暗示「这些是相关的」。这就是「不该用而用了」，用户会觉得被监视、被过度个性化。\n2. **干扰**：无关内容占着注意力，长上下文里中间的信息还容易被忽略，关键那条反而被淹没。\n3. **花钱**：1,700 轮/s 峰值，每轮多 1,000 tokens 就是每秒多 170 万输入 tokens。\n\n**我的做法**\n- **硬预算**：1,500 tokens 上限，按分数贪心装。\n- **相对门槛**：分数低于第一名一半的不放。「你好」「谢谢」这种轮次，最高分也很低，用一个绝对下限，直接放 0 条。\n- **画像和检索结果分开**：画像（姓名、常用语言、几条长期偏好，200–300 tokens）每轮都放，稳定，吃前缀缓存；检索结果只放和这一句话相关的。\n- **给模型一句使用说明**：「下面是关于用户的记忆，仅当与当前问题直接相关时使用，不要主动提起；与用户当前说的矛盾时以用户当前说的为准。」\n\n**怎么调这个数**：在评测集上扫「放几条 / 门槛多高」，横轴 token，纵轴两个指标：「该用的用上了」和「不该用的没出现」。取两个指标都不掉的最小预算。1,500 是我的起点假设，不是真理。\n\n**对比**：全放 = 贵、被硬用；放 0 = 没记忆；预算 + 相对门槛 = 相关才放，没相关就 0。",
+   "en": "The counterintuitive point is that more is not better.\n\nWhy more can be worse. First, the model forces memories into answers. If the prompt says the user likes Sichuan food and the user asks for a family-friendly restaurant, the model may say \"since you like Sichuan food\". Putting a memory in the prompt hints that it's relevant. That's the \"used when it should not be\" failure, and users feel watched or over-personalized. Second, interference: irrelevant text takes attention, and in a long context the key item can get lost. Third, cost: at 1,700 turns a second at peak, 1,000 extra tokens per turn is 1.7 million extra input tokens a second.\n\nWhat I do. A hard budget of 1,500 tokens, filled greedily by score. A relative cutoff, dropping anything under half of the top score, and an absolute floor so that greetings and thank-yous inject zero. I separate the profile from retrieval: the profile, name, preferred language and a few lasting preferences in 200 to 300 tokens, goes in every turn and benefits from prefix caching, while retrieved memories only include what relates to this message. And I give the model a usage note: these are memories about the user, use them only when directly relevant, don't bring them up unprompted, and when they conflict with what the user just said, trust the user.\n\nTo tune the number I sweep count and cutoff on the eval set, tokens on one axis and two metrics on the other: needed memories used, and unneeded ones absent, and pick the smallest budget where neither drops. 1,500 is my starting assumption, not a law. In short: injecting everything is expensive and gets forced in, injecting nothing means no memory, and a budget plus a relative cutoff injects only when relevant, and nothing when not."
+  },
+  {
+   "tag": "原理",
+   "q_zh": "embedding 算不算个人数据？用户要求删除时，向量库为什么是重灾区？",
+   "q_en": "Is an embedding personal data, and why is the vector store the usual hot spot when a user asks for deletion?",
+   "zh": "**embedding 不是匿名的**\n很多人觉得向量只是一串数字，删了原文就安全了。不对：\n- 研究里有 embedding 反演的工作，能从向量恢复出原文的大量信息。所以按保守原则，embedding 要当成和原文同等敏感。\n- 向量还能被用来做成员推断：查询某句话和库里最相近的向量，就知道库里有没有这句话的内容。\n- 它是「派生数据」，在多数隐私制度里派生数据也属于个人数据的范围。\n\n**为什么向量库容易漏删**\n1. **近似索引不好删**：HNSW 这类图索引，很多实现的删除是「标记删除」，节点还在图里，到合并 / 重建时才真正清掉。这中间，数据其实还在磁盘上。\n2. **多份副本**：副本、快照、WAL 日志、冷热分层里的拷贝。\n3. **索引是异步建的**：记忆库里删了，索引还没消费到删除事件，可以短暂地被召回。\n4. **embedding 缓存**：为了省钱缓存了文本 → embedding 的映射，这里面有原文。\n5. **重建索引时用的是旧快照**，把已删除的数据又加回来了。\n\n**我的做法**\n- 删除用 **tombstone 在检索层立即过滤**：检索拿到候选后，用记忆库的 `tombstone` 状态再过滤一遍，向量库慢一点没关系，用户看不到。\n- 向量库按 user 分区 → **用户整体删除 = 直接 drop 这个分区**，比逐条删可靠得多。\n- 单条删除走标记删除，加**定期 compaction**，并且对 compaction 完成度设 SLA（比如 7 天内）。\n- 所有缓存、副本、快照的保留期都有上限，纳入 30 天的承诺。\n- 重建索引时，从记忆库（已经应用了删除）重建，不是从旧快照。\n- 对账：用被删的 memory_id 去向量库、缓存里查，必须查不到。\n\n**对比**：只删原文 = 向量还能召回；加 tombstone = 用户立即看不到；分区 drop + compaction + 对账 = 真的没了，而且有证据。",
+   "en": "An embedding is not anonymous. People often think a vector is just numbers and deleting the text makes it safe. Not true. There is research on embedding inversion that recovers a lot of the source text from vectors, so conservatively an embedding is as sensitive as the text. Vectors also allow membership inference, where querying the nearest vector reveals whether similar content was stored. And it's derived data, which most privacy regimes still treat as personal data.\n\nWhy vector stores leak on delete. Approximate indexes such as HNSW graphs in many implementations only mark nodes as deleted, and the node stays in the graph until a compaction or rebuild, so for a while the data is on disk. There are replicas, snapshots, write-ahead logs and tiered copies. Index building is asynchronous, so the memory store may have deleted a row while the index hasn't consumed the delete event and can briefly still return it. There may be a cache of text to embedding for cost reasons, which contains the text. And a rebuild from an old snapshot can add deleted items back.\n\nWhat I do. Deletion uses a tombstone filtered at the retrieval layer immediately: after candidates come back, they're checked against the memory store's tombstone state, so a lagging vector store doesn't matter to the user. The vector index is partitioned per user, so deleting a whole user is dropping the partition, far more reliable than item by item. Single-item deletes are soft deletes plus scheduled compaction, with an SLA on compaction completing, say within seven days. All caches, replicas and snapshots have bounded retention that fits inside the 30 day promise. Rebuilds are from the memory store, which has the deletes applied, not from an old snapshot. And reconciliation queries the vector store and caches with the deleted ids and expects nothing.\n\nTo compare: deleting only the text leaves vectors that can still be retrieved, adding a tombstone hides it from the user immediately, and partition drop plus compaction plus reconciliation means it's really gone and we can show evidence."
+  },
+  {
+   "tag": "取舍",
+   "q_zh": "用户记忆很多时，把所有记忆都塞进上下文（长上下文）是不是就不用检索了？",
+   "q_en": "With long context windows, can't we just put all of a user's memories in the prompt and skip retrieval?",
+   "zh": "**这是资深面试官爱问的「真的需要吗」。答案是：对大多数用户可以，但不该当默认。**\n\n**算一笔账**（假设）\n- 平均用户 100 条记忆，每条 30 tokens → 3k tokens。这个量级**全塞进去完全可行**，还省掉了检索这一整条链路：没有索引、没有召回率问题、没有检索延迟。\n- 重度用户 2,000 条 × 30 = 6 万 tokens。每轮都付 6 万 tokens 的输入，1,700 轮/s 峰值下是天文数字，而且首 token 延迟明显变长。\n\n**什么时候全塞**\n- 记忆总量 < 一个阈值（比如 2k tokens）的用户：全塞，不检索。这是**按用户分流**，不是系统层面二选一。\n- 好处：简单、没有漏召回。再配合前缀缓存：这块稳定内容放前面，连续几轮命中缓存后成本和延迟都能降。\n\n**为什么不能一概而论**\n1. 记忆会增长：今天 3k，一年后 30k。设计要在增长时平滑过渡，所以检索路径必须存在。\n2. **模型会被无关信息干扰**，哪怕窗口够大，把 2,000 条全放进去，使用准确度反而可能下降（上一题）。\n3. 成本：每轮重复付输入 tokens，缓存只缓解稳定前缀，而且命中依赖 provider 的缓存策略（我不假设具体命中率）。\n4. 隐私上最小化原则：只把和这一轮相关的个人数据发给模型，比整包发出去更容易解释，也更容易审计。\n\n**我的设计**：记忆少于阈值 → 全量进画像区（吃前缀缓存）；超过 → 检索。阈值用评测集扫出来。这样小用户最简单，大用户可控。\n\n**对比**：永远检索 = 链路重，小用户也要承担；永远全塞 = 重度用户爆成本；按量分流 = 各取其长。",
+   "en": "This is the senior \"do we really need it\" question. The answer is that for most users we can, but it shouldn't be the universal default.\n\nDo the math with assumptions. The average user has 100 memories at 30 tokens each, so 3k tokens. Putting everything in is perfectly feasible at that size and removes the whole retrieval chain: no index, no recall problem, no retrieval latency. A heavy user has 2,000 memories times 30, so 60k tokens. Paying 60k input tokens every turn at 1,700 turns a second is enormous, and first-token latency gets noticeably worse.\n\nSo route per user, not system-wide. Users whose memories total under a threshold, say 2k tokens, get everything in the profile block with no retrieval. It's simple and has no missed recall, and with prefix caching, since this stable content is at the front, consecutive turns can hit the cache and cut cost and latency.\n\nWhy not do it for everyone. First, memory grows, 3k today may be 30k in a year, so the retrieval path has to exist for a smooth transition. Second, models get distracted by irrelevant information even when the window is big, and dumping 2,000 items can reduce the accuracy of use, as in the previous question. Third, cost: we pay input tokens every turn, caching only helps the stable prefix, and hit rates depend on the provider's caching policy, so I don't assume a number. Fourth, data minimization: sending the model only the personal data relevant to this turn is easier to explain and audit than sending the whole bundle.\n\nMy design: below the threshold, everything goes in the profile area with prefix caching, above it we retrieve, and the threshold comes from a sweep on the eval set. Small users stay simple, large users stay controlled. Always retrieving is a heavy chain even for small users, always stuffing blows up cost for heavy users, and routing by size takes the best of each."
+  },
+  {
+   "tag": "痛点",
+   "q_zh": "面试官：「我们的助手上线后，用户老投诉它『记错了』，有人说它引用了自己根本没说过的事。」你怎么接？",
+   "q_en": "Interviewer: \"After launch, users keep complaining that the assistant remembers wrong things, and some say it cites things they never said.\" How do you respond?",
+   "zh": "**原则：面试官讲痛点，先给判断顺序和方案，最后才反问。不要把话题转走。**\n\n**先给判断顺序**（30 秒说完）：\n1. **先分是「记错」还是「用错」**：用户看到的错，要么是库里的记忆本身错了（抽取错），要么库里是对的但模型在不该用的地方用了，要么是旧的没被更新（冲突）。三种修法完全不同，先抽 100 条投诉，人工分成这三类。\n2. **「没说过的事」几乎一定是抽取幻觉或张冠李戴**：看这些记忆的 `evidence`，原句存在吗、主语是不是用户本人。如果当前没有强制带证据，这就是第一嫌疑。\n3. **查最近有没有变更**：抽取 prompt 或模型是否刚换过；错误率是否从某个日期开始上升。\n\n**方案，按成本从低到高**：\n- **立刻止血**：在检索注入前加一层过滤，把 `confidence` 低的、没有 evidence 的记忆暂时不注入。当天生效，不用重抽。\n- **抽取加证据校验**：候选必须引用原句，校验层核对原句存在、主语是用户；一次性说法记成事件而不是偏好。\n- **使用侧**：注入时加使用说明「仅在直接相关时使用」；加相对分数门槛，减少硬用。\n- **更新侧**：搬家、换工作这类要走版本化，不再追加；\n- **给用户出口**：记忆管理页让用户看到、纠正、删除，并显示来源会话。投诉率下降不是目的，是让错误能被用户自己改掉。\n- **回流**：用户的每次纠正和删除，进评测集；以后改抽取 prompt 必须过这套回归。\n\n**最后两个反问**：\n「投诉里有多少是用户在记忆管理页里能看到的错，有多少是模型在对话里当场说错的？」\n「抽取这一步现在有没有做证据校验，还是直接信模型的输出？」",
+   "en": "The rule: when the interviewer describes a pain point, give the order of investigation and a plan first, and ask questions at the end. Don't change the subject.\n\nSo I'd say: \"My first step would be to separate 'remembered wrong' from 'used wrong'. A user-visible error is either a wrong memory in the store, meaning extraction was wrong, or a correct memory the model used where it shouldn't, or an old value that was never updated. The fixes are completely different, so I'd sample 100 complaints and label them into those three buckets. Things users say they never said are almost certainly extraction hallucination or misattribution, so I'd check the evidence of those memories: does the quoted sentence exist, and is the subject the user. If we don't require evidence today, that's the first suspect. Third, I'd check for recent changes: was the extraction prompt or model swapped, and did the error rate start rising on a specific date.\"\n\nThen the fixes, cheapest first. Stop the bleeding today by adding a filter before injection that skips memories with low confidence or no evidence, no re-extraction needed. Add evidence validation to extraction, with a quoted sentence and a subject check, and record one-off statements as events instead of preferences. On the usage side, add the instruction to use memories only when directly relevant and a relative score cutoff. On the update side, version changes like moving or switching jobs instead of appending. Give users an exit: a memory page where they can see, correct and delete with the source session shown, since the goal isn't fewer complaints, it's that errors can be fixed by the user. And feed every correction and deletion back into the eval set, so any change to the extraction prompt must pass that regression.\n\nThen two questions back: \"Of the complaints, how many are errors users can see in a memory page, and how many are the model saying something wrong live in the conversation?\" and \"Does extraction today validate evidence, or do we trust the model's output directly?\""
+  },
+  {
+   "tag": "多问合一",
+   "q_zh": "面试官一口气问：「你每天要抽多少次记忆、存多少数据？用户删除后怎么保证删干净？怎么控制成本？」",
+   "q_en": "Interviewer, all at once: \"How many extractions a day and how much storage? How do you guarantee a deletion is complete? And how do you control cost?\"",
+   "zh": "**原则：多问合一的题，先复述成编号，再逐条答，最后问对方想展开哪个。**\n\n「好，三个问题：一是每天抽取多少次、存多少数据；二是用户删除后怎么保证删干净；三是怎么控制成本。我按顺序说。」\n\n**一、抽取量和存储**（假设都写出来）\n- 每天 300 万 DAU × 2 个会话 = 600 万个会话。会话结束抽一次 → **每天 600 万次抽取，约 70 次/s**。如果每轮都抽，就是 8 倍，4,800 万次，约 560 次/s。\n- 抽取输入每次约 3.5k tokens（对话 + 已有相关记忆）→ 每天约 **210 亿 tokens 输入**，输出每次约 300 → 约 18 亿。\n- 存储：1,000 万用户 × 平均 100 条 = **10 亿条**。每条文本约 200 字节 → 200 GB；embedding 1,024 维 fp32 = 4 KB → **约 4 TB**；fp16 约 2 TB，int8 约 1 TB。向量是存储大头，文本不是。\n- 对话归档：600 万会话/天 × 约 10 KB ≈ 60 GB/天，保留 90 天 ≈ 5 TB 级（假设，保留期是可调的）。\n\n**二、删干净**\n- 先列痕迹：记忆库（含历史版本）、向量 / 关键词索引、归档、会话缓存、摘要里的派生信息、队列 / 日志 / 评测集、备份。\n- tombstone 立即屏蔽 → 按存储拆分的幂等删除任务 → 派生摘要从剩余记忆重生成 → 备份靠 30 天保留或销毁密钥 → 对账。\n\n**三、成本**（按杠杆排）\n1. 注入是最大一笔：1,500 tokens 预算 + 相对门槛；稳定画像放前面吃前缀缓存；小用户全塞不检索。\n2. 抽取用小模型 + 会话结束一次 + 短会话跳过。\n3. 向量量化（int8 / PQ）和冷存，过期记忆降权、归档。\n\n最后补一句：「这三个里，你最想让我展开哪一个？」",
+   "en": "Restate first: \"Three questions: how many extractions a day and how much storage, how to guarantee a deletion is complete, and how to control cost. I'll take them in order.\"\n\nOne, volume and storage, with assumptions. Three million daily active users times two sessions is six million sessions a day. Extracting once at session end is six million extractions a day, about 70 a second. Extracting every turn would be eight times that, 48 million a day, about 560 a second. Each extraction is about 3.5k input tokens, the conversation plus related existing memories, so about 21 billion input tokens a day, and roughly 300 output tokens each, about 1.8 billion. Storage: 10 million users times 100 memories is a billion rows. Text at about 200 bytes each is 200 gigabytes. Embeddings of 1,024 dimensions in fp32 are 4 kilobytes each, so about 4 terabytes, or 2 in fp16 and 1 in int8. The vectors are the bulk of storage, not the text. The conversation archive is six million sessions at about 10 kilobytes each, 60 gigabytes a day, so with 90 days of retention around 5 terabytes, and the retention period is a knob.\n\nTwo, complete deletion. List every trace: memory store with old versions, vector and keyword indexes, the archive, session cache, derived information in summaries, queues, logs and eval sets, and backups. Then a tombstone hides it immediately, per-store idempotent delete jobs run, derived summaries are regenerated from remaining memories, backups clear through 30-day retention or key destruction, and a reconciliation confirms.\n\nThree, cost, by leverage. Injection is the biggest line, so a 1,500 token budget with a relative cutoff, the stable profile first for prefix caching, and small users get everything with no retrieval. Extraction uses a small model, once per session, skipping short sessions. And vector quantization with int8 or product quantization, cold storage, and archiving of expired memories.\n\nThen: \"Which of the three would you like me to go deeper on?\""
+  },
+  {
+   "tag": "运维",
+   "q_zh": "怎么知道记忆系统线上是健康的？要看哪些指标，什么时候告警？",
+   "q_en": "How do you know the memory system is healthy in production? What metrics, and when do you alert?",
+   "zh": "**健康要分四层看**：能用（可用性）、快（延迟）、对（质量）、守规矩（隐私）。只看前两层是最常见的盲点，因为记忆出错不会报错。\n\n**1. 可用性与延迟**\n- 检索：p50 / p95 分阶段（改写、向量、BM25、合并、取全文）；超时率；**降级率**（无记忆回答的比例，要有基线）。\n- 写入链路：抽取队列延迟 p95、死信数、抽取失败率。\n- 告警：检索 p95 > 150ms 持续 5 分钟；降级率比基线高一倍；队列延迟 p95 超过 30 分钟（用户感知「上个会话说的没记住」）。\n\n**2. 质量**（最难，因为没有报错）\n- **每天跑固定评测集**：抽取 precision、使用评测三类、知识更新用例。分数掉了就告警。换抽取模型 / prompt 之前必须先过。\n- **线上抽样 + LLM judge**：每天抽 N 条新写入的记忆，对照 evidence 判断「原文是否直接支持」。\n- **用户信号**：记忆管理页的纠正 / 删除率（按周看趋势）；对话里「不对」「我没说过」的比例。\n- **分布漂移**：每天新增记忆数 / 每会话、各 kind 占比、平均 confidence。突然翻倍说明抽取 prompt 或模型变了。\n\n**3. 成本**\n- 记忆相关 token / 主对话 token 的比例（目标 ≤ 10%），P95 用户的比例；异常高的用户抽样看是不是重复垃圾。\n- 每次抽取的平均 token。\n\n**4. 隐私与隔离**\n- **金丝雀**每天跑，必须是绿的（并证明它是活的）。\n- 输出侧兜底触发次数，期望 0，任何一次 P0。\n- 删除任务：p95 完成时间、卡住数、对账失败数（期望 0）。\n- 敏感类别被写入过滤拦下的次数（突然降为 0 要怀疑过滤坏了，而不是庆祝）。\n\n**一条总原则**：**报警要覆盖「没失败不等于没问题」的指标** —— 零类的指标（串读 0、对账失败 0）必须先证明探测是活的，再相信它是 0。",
+   "en": "Health has four layers: working, fast, correct, and compliant. Watching only the first two is the common blind spot, because wrong memories don't throw errors.\n\nAvailability and latency: retrieval p50 and p95 per stage, timeout rate, and the degradation rate, the share of answers given without memory, which needs a baseline. For the write path, extraction queue lag at p95, dead-letter count and extraction failure rate. Alerts: retrieval p95 over 150 milliseconds for five minutes, degradation rate at twice baseline, and queue lag at p95 beyond 30 minutes, which users feel as \"it didn't remember what I said last session\".\n\nQuality is the hardest because nothing errors. Run a fixed eval set daily: extraction precision, the three usage categories and the knowledge-update cases, with an alert if scores drop, and any change of extraction model or prompt must pass it first. Sample newly written memories online each day and have an LLM judge check whether the cited source directly supports them. Watch user signals: correction and deletion rate in the memory page, trending weekly, and the share of messages like \"that's wrong\" or \"I never said that\". And watch distribution drift: new memories per session, share by kind, average confidence. A sudden doubling means the extraction prompt or model changed.\n\nCost: memory tokens as a share of main conversation tokens, target at most 10 percent, looked at at p95 users, with outliers sampled for duplicate junk, plus average tokens per extraction.\n\nPrivacy and isolation: the canary test runs daily and must be green, after proving it's alive; the output-side check's trigger count is expected to be zero and any hit is a P0; deletion jobs have p95 completion time, stuck count and reconciliation failures, expected zero; and the number of sensitive items the write filter blocks, where a sudden drop to zero means the filter broke, not a reason to celebrate.\n\nOne overall rule: zero-type metrics, like zero cross-user reads and zero reconciliation failures, are only trustworthy once we've shown the probe itself can turn red."
+  }
+ ],
+ "skeleton": "**一句话主线**：写入要[[谨慎]]、检索要[[克制]]、删除要[[能证明]]。\n\n**需求**\n- 功能：会话内[[不丢上下文]] / 跨会话记住并[[相关时才用]] / 用户能[[查看、纠正、删除]]\n- 非功能：检索 + 组装 p95 < [[150ms]]；注入 ≤ [[1,500]] tokens；抽取 precision ≥ [[90%]]；串读 = [[0]]；记忆挂了[[无记忆继续答]]\n\n**实体**：User · Session · Turn · Summary · Memory · [[Memory Version]] · [[Deletion Request]]\n\n**API**：user_id 从 [[token]] 取；会话结束返回 [[202]]；删除 [[202 + 轮询]]；记忆是用户[[可见可改]]的资源\n\n**HLD 三条**\n1. Agent → 组装 → LLM；窗口满了 = [[最近几轮原文 + 滚动摘要 + 关键原文]]\n2. 写：会话结束[[异步抽取]]，小模型必须带[[证据]]；读：单用户分区内[[向量 + BM25 + RRF]]，乘[[时间和重要性]]；分类 = [[事实 / 事件 / 程序性]]\n3. 冲突 = [[版本化（valid_to）]]，不追加；敏感类别[[默认不存]]\n\n**深挖六个**\n- 延迟：检索范围是[[单个用户]]，不用全局 ANN；取到[[token 预算 + 相对门槛]]，无关时放 [[0 条]]\n- 成本：稳定画像放[[最前面]]吃前缀缓存；memory 工具每轮最多 [[2 次]]（防死循环）\n- 正确性：[[强制引用证据]]；评测「该用而没用 / [[不该用而用了]]」\n- 隔离：[[Scope 对象]] + 行级安全 + 输出侧兜底 + [[金丝雀]]\n- 删除：[[tombstone]] → 每个存储一步 → 派生摘要[[重生成]] → 备份 [[30 天 / 销毁密钥]] → [[对账]]\n- 可用：检索硬超时 [[300ms]] 不重试，熔断，结构化错误告诉模型[[别编]]\n\n**数字**：每天 [[600 万]]次抽取（约 [[70]]/s）；10 亿条记忆；1,024 维 fp32 = [[4 KB]]；RRF k = [[60]]",
+ "numbers": [
+  {
+   "k": "RRF 的常数 k",
+   "v": "k = 60",
+   "src": "Cormack, Clarke, Buettcher 2009, Reciprocal Rank Fusion"
+  },
+  {
+   "k": "Generative Agents 的检索打分",
+   "v": "recency + importance + relevance 三项",
+   "src": "Park et al. 2023, Generative Agents"
+  },
+  {
+   "k": "MemGPT 的分层记忆",
+   "v": "主上下文（main context）+ 外部上下文（external context）",
+   "src": "Packer et al. 2023, MemGPT: Towards LLMs as Operating Systems"
+  },
+  {
+   "k": "LongMemEval 考察的五项能力",
+   "v": "信息抽取 / 多会话推理 / 知识更新 / 时序推理 / 拒答",
+   "src": "Wu et al. 2024, LongMemEval"
+  },
+  {
+   "k": "LoCoMo",
+   "v": "多会话长对话记忆基准",
+   "src": "Maharana et al. 2024, Evaluating Very Long-Term Conversational Memory of LLM Agents"
+  },
+  {
+   "k": "GDPR 的删除权和答复时限",
+   "v": "第 17 条删除权；第 12 条一般一个月内答复",
+   "src": "GDPR 条文（公开）"
+  },
+  {
+   "k": "OpenAI text-embedding-3-small 默认维度",
+   "v": "1,536 维",
+   "src": "OpenAI 官方文档"
+  },
+  {
+   "k": "一个向量占多少字节",
+   "v": "d 维 × 4 字节（fp32）；1,024 维 = 4 KB",
+   "src": "维度 × 每元素字节"
+  },
+  {
+   "k": "本题估算：每天抽取次数",
+   "v": "600 万次 / 约 70 次每秒（每轮都抽则 8 倍）",
+   "src": "假设 300 万 DAU × 2 会话；按会话结束抽一次"
+  },
+  {
+   "k": "本题估算：记忆总量与向量存储",
+   "v": "10 亿条；fp32 约 4 TB，fp16 约 2 TB，int8 约 1 TB",
+   "src": "假设 1,000 万用户 × 平均 100 条 × 1,024 维"
+  },
+  {
+   "k": "本题估算：一个重度用户的全部向量",
+   "v": "2,000 条 × 4 KB = 8 MB，暴力算 cosine 不到 1 ms",
+   "src": "假设 2,000 条；两百万级乘加"
+  },
+  {
+   "k": "本题估算：注入的额外输入",
+   "v": "峰值约 250 万 tokens/s",
+   "src": "假设 1,700 轮/s × 1,500 tokens"
+  }
+ ],
+ "defs": [
+  {
+   "term": "短期记忆",
+   "zh": "当前会话的上下文：最近几轮原文 + 滚动摘要，受窗口和 token 预算限制。",
+   "en": "The current session context: recent raw turns plus a rolling summary, bounded by the window and token budget."
+  },
+  {
+   "term": "长期记忆",
+   "zh": "跨会话保存的、按用户分区的结构化条目，分事实 / 偏好、事件、程序性三类。",
+   "en": "Per-user structured items persisted across sessions, of three kinds: facts and preferences, episodes, and procedures."
+  },
+  {
+   "term": "Semantic / Episodic / Procedural",
+   "zh": "事实和偏好 / 发生过的事件（带时间）/ 做事的方式和规则。",
+   "en": "Facts and preferences, past events with timestamps, and how-to rules."
+  },
+  {
+   "term": "滚动摘要",
+   "zh": "窗口溢出时把最老的几轮和上一版摘要合并成新摘要，而不是每次重写全部。",
+   "en": "A summary updated by merging the oldest overflowing turns into the previous summary, instead of rewriting everything."
+  },
+  {
+   "term": "记忆抽取",
+   "zh": "用小模型把对话变成带证据的候选记忆，再过过滤和去重后写库。",
+   "en": "Using a small model to turn a conversation into evidence-backed candidate memories, then filtering and deduplicating before writing."
+  },
+  {
+   "term": "版本化记忆",
+   "zh": "更新不是覆盖，旧版本 valid_to 置为现在，新版本生效，历史可查可回滚。",
+   "en": "Updates invalidate the old version with a valid-to timestamp and create a new one, so history is queryable and reversible."
+  },
+  {
+   "term": "RRF",
+   "zh": "只按排名合并多路检索结果，score = Σ 1/(k + rank)，不用对齐分数量纲。",
+   "en": "Reciprocal rank fusion: merge rankings from several retrievers by rank only, summing one over k plus rank."
+  },
+  {
+   "term": "Tombstone",
+   "zh": "删除时先写的墓碑标记，让检索层立即过滤，真正的物理删除异步完成。",
+   "en": "A delete marker written first so retrieval filters it immediately, while physical deletion finishes asynchronously."
+  },
+  {
+   "term": "派生信息",
+   "zh": "由被删数据生成的东西：embedding、摘要、画像；删除时必须一起处理或重生成。",
+   "en": "Anything generated from the deleted data, like embeddings, summaries and profiles, which must be removed or regenerated."
+  },
+  {
+   "term": "密码学删除",
+   "zh": "数据按用户密钥加密，销毁密钥即让包括备份在内的所有密文不可读。",
+   "en": "Encrypt data with a per-user key and destroy the key, making every ciphertext copy, backups included, unreadable."
+  },
+  {
+   "term": "Scope",
+   "zh": "从 token 解析出的 (tenant, user)，是检索 SDK 唯一接受的访问范围，业务代码无法构造别的范围。",
+   "en": "The tenant and user parsed from the token, the only access scope the retrieval SDK accepts."
+  },
+  {
+   "term": "Prompt caching",
+   "zh": "provider 缓存相同前缀的计算结果，稳定内容放前面才能命中。",
+   "en": "The provider reuses computation for an identical prompt prefix, so stable content goes first to hit it."
+  }
+ ],
+ "asks": [
+  {
+   "zh": "你们现在的记忆是用户能看到和编辑的，还是纯后台的？用户发现记错了有什么出口？",
+   "en": "Can users see and edit their memories today, or is it purely backend, and what can a user do when they find a wrong one?"
+  },
+  {
+   "zh": "你们的删除请求现在能追到每个存储和派生物吗，备份是怎么处理的？",
+   "en": "Can your deletion requests today be traced through every store and derived artifact, and how are backups handled?"
+  }
+ ]
+}

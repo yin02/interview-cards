@@ -1,0 +1,735 @@
+{
+ "id": "a2",
+ "track": "ai",
+ "title": "分布式训练平台",
+ "subtitle": "3D 并行 · checkpoint · 掉节点续跑",
+ "prompt_en": "Design an internal training platform that runs pre-training and fine-tuning jobs for 7B to 70B models on hundreds to a thousand-plus GPUs, and keeps making progress when GPUs and nodes fail.",
+ "prompt_zh": "给公司做一个内部训练平台：跑 7B–70B 规模的预训练和微调作业，几百到上千张 GPU。卡会坏、节点会掉，作业要能接着跑。",
+ "hook": "这题考的不是「会不会用 Megatron / DeepSpeed」。\n面试官想看三件事：\n\n1. 你会算账 —— 70B 为什么一张卡放不下，状态到底占多少字节；一个 checkpoint 多大、多久写完；训练要跑多少天。\n2. 你把「卡会坏」当成常态来设计 —— 千卡规模每隔几小时就有一次故障，重点不是不坏，是每次坏了损失有上界。\n3. 你分得清「快」和「稳」各自靠什么 —— 快靠并行方式匹配带宽（机内 NVLink、机间 IB），稳靠 checkpoint、故障检测、确定性续跑。\n\n所以整场的主线是：**先把显存和算力的账算清楚，再让每一次失败的代价有上界。**",
+ "steps": [
+  {
+   "key": "req",
+   "zh": "开场先报路线：「我先对需求和规模，再列实体和接口，画一下一个作业从提交到跑完怎么走，然后按功能一条条搭高层设计，最后挑几个点深挖。」\n\n### 功能需求（top 3）\n\n1. 用户提交一个训练作业：模型配置、数据集、GPU 数量、超参。平台负责把它拉起来跑完，用户不用自己管机器。\n2. 作业在卡坏 / 节点掉线之后**自动续跑**，不需要人半夜起来重启。\n3. 用户能看到进度和健康状况（loss、吞吐、MFU、哪台机器有问题），也能暂停、取消、从某个 checkpoint 分叉出新作业。\n\n**Out of scope**：训练算法本身（优化器、数据配比）、数据清洗和去重、模型评测和发布（另有平台）、推理。\n\n### 非功能需求（量化）\n\n1. **效率**：70B 在 1,024 张 H100 上 MFU 做到 40% 左右；数据加载不能让 GPU 等，data wait 占 step 时间 < 1%。\n2. **有界的损失**：掉一个节点，最多丢一个 checkpoint 间隔的进度（目标 < 15 分钟），从发现故障到重新开始训练 < 10 分钟；checkpoint 本身的开销 < 3% 训练时间。\n3. **确定性 / 可续跑**：续跑后数据顺序和不中断时一致，样本不重不漏；同样配置能复现 loss 曲线的走势。\n4. **有效训练时间**：整个作业里真正在推进训练的时间占比 ≥ 90%（Llama 3 论文报告的有效训练时间超过 90%，我们拿它当参照）。\n5. **可观测**：5 分钟内发现 straggler 和 loss spike，并能定位到哪个 rank / 哪台机器。\n\n**Out of scope**：跨 region 训练、多租户强隔离（调度器那题讲）、抢占式便宜卡。\n\n### 规模（先问，再报假设）\n\n- 主力作业：70B dense，1,024 张 H100（128 台 × 8 卡），2T tokens。\n- 同时还有一批 7B 的微调 / 小预训练，每个 8–64 卡。\n- 作业级 MTBF（平均无故障时间）：**假设** 1,024 卡时 12 小时一次。参照：Llama 3 在 16K 张 H100 上 54 天遇到 419 次非预期中断，约 3 小时一次，按卡数线性换算 1,024 卡约 48 小时，我取保守的 12 小时。\n- 估算我先不做，到「显存放不放得下」「checkpoint 多久一次」这两个决策点再算。",
+   "en": "I'll start with the route: requirements and scale, entities and API, how a job flows from submit to done, then the high-level design one functional requirement at a time, and finally a few deep dives.\n\n**Functional.** One, a user submits a training job with a model config, a dataset, a GPU count and hyperparameters, and the platform runs it to completion so they don't manage machines. Two, when a GPU or node fails, the job resumes automatically with nobody paged at night. Three, the user can see progress and health, meaning loss, throughput, MFU and which machine is unhealthy, and can pause, cancel, or fork a new job from a checkpoint. Out of scope: the training algorithm itself, data cleaning, evaluation and release, and inference.\n\n**Non-functional.** Efficiency: a 70B model on 1,024 H100s should reach around 40 percent MFU, and data loading must not stall the GPUs, so data wait is under 1 percent of step time. Bounded loss: if a node dies we lose at most one checkpoint interval, target under 15 minutes of progress, we are training again within 10 minutes of the failure, and checkpointing itself costs under 3 percent of training time. Determinism: after a resume the data order matches an uninterrupted run, no sample repeated or skipped. Effective training time at or above 90 percent, which is the figure the Llama 3 paper reports. And observability: we detect a straggler or a loss spike within 5 minutes and can point at the rank and the machine.\n\n**Scale.** The main job is a 70B dense model on 1,024 H100s, 128 nodes of 8, training on 2 trillion tokens, plus many 7B fine-tunes on 8 to 64 GPUs. For failures I'll assume a job-level mean time between failures of 12 hours at 1,024 GPUs. As a reference, Llama 3 saw 419 unexpected interruptions in 54 days on 16K H100s, about one every 3 hours; scaling linearly by GPU count gives about 48 hours for us, and I'm taking a conservative 12. I'll do the math when it changes a decision."
+  },
+  {
+   "key": "ent",
+   "zh": "初版，只列名词，字段到 HLD 落库的时候再补：\n\n- **Job**：用户提交的一个训练作业 = 模型配置 + 数据集 + 超参 + 资源需求。\n- **Run**：Job 的一次实际运行。掉节点重启一次就是新的 Run，但还是同一个 Job。\n- **ParallelPlan**：这次运行的并行切法：TP / PP / DP 各多少，ZeRO 用哪一档，micro-batch 多大。\n- **Checkpoint**：某个 step 的完整可恢复状态（权重 + 优化器状态 + 数据游标 + RNG）。\n- **DataCursor**：数据读到哪了。用全局样本序号表示，不是每个 rank 各记各的。\n- **Node / Device**：一台机器和上面的 GPU，带健康状态。\n\n「Run 和 Job 分开」「DataCursor 单独成实体」是这题特有的：前者让重启有记录可查，后者是确定性续跑的关键。",
+   "en": "Nouns only for now. Job is what the user submits: model config, dataset, hyperparameters and resource needs. Run is one actual execution of a job; every restart after a failure is a new run of the same job. ParallelPlan is how this run is split: tensor, pipeline and data parallel degrees, the ZeRO stage, the micro-batch size. Checkpoint is the full recoverable state at a step: weights, optimizer state, data cursor and RNG state. DataCursor is how far we've read, expressed as a global sample index, not per-rank. And Node and Device are a machine and its GPUs with a health state. Splitting Run from Job, and making the data cursor its own entity, are the two that are specific to this problem: the first gives restarts a record, the second is what makes deterministic resume possible."
+  },
+  {
+   "key": "api",
+   "zh": "这是数据处理 / 作业类的题，写 Input / Output，加一组 REST：\n\n```\nPOST /v1/jobs         {name, model_config, dataset_id, num_gpus, hparams, resume_from?}  -> 202 {job_id}\nGET  /v1/jobs/{id}    -> {state, current_run, step, tokens_seen, last_ckpt, mfu}\nPOST /v1/jobs/{id}:pause | :resume | :cancel\nPOST /v1/jobs/{id}:fork {from_checkpoint, hparams_override}  -> 202 {new_job_id}\nGET  /v1/jobs/{id}/metrics?names=loss,mfu&since=...\nGET  /v1/jobs/{id}/runs   -> [{run_id, start_step, end_step, reason}]\n```\n\n**Input**：模型配置 + 数据集 + 资源 + 超参。**Output**：一串 checkpoint、一条 loss 曲线、最终权重。\n\n几个要讲出来的点：\n\n- **提交是 202 + 轮询**：排队可能几小时，训练可能几周，是 long-running task。\n- 用户**只写「要多少卡」，不写 TP / PP / DP**：并行切法由平台的规划器给出，用户可以覆盖但要过校验（见取舍卡）。\n- **fork** 是一等公民：从某个 checkpoint 改学习率重来，是调参和处理 loss spike 的日常操作。\n- `runs` 接口让用户看到「这个作业重启过 3 次，每次原因是什么」，这是排查平台和硬件问题最直接的入口。\n- 用户身份从 token 取，不在 body 里。",
+   "en": "This is a job-style problem, so Input and Output plus a small REST surface. Input is a model config, a dataset, resources and hyperparameters; output is a series of checkpoints, a loss curve and the final weights. Submitting a job returns 202 with a job id, because queueing can take hours and training weeks. Get job returns state, current run, step, tokens seen, last checkpoint and MFU. Pause, resume and cancel are verbs on the job. Fork creates a new job from a checkpoint with overridden hyperparameters, which is a daily operation for tuning and for handling loss spikes. A runs endpoint lists every restart and why it happened, which is the fastest way to debug platform and hardware problems. The user says how many GPUs, not the TP, PP and DP degrees; the platform planner picks those, and users can override with validation. Identity comes from the token."
+  },
+  {
+   "key": "flow",
+   "zh": "一个训练作业从提交到跑完，走这几步（后面所有深挖都挂在其中一步上）：\n\n1. **提交**：Job API 校验配置，规划器算出并行切法并估一下显存，写进元数据库，进调度队列。\n2. **gang 调度**：调度器等到 128 台机器**同时**满足（all-or-nothing），而且尽量在同一个网络拓扑里，才一起放行。\n3. **拉起 Run**：每台机器起 8 个训练进程；所有 rank 通过 rendezvous 建立通信组（NCCL）；从最新 checkpoint 加载状态（第一次则初始化）；数据游标跳到对应位置。\n4. **训练循环**：每个 step：读数据 → 前向 / 反向（TP 在机内、PP / DP 跨机）→ 梯度同步 → 优化器更新。每 N step 异步存 checkpoint，每个 step 上报指标。\n5. **监护**：Controller 一直盯着 Run 的健康。任何一个 rank 挂了或卡住，整个 Run 会挂 / 会卡（同步训练的本性），Controller 负责判定、摘掉坏节点、换上热备、让 Run 从最近的 checkpoint 重启。\n6. **结束**：达到目标 token 数，存最终权重，释放 GPU，记录这个作业一共经历了几个 Run、有效训练时间占比。",
+   "en": "Here is the lifecycle of a job, and every deep dive hangs off one of these steps. First, submit: the API validates the config, a planner picks the parallel layout and estimates memory, the job is stored and queued. Second, gang scheduling: the scheduler waits until all 128 machines are available at the same time, ideally within one network topology, then releases them together. Third, start a run: each machine launches eight training processes, all ranks rendezvous and build NCCL communicators, load the latest checkpoint or initialize, and seek the data cursor. Fourth, the training loop: read data, forward and backward with tensor parallel inside the node and pipeline and data parallel across nodes, synchronize gradients, update. Every N steps we save a checkpoint asynchronously, and every step we report metrics. Fifth, supervision: if any rank dies or hangs, the whole synchronous run dies or hangs, so a controller detects it, removes the bad node, swaps in a spare, and restarts from the latest checkpoint. Sixth, finish: reach the target token count, save final weights, release GPUs, and record how many runs it took and the effective training time."
+  }
+ ],
+ "hld": [
+  {
+   "fr": "1) 用户提交训练作业，平台把它拉起来跑完",
+   "zh": "先搭最少的组件让它能跑：\n\n用户 → **Job API** → **元数据库**（Postgres）→ **调度器**（gang + 拓扑）→ **训练 Worker**（128 台 × 8 H100，跑 Megatron / FSDP 这类框架）。数据从**对象存储里的 tokenized shards** 读。\n\n**元数据库里落什么**：`job.id / owner / model_config / dataset_id / num_gpus / state`；`run.id / job_id / start_step / end_step / nodes / end_reason`；`checkpoint.id / job_id / step / uri / data_cursor / created_at`。\n\n先问一个会改设计的问题：**70B 一张卡放得下吗？**\n\n- 混合精度 + Adam，每个参数要存：bf16 参数 2 B + bf16 梯度 2 B + fp32 主权重 4 B + Adam 的 m 4 B + v 4 B = **16 字节 / 参数**（ZeRO 论文里的经典账）。\n- 70B × 16 B = **1,120 GB**。一张 H100 只有 80 GB —— 光是状态就是一张卡的 14 倍，还没算激活。\n- 就算只存 bf16 参数，140 GB 也放不下。\n- 7B 也一样：7B × 16 = 112 GB > 80 GB。小模型也得切。\n\n所以必须把状态切开放到多张卡上。怎么切、切给谁，是第一个取舍（并行方式，见深挖 1）。\n再往前一步：**用户不应该自己填 TP / PP / DP**。提交时，规划器按模型结构、GPU 数、显存算出一个候选切法并校验，用户只说要多少卡。\n\n调度这一步我只说结论：训练是 **gang scheduling**，128 台要么一起拿到，要么都不拿，否则部分机器占着等别人就会互相死锁。细节在调度器那题；这里要做的是**把拓扑需求带给调度器**（同一个 pod / 同一组交换机下），因为 PP 和 DP 的通信跨机、吃机间带宽。",
+   "en": "Minimum to make it run: user, job API, a metadata database, a scheduler that does gang placement with topology awareness, and the training workers, 128 nodes of 8 H100s running a framework like Megatron or FSDP, reading tokenized shards from object storage. The metadata database stores the job with its config, dataset and state; each run with start and end step, nodes and end reason; and each checkpoint with step, URI and the data cursor.\n\nFirst a question that changes the design: does a 70B model fit on one GPU? With mixed precision and Adam, each parameter needs 2 bytes of bf16 weight, 2 bytes of gradient, 4 bytes of fp32 master weight and 4 plus 4 bytes for Adam's two moments, so 16 bytes per parameter, the classic accounting from the ZeRO paper. 70 billion times 16 is 1,120 gigabytes, fourteen times an 80 gigabyte H100, before activations. Even just the bf16 weights are 140 gigabytes. A 7B model is 112 gigabytes, also too big. So state has to be sharded, and how we shard is the first deep dive.\n\nAlso, users shouldn't type TP, PP and DP degrees. A planner proposes a layout from the model shape, GPU count and memory, and validates it. For scheduling I'll just state the conclusion: it's gang scheduling, all 128 nodes or none, otherwise jobs holding partial allocations deadlock each other. The detail is in the scheduler question. What matters here is that the job passes its topology needs to the scheduler, because pipeline and data parallel traffic crosses nodes.",
+   "add": [
+    "user",
+    "api",
+    "meta",
+    "sched",
+    "workers",
+    "data"
+   ],
+   "edges": [
+    "user>api",
+    "api>meta",
+    "api>sched",
+    "sched>workers",
+    "data>workers:读 shard"
+   ],
+   "choices": [
+    "c_spec",
+    "c_launch"
+   ]
+  },
+  {
+   "fr": "2) 卡坏 / 节点掉线后自动续跑",
+   "zh": "这一条加四样东西：\n\n- **Checkpoint 存储**：对象存储 / 并行文件系统，放分片的 checkpoint。\n- **节点本地 NVMe**：先写本地，再异步上传，让训练尽快继续。\n- **Job Controller**：盯着每个 Run；Run 挂了，决定是重启、换节点还是放弃。\n- **热备节点池**：预留的几台健康机器，随时能顶上。\n\n**一次掉节点的 trace**（假设：128 台，第 73 台的一块 GPU 报 Xid 错误）：\n\n1. 第 73 台上的 rank 报错退出（或者卡在集合通信里）。整个 Run 的其它 rank 在下一次 all-reduce 时全部卡住。\n2. Controller 在几十秒内发现（心跳 + 训练进程退出码 + NCCL watchdog），把整个 Run 标成 failed，记 `end_reason = xid_79 on node73`。\n3. 第 73 台被摘掉（cordon），送去跑 burn-in 测试；Controller 向调度器要 1 台**热备**节点顶上，不用重新排队 127 台。\n4. 新的 Run 起来：127 台旧机器 + 1 台热备，rendezvous，加载最近的 checkpoint，数据游标跳到对应位置，继续。\n\n**最坏损失 = 距上次 checkpoint 的进度 + 重启时间**。所以 checkpoint 的频率和重启速度，就是「损失有上界」的两个旋钮（深挖 3、4）。\n\n**数据游标要进 checkpoint**：如果只存权重不存「数据读到哪」，续跑后要么从头读（重复训练前面的数据），要么随便跳（漏数据）。游标用全局样本序号，续跑时即使 DP 数变了也能对上（深挖 2）。",
+   "en": "Four additions: checkpoint storage in object storage or a parallel file system, holding sharded checkpoints; local NVMe on each node so we write locally first and upload asynchronously, letting training continue sooner; a job controller that watches each run and decides to restart, swap nodes or give up; and a pool of hot spare nodes.\n\nA trace. Say a GPU on node 73 throws an Xid error. The ranks on that node exit or hang, and every other rank blocks at the next all-reduce. Within tens of seconds the controller notices, through heartbeats, process exit codes and the NCCL watchdog, marks the run failed and records the reason. Node 73 is cordoned and sent to burn-in tests. The controller asks the scheduler for one hot spare so we don't requeue all 127 healthy nodes. A new run starts with 127 old machines and the spare, rendezvouses, loads the latest checkpoint, seeks the data cursor, and continues.\n\nSo the worst-case loss is the progress since the last checkpoint plus the restart time. Checkpoint frequency and restart speed are the two knobs that bound the loss. And the data cursor must be in the checkpoint: without it, a resume either rereads data from the start or skips some. I'll store it as a global sample index so it still works if the data-parallel size changes.",
+   "add": [
+    "ctl",
+    "ckpt",
+    "nvme",
+    "spare"
+   ],
+   "edges": [
+    "workers>nvme:快照",
+    "nvme>ckpt:异步上传",
+    "ckpt>workers:恢复",
+    "ctl>meta:记 Run",
+    "ctl>workers:监护 重启",
+    "ctl>sched:要节点",
+    "ctl>spare:占用",
+    "spare>workers:顶上"
+   ],
+   "choices": [
+    "c_ckpt_how",
+    "c_recover"
+   ]
+  },
+  {
+   "fr": "3) 用户看到进度和健康，能暂停 / 取消 / 分叉",
+   "zh": "加三样东西：\n\n- **Metrics**：每个 step 每个 rank 上报：loss、grad norm、step 时间分解（数据等待 / 前向 / 反向 / 通信 / 优化器）、tokens/s、显存。\n- **Health**：每台机器的硬件健康：DCGM 的 Xid / ECC / NVLink / 温度、InfiniBand 链路错误、入场前后的 burn-in 测试。\n- **异常检测**：在 metrics 上跑规则和统计，发现 straggler、loss spike、MFU 掉，告警给 Controller。\n\n**该看什么 —— 别看 GPU utilization**\n\nnvidia-smi 的 utilization 说的是「有 kernel 在跑」。一台机器卡在等通信，utilization 也可能是 100%。\n训练该看的是 **MFU**：模型实际做的 FLOPs ÷ 硬件峰值。\n算法：每 token 约 6 × 参数量 FLOPs（前向 2 + 反向 4）。70B → 420 GFLOP / token。\n假设监控面板显示全集群 60 万 tokens/s：\n\n- 模型 FLOPs/s = 6e5 × 4.2e11 = 2.52e17。\n- 1,024 张 H100 峰值 = 1,024 × 989 TFLOPS ≈ 1.01e18。\n- MFU ≈ 25%。离 40% 的目标还差一截，下一步就去看 step 时间分解，是数据、通信还是气泡。\n- 反过来：40% MFU 对应约 96 万 tokens/s。**把 tokens/s 在脑子里换算成 MFU，几分钟就能知道账对不对。**\n\n控制类动作（pause / cancel / fork）都落在元数据库的 Job 状态上，由 Controller 去执行：pause = 存一个 checkpoint 再释放 GPU；cancel = 直接释放；fork = 用某个 checkpoint 新建 Job。",
+   "en": "Three additions. Metrics: each rank reports loss, gradient norm, a step time breakdown of data wait, forward, backward, communication and optimizer, tokens per second and memory. Health: per-machine hardware health from DCGM, meaning Xid errors, ECC, NVLink and temperature, plus InfiniBand link errors and burn-in tests. And anomaly detection running rules and statistics over the metrics to spot stragglers, loss spikes and MFU drops, and alert the controller.\n\nWhat to watch: not GPU utilization, which only says a kernel is running; a machine stuck waiting on communication can still show 100 percent. Watch MFU, the model FLOPs actually performed divided by hardware peak. Training costs about six times the parameter count in FLOPs per token, so 420 gigaflops per token for the 70B. Say the dashboard shows 600 thousand tokens a second: that's 2.5 times 10 to the 17 FLOPs a second against about 1 times 10 to the 18 of peak, so about 25 percent MFU, short of our 40 percent target, and the next step is the step time breakdown to see whether it's data, communication or bubble. Conversely, 40 percent MFU corresponds to roughly 960 thousand tokens a second. Converting tokens per second to MFU in your head tells you whether the books balance. Control actions all land as job state in the metadata database and the controller executes them: pause saves a checkpoint then releases GPUs, cancel releases them, fork creates a new job from a checkpoint.",
+   "add": [
+    "mon",
+    "health",
+    "anomaly"
+   ],
+   "edges": [
+    "workers>mon:指标",
+    "mon>anomaly",
+    "anomaly>ctl:告警",
+    "workers>health:DCGM",
+    "health>sched:cordon"
+   ],
+   "choices": [
+    "c_metrics"
+   ]
+  }
+ ],
+ "dives": [
+  {
+   "nfr": "效率（MFU）",
+   "focus": [
+    "workers",
+    "sched"
+   ],
+   "q": "70B 在 1,024 张卡上怎么切？DP / FSDP / TP / PP 各管什么？",
+   "zh": "**先看每种切法切的是什么，付什么通信代价**\n\n- **DP（data parallel）**：每张卡一份完整模型，各吃不同数据，step 结束 all-reduce 梯度。通信量约 2 × 参数字节，但**显存不省**：每张卡还是 16 B / 参数。\n- **ZeRO / FSDP**：把「冗余」切掉。ZeRO-1 切优化器状态、ZeRO-2 再切梯度、ZeRO-3（= FSDP 全分片）再切参数。代价：ZeRO-3 每层前向和反向各 all-gather 一次参数、再 reduce-scatter 梯度，通信量约 DP 的 1.5 倍。\n- **TP（tensor parallel）**：把每层的矩阵切到几张卡上。每个 transformer 层前向 2 次、反向 2 次 all-reduce，**每层都在通信**，延迟敏感、量大。\n- **PP（pipeline parallel）**：按层切，卡 A 放前 20 层、卡 B 放后 20 层，只在边界传激活。通信少，但有**流水线气泡**：1F1B 调度下气泡占比约 (p − 1) / m（p 是 stage 数，m 是 micro-batch 数）。\n\n**所以怎么组合 —— 让通信量最大的放在带宽最大的地方**\n\n- 机内 NVLink 约 900 GB/s（H100，双向合计），机间 InfiniBand NDR 每口 400 Gb/s ≈ 50 GB/s。差一个数量级。\n- **TP 放机内**：TP=8，正好一台机器 8 卡。\n- **PP 跨机**：只传激活，量小，可以走机间网络。\n- **DP（+ ZeRO-1）跨机，放最外层**：梯度 all-reduce 可以和反向计算重叠。\n\n**走一遍我们的 70B / 1,024 卡**：TP=8 × PP=4 × DP=32 = 1,024。\n\n- 一个模型副本占 32 张卡。参数 + 梯度（bf16）= 4 B × 70B ÷ 32 ≈ 8.75 GB / 卡。\n- 优化器状态 12 B × 70B ÷ 32 ≈ 26 GB / 卡；再用 ZeRO-1 在 32 路 DP 上切，降到约 0.8 GB。\n- 加上激活（开重计算后）放得下 80 GB，有富余。\n- PP=4、micro-batch 数 m=32 时，气泡约 3/32 ≈ 9%；用 interleaved 1F1B 能再压。这是 Megatron-LM 论文的做法，他们报告 3,072 张 A100 训 1T 参数模型达到约 52% 峰值。\n\n**激活显存**：激活随序列长度、batch 线性涨。**激活重计算**（前向不存、反向时重算）用约 33% 额外计算换大量显存；选择性重计算（只重算 attention 里最占显存的部分）代价小得多。\n\n**反过来问一句：7B 真的需要 TP / PP 吗？不需要。**\n7B × 16 B = 112 GB，用 FSDP 切到 8 卡每卡 14 GB，纯 FSDP（或 HSDP）就够，通信全走 DP 一个维度，**没有流水线气泡，也不用管 stage 划分**。TP / PP 是模型大到单维度切不动、或 FSDP 的 all-gather 在跨机时成为瓶颈才加的复杂度。\n经验：**能用 FSDP 解决就不上 3D，一个维度一个维度往上加。**\n\n**怎么知道切得对不对**：看 MFU 和 step 时间分解。通信占比高 → TP 太大 / 跨机 TP；气泡大 → m 太小；显存吃紧 → 加重计算 / ZeRO 档位。",
+   "en": "First, what each strategy shards and what it costs. Data parallel keeps a full copy per GPU, all-reduces gradients, and doesn't save memory: every GPU still holds 16 bytes per parameter. ZeRO and FSDP remove that redundancy: stage 1 shards optimizer state, stage 2 also gradients, stage 3, which is FSDP, also parameters, at about 1.5 times the communication of plain DP because of the all-gathers. Tensor parallel splits each layer's matrices across GPUs, with two all-reduces per transformer layer in forward and two in backward, so it communicates constantly. Pipeline parallel splits by layers and only passes activations at the boundaries, but has a bubble of roughly p minus 1 over m, with p stages and m micro-batches.\n\nSo the combination rule is: put the heaviest communication on the fastest links. NVLink inside an H100 node is about 900 gigabytes a second; one InfiniBand NDR port is 400 gigabits, about 50 gigabytes a second. So tensor parallel goes inside the node, TP equals 8; pipeline goes across nodes because it only sends activations; data parallel with ZeRO-1 is outermost, where gradient all-reduce overlaps with backward.\n\nFor our 70B on 1,024 GPUs: TP 8 times PP 4 times DP 32. One model replica spans 32 GPUs, so weights plus gradients in bf16 are about 8.75 gigabytes per GPU, optimizer state about 26 gigabytes, and ZeRO-1 across the 32 data-parallel ranks cuts that to under 1 gigabyte. With activation recomputation it fits in 80 gigabytes with headroom. With 32 micro-batches the pipeline bubble is about 9 percent. Megatron-LM reported about 52 percent of peak on 3,072 A100s for a trillion parameters. Activation recomputation costs roughly a third more compute; selective recomputation costs much less.\n\nNow the reverse question: does a 7B model need TP or PP? No. 112 gigabytes of state sharded over 8 GPUs with FSDP is 14 gigabytes each. Pure FSDP or hybrid sharding is enough, there's no bubble and no stage balancing. Add dimensions only when a single one stops working. To check we got it right, watch MFU and the step time breakdown: too much communication means TP is too large or crosses nodes, a big bubble means too few micro-batches.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_parallel",
+    "c_mem"
+   ]
+  },
+  {
+   "nfr": "确定性 / 可续跑",
+   "focus": [
+    "data",
+    "workers"
+   ],
+   "q": "数据加载怎么做到「续跑后一个样本不重不漏」，又不拖慢 GPU？",
+   "zh": "**为什么会重或漏**\n\n假设：128 台机器，每个 rank 自己随机打乱数据文件，读到第 5 万个样本时挂了。\n重启后每个 rank 重新随机打乱（种子不同），或者从头开始读。\n结果：前面训过的样本又训一遍，有些样本永远没轮到；而且这次的 loss 曲线和上次对不上，没法判断是数据变了还是模型出问题。\n\n**做法：游标是全局样本序号，顺序由 (seed, epoch) 唯一决定**\n\n1. 数据预先 tokenize、拼成定长序列、存成 shard 文件（每个几百 MB 到几 GB），并有一份**清单**（manifest）：shard 列表 + 每个 shard 的样本数。\n2. 一个 epoch 里全局样本的顺序 = 对序号做一个由 `(seed, epoch)` 决定的确定性置换（比如先打乱 shard 顺序、再在 shard 内打乱）。\n3. 第 t 个 step、第 r 个 DP rank 要读的样本序号 = 全局 batch 里对应的那一段，**只由 t、r、DP 大小决定**。\n4. checkpoint 里存 `consumed_samples`（全局）。续跑时根据它算出每个 rank 该从哪继续，哪怕 DP 大小变了（例如少了一个 DP 组）也能对上，只要全局 batch size 不变（用梯度累积补）。\n5. 还要存 **RNG 状态**（dropout、数据增强），否则同样的数据也会走出不同的数。\n\n**不拖慢 GPU**\n\n- 每个节点有 CPU worker 异步预取、解码、拼 batch，放进 pinned memory 队列，GPU 步骤从队列里取。目标是 data wait < 1% step。\n- shard 读取走对象存储会被限速：先把本机需要的 shard 预拉到本地 NVMe，顺序大块读。\n- 怎么知道数据在拖卡：step 时间分解里单独一项「等数据」；队列深度长期为 0 就是预取跟不上。\n\n**注意**：「完全确定」要付代价。GPU 的某些 kernel（原子加、非确定性的 all-reduce 顺序）本身就不是 bit-exact，所以我们保证的是「**数据顺序确定、统计上可复现**」，不是每个 bit 一致。要做到 bit 级复现要关掉一批优化，代价是几个点到十几个点的吞吐，只在排查「是不是平台引入的 bug」时临时开。",
+   "en": "Why do samples get repeated or skipped? Say each rank shuffles its own files, and the job dies after 50 thousand samples. On restart each rank reshuffles with a different seed, or starts from the beginning. Some samples are trained twice, some never, and the new loss curve doesn't line up with the old one, so you can't tell whether the data changed or the model broke.\n\nThe fix: the cursor is a global sample index, and the order is a deterministic function of the seed and the epoch. Data is pre-tokenized and packed into fixed-length sequences stored as shards, with a manifest of shard names and sample counts. The global order in an epoch is a permutation determined by seed and epoch, say shuffle shards first, then shuffle within each shard. The samples that data-parallel rank r reads at step t depend only on t, r and the DP size. The checkpoint stores the global consumed-samples count, so on resume each rank computes where to continue, even if the DP size changed, as long as the global batch size is preserved with gradient accumulation. We also store RNG state for dropout and augmentation.\n\nTo keep GPUs from waiting: CPU workers on each node prefetch, decode and assemble batches into a pinned-memory queue; shards are pulled to local NVMe so reads are big and sequential rather than hammering object storage. We track data wait as its own item in the step time breakdown, and a queue that's always empty means prefetch isn't keeping up.\n\nOne honest caveat: bit-exact reproducibility is expensive, since some GPU kernels and all-reduce orders are nondeterministic. What I guarantee is deterministic data order and statistical reproducibility. Bit-level mode is a debug switch costing a few to maybe ten-plus percent throughput.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_data"
+   ]
+  },
+  {
+   "nfr": "有界的损失（checkpoint）",
+   "focus": [
+    "nvme",
+    "ckpt",
+    "workers"
+   ],
+   "q": "checkpoint 多久存一次？存一次要停多久训练？",
+   "zh": "**先算一个 checkpoint 多大、多久写完**\n\n- 70B 要存：bf16 参数 2 B + fp32 主权重 4 B + Adam m、v 共 8 B = 14 B / 参数 → 约 **1 TB**（梯度不用存）。\n- 1,024 张卡分片存，每张卡约 1 GB。\n- **同步写**（暂停训练直到写完）：假设存储集群聚合写带宽 40 GB/s，1 TB ÷ 40 GB/s ≈ **25–30 秒**。1,024 张卡全部停 30 秒。\n\n**间隔怎么定：Young / Daly 公式**\n\n两头拉扯：\n- 存得太勤：每次存都付代价 C。\n- 存得太稀：故障后重做的进度多。\n\n一次故障平均丢 T / 2 的进度（T 是间隔）。忽略重启时间，总浪费 ≈ C / T + T / (2 × MTBF)。对 T 求最小值：\n\n**T_opt = √(2 × C × MTBF)**（Young 公式；Daly 给了更高阶的修正）\n\n走数字（假设 MTBF = 12 小时 = 43,200 秒）：\n- **同步写，C = 30 秒**：T_opt = √(2 × 30 × 43,200) ≈ 1,610 秒 ≈ 27 分钟；浪费 ≈ 1.9% + 1.9% ≈ **3.7%**。\n- **异步写，训练只停 3 秒（把 GPU 状态拷到主机内存）**：T_opt ≈ 510 秒 ≈ 8.5 分钟；浪费 ≈ 0.6% + 0.6% ≈ **1.2%**。\n- 再加重启时间 R 约 10 分钟（600 秒）：每次故障还要丢 R，折成 R / MTBF ≈ 1.4%。\n- 对比：如果规模是 Llama 3 的 16K 卡、MTBF 约 3 小时、C = 30 秒，T_opt ≈ 13 分钟、浪费约 7.5% —— **规模大了，同样的 checkpoint 技术，浪费翻倍**，这就是为什么大集群必须把 C 压到几秒。\n\n**怎么把 C 压下去**\n\n1. **分片存**：每个 rank 只写自己那一份，所有 rank 并行写，不汇总到 rank 0（PyTorch Distributed Checkpoint 就是这个形态，也支持加载时按新的并行度重新分片）。\n2. **异步**：先把 GPU 上的状态拷到 pinned 主机内存（秒级），训练立即继续；后台线程再写本地 NVMe、再上传对象存储。\n3. **两级**：本地 / 邻居内存的 checkpoint 每几分钟一次，用来应对单机故障（恢复极快）；远端持久存储每半小时一次，用来应对整机房级问题（GEMINI 论文就是这类内存 checkpoint 的思路）。\n\n**反过来问一句：存了就一定能恢复吗？**\n不一定。必须**周期性真的恢复一次**验证：写完后校验大小和校验和；每周挑一个 checkpoint 在小规模集群上加载并跑几个 step，看 loss 是否接得上。没验证过的 checkpoint，只是「大概率可用的一堆文件」。\n**还要保留策略**：保留最近 2–3 个滚动 checkpoint，外加每 N 小时一个长期保留的，供 loss spike 回滚到更早的点。\n\n**怎么监控**：checkpoint 耗时（阻塞部分 vs 后台部分）、后台上传积压（积压说明存储跟不上，会拖到下一次）、最近一次**已验证**checkpoint 的年龄。",
+   "en": "First, how big is a checkpoint and how long does it take? For the 70B we save bf16 weights, fp32 master weights and Adam's two moments, 14 bytes per parameter, about 1 terabyte; gradients aren't saved. Sharded over 1,024 GPUs that's about 1 gigabyte each. If we pause training until it's written, and I assume 40 gigabytes a second of aggregate storage write bandwidth, that's 25 to 30 seconds with every GPU idle.\n\nHow often? There's a tension. Save too often and you pay the cost C every time; save too rarely and a failure redoes more work. A failure loses on average half an interval, so waste is about C over T plus T over two times MTBF. Minimizing gives the Young formula, T optimal equals the square root of 2 times C times MTBF, with Daly adding higher-order corrections.\n\nWith my assumed 12-hour MTBF: synchronous, C of 30 seconds, gives about 27 minutes and about 3.7 percent waste. Asynchronous, where training only stops about 3 seconds to copy state to pinned host memory, gives about 8.5 minutes and about 1.2 percent waste. Restart time of about 10 minutes adds roughly 1.4 percent. At Llama 3 scale, 16K GPUs and an MTBF near 3 hours, the same synchronous checkpoint would waste about 7.5 percent, so scale forces you to push C down to seconds.\n\nHow: shard so every rank writes only its own part in parallel, which is how PyTorch Distributed Checkpoint works, including resharding on load. Make it asynchronous: snapshot to host memory, then background threads write local NVMe and upload to object storage. And use two tiers: frequent in-memory or local checkpoints for single-node failures, less frequent remote ones for bigger incidents, the idea in the GEMINI paper.\n\nThen the reverse question: does a saved checkpoint mean we can recover? Not necessarily. Verify checksums after writing, and periodically load a checkpoint on a small cluster and run a few steps to see that the loss continues. Keep a rolling few plus long-term ones for loss-spike rollback. Monitor blocking time, background upload backlog, and the age of the latest verified checkpoint.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_interval"
+   ]
+  },
+  {
+   "nfr": "有界的损失（恢复速度）",
+   "focus": [
+    "ctl",
+    "spare",
+    "health"
+   ],
+   "q": "一张卡坏了，整个作业怎么续？要不要做弹性训练？",
+   "zh": "**先弄清楚「坏」有两种**\n\n- **干脆地挂**：进程崩溃、Xid 错误、机器掉线。容易发现。\n- **卡住不动**（hang）：某个 rank 停在一次集合通信里，其他 rank 在等它。没有报错，没有退出，GPU utilization 甚至很高。**这才是最贵的**，因为默认要等很久的超时才发现，期间 1,024 张卡全在空转。\n\n**怎么尽早发现**（深挖里的监控部分）\n\n- 每个 rank 定期上报心跳和「当前 step」；Controller 发现「某个 step 超过正常时间的 N 倍没推进」就介入。\n- 把 NCCL / PyTorch 的集合通信超时调到分钟级，别用默认的长超时；打开 watchdog，超时后 dump 每个 rank 卡在哪个 collective，定位到谁没到齐。\n- DCGM 的硬件信号（Xid、ECC 不可纠正错误、NVLink / IB 错误）当**预警**，不等训练失败。\n\n**恢复的三种粒度**\n\n1. **作业级重启（整个 Run 重来）**：杀掉所有进程，换掉坏节点，重新拉起，加载 checkpoint。简单可靠：同步训练的通信组一旦有人掉线就没法继续，PyTorch 的 elastic 重启（torchrun）本身就是整组重新 rendezvous。代价是**全部 rank 都要重新初始化、加载 checkpoint、预热**，大集群里是几分钟到十几分钟。\n2. **热备节点顶替**：预留 N 台健康机器（比如池子的 2–3%）。坏了就用热备换，不用回调度队列重新抢 128 台。重启时间里最不确定的那一项（排队）变成了确定值。\n3. **进程级恢复 / 弹性（真的缩容继续）**：只重启坏的 rank，其他进程保留显存状态，或者 DP 缩小一组继续。\n   - 好处：省掉全部 rank 重新初始化。\n   - 问题：**TP / PP 的形状是写死的**，只有 DP 这一维可以弹；DP 数变了，全局 batch size 就变，学习率调度和数据游标都要跟着改（用梯度累积补可以，但吞吐不对称）。通信组状态一旦被破坏要重建，实现复杂、容易有隐蔽 bug，调试成本很高。\n\n**我的选择**：**默认「作业级重启 + 热备」**。把重启时间压到 10 分钟内：\n- 重启时间拆开看：发现故障 1 分钟；换节点 1–2 分钟（热备已经在）；起进程 + 建通信组 + 加载 checkpoint 3–5 分钟（本地 NVMe / 邻居内存里有 checkpoint 会快很多）；预热 1 分钟。\n- 每天失败 2 次（MTBF 12 小时）× 10 分钟 ≈ 20 分钟 = 1.4%，不值得为它去上弹性的复杂度。\n\n**反过来问一句：这里真的需要弹性训练吗？** 在我们这个规模（MTBF 半天）不需要。当规模涨到万卡、MTBF 以小时计，重启成本占比上去了，再考虑进程级恢复和弹性 —— 到那时它才有回报。\n\n**别忘了「反复坏」**：同一台机器第二次出问题，要进黑名单，让调度器长期避开；否则一个半坏的节点会让作业循环崩。每次重启记 `end_reason`，看哪些节点、哪类 Xid 是惯犯。",
+   "en": "First, there are two kinds of failure. A clean crash, like a process dying, an Xid error or a machine dropping, is easy to see. A hang is the expensive one: one rank is stuck in a collective, everyone else waits, there's no error, and utilization may even look high. With a long default timeout, all 1,024 GPUs sit idle until it fires.\n\nTo catch it early: every rank reports a heartbeat and its current step, and the controller steps in when no step has completed for several times the normal step time. Set NCCL and PyTorch collective timeouts to minutes, enable the watchdog, and dump where each rank is stuck so you can see who didn't show up. And treat DCGM signals like Xid, uncorrectable ECC and NVLink or IB errors as early warnings.\n\nRecovery comes in three granularities. Job-level restart: kill everything, replace the bad node, relaunch, load the checkpoint. It's simple and reliable; PyTorch elastic restarts re-rendezvous the whole group. Cost: every rank reinitializes and loads, minutes at scale. Hot spares: keep a few healthy nodes, say 2 to 3 percent of the pool, so replacement doesn't mean requeueing for 128 nodes, which removes the least predictable part of restart time. Process-level recovery or elastic training: restart only the failed rank or shrink the data-parallel dimension. It saves reinitialization, but tensor and pipeline shapes are fixed so only DP can flex, changing DP changes the global batch size and needs gradient accumulation to compensate, and rebuilding communicators is complex and bug-prone.\n\nMy choice is job-level restart plus hot spares, with restart under 10 minutes: one minute to detect, one to two to swap, three to five to start, build communicators and load, one to warm up. At two failures a day that's about 20 minutes, 1.4 percent, not worth elastic complexity. So, do we really need elastic training? At our scale, no. At tens of thousands of GPUs with an MTBF of hours, restart cost dominates and it starts paying off. Finally, blacklist repeat offenders and record the reason for each restart, otherwise a half-broken node crashes the job in a loop.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_detect"
+   ]
+  },
+  {
+   "nfr": "可观测（straggler / loss spike）",
+   "focus": [
+    "mon",
+    "anomaly"
+   ],
+   "q": "job 没挂但是变慢了、或者 loss 突然飙了，怎么发现、怎么处理？",
+   "zh": "**Straggler：一个慢，全员慢**\n\n同步训练每个 step 最后都要等最慢的那个 rank。\n假设：第 41 台机器的 GPU 因为散热降频，只有正常速度的 75%。\n它那份计算多花 33% 时间，其他 1,023 张卡每个 step 都要等它 —— **整个作业慢 33%，没有任何报错**。\n别的指标都「正常」：没挂、loss 正常、utilization 还是 100%。\n\n**怎么发现**\n- 每个 rank 上报 step 时间分解（前向 / 反向 / 通信等待）。**慢的 rank 计算时间长；而别的 rank 的「通信等待」时间变长** —— 这个模式能一眼指出谁是源头。\n- 对比：每个 rank 的计算时间 vs 全局中位数，超过 1.1–1.2 倍并持续几个 step → 告警。\n- 入场 / 周期性 **burn-in**：在作业开始前对每台机器跑一个小 GEMM 和 all-reduce 基准，比不过同批机器的就不放进来。\n- 硬件信号做佐证：温度、功耗限制原因、PCIe 降速、NVLink 错误计数。\n\n**怎么处理**：通常是**换掉这台机器**（走热备 + 重启，一次重启的成本 < 持续慢 33%）；换之前先确认不是某个 rank 的数据特别长（可能是数据，不是硬件）。\n\n**Loss spike**\n\n训练中 loss 突然窜高，有时能自己回落，有时回不来。常见原因：\n- 某批数据有问题（乱码、超长重复）。\n- 学习率偏大、优化器状态数值问题、bf16 溢出。\n- **静默数据错误（SDC）**：某张卡算错了但没报错 —— 最难查。\n\n**检测**：loss 对 EMA 的偏离超过 k 倍标准差，或 grad norm 突然飙升。\n**处理（PaLM 论文的做法）**：回滚到 spike 之前的 checkpoint（约 100 步），**跳过**触发 spike 的那几百个 batch 继续训。这要求：1）有足够新的 checkpoint；2）数据游标能精确「跳过一段」—— 这就是为什么游标是全局样本序号。\n如果换了数据还复发 → 怀疑硬件，做 SDC 排查：把同一批数据在不同机器上重算，比较梯度。\n\n**反过来问一句：所有 spike 都要自动回滚吗？** 不。自动回滚只给「明确越界」的（loss 爆成 NaN / grad norm 超硬阈值）；小幅 spike 只告警，让人决定。自动回滚太灵敏，会在数据本来就有噪声的时候反复回滚，作业原地踏步。\n\n**监控的总结**：这一整套要回答三个问题：它**在不在推进**（心跳、step 速率）、**推进得有多高效**（MFU、step 时间分解）、**推进的东西对不对**（loss、grad norm、评测）。",
+   "en": "Stragglers first. In synchronous training every step waits for the slowest rank. Say node 41's GPU is thermally throttled to 75 percent speed. Its compute takes 33 percent longer, the other 1,023 GPUs wait for it every step, and the whole job is 33 percent slower with no error. Nothing crashed, loss looks normal, even utilization says 100 percent.\n\nTo find it, every rank reports its step time breakdown. The slow rank has a long compute time, and the other ranks show longer communication wait, so the pattern points at the source. Compare each rank's compute time with the global median and alert when it's 10 to 20 percent over for several steps. Run burn-in on every node before a job, a small GEMM and all-reduce benchmark, and don't admit nodes that lag their peers. Back it with hardware signals: temperature, throttle reasons, PCIe downgrades, NVLink error counts. The usual fix is to replace the machine through a spare and a restart, since one restart costs less than being 33 percent slow indefinitely, after checking it isn't just longer data on that rank.\n\nLoss spikes: common causes are a bad batch of data, a learning rate that's too high, numerical issues in bf16 or the optimizer state, and silent data corruption where a GPU computes wrong without any error, the hardest to find. Detect by loss deviating from its moving average by several standard deviations, or a jump in gradient norm. The PaLM paper's remedy is to restart from a checkpoint about 100 steps before the spike and skip the few hundred batches around it. That requires recent checkpoints and a data cursor that can skip an exact range, which is why the cursor is a global sample index. If a spike recurs on different data, suspect hardware and replay the same batch on different machines, comparing gradients.\n\nAnd the reverse question: should every spike roll back automatically? No. Auto-rollback only for clear violations, like NaN or a gradient norm over a hard limit; mild spikes alert a human. Otherwise noisy data triggers repeated rollbacks and the job treads water. Overall, monitoring answers three questions: is it progressing, how efficiently, and is what it's learning right.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_straggler",
+    "c_spike"
+   ]
+  }
+ ],
+ "final": {
+  "zh": "**终版**：用户 → Job API（校验配置、规划器算并行切法）→ 元数据库（Job / Run / Checkpoint 记录）→ 调度器（gang + 拓扑，128 台一起放行）→ 训练 Worker（TP=8 机内、PP=4 + DP=32 + ZeRO-1 跨机，数据从 shard 按全局游标读）。\nWorker 异步分片存 checkpoint（先本地 NVMe，再上传），间隔按 Young 公式由 MTBF 和 checkpoint 开销算出；Controller 盯 Run 的心跳和 NCCL watchdog，坏了就 cordon、换热备、从最近 checkpoint 重启。Metrics + 健康 + 异常检测盯 MFU、straggler 和 loss spike，必要时回滚并跳过一段数据。",
+  "en": "Final design: users submit through the job API, which validates the config and has a planner pick the parallel layout; the metadata database records jobs, runs and checkpoints; the scheduler gang-places 128 nodes with topology awareness; workers run tensor parallel 8 inside a node and pipeline 4 times data parallel 32 with ZeRO-1 across nodes, reading data by a global cursor. Workers save sharded checkpoints asynchronously, first to local NVMe then to remote storage, at an interval derived from MTBF and checkpoint cost with the Young formula. A controller watches heartbeats and the NCCL watchdog, and on failure cordons the node, swaps in a hot spare and restarts from the latest checkpoint. Metrics, health checks and anomaly detection watch MFU, stragglers and loss spikes, and can roll back and skip a data range.",
+  "levels": [
+   {
+    "lvl": "Mid",
+    "t": "能把六步走完；知道 DP / TP / PP 各切什么；知道要存 checkpoint 并能续跑；能说出监控 loss 和吞吐。"
+   },
+   {
+    "lvl": "Senior",
+    "t": "算出 70B 每参数 16 字节、总共 1.1 TB 所以必须切；TP 放机内、PP / DP 跨机并解释带宽差；用 Young 公式算 checkpoint 间隔；异步分片 checkpoint；游标用全局样本序号；straggler 靠 rank 间的 step 时间对比发现。"
+   },
+   {
+    "lvl": "Staff",
+    "t": "把有效训练时间当成目标函数：算出 checkpoint 开销 + 重做 + 重启各占几个点，哪一项值得投入；对弹性训练、3D 并行反问「真的需要吗」（7B 用 FSDP 就够、半天一次故障不值得弹性）；讲清 hang 比 crash 更贵、loss spike 要靠游标跳数据；规模涨 10 倍后哪些结论会翻。"
+   }
+  ]
+ },
+ "choices": {
+  "c_spec": {
+   "q": "用户怎么指定并行配置（TP / PP / DP）？",
+   "bad": {
+    "t": "让用户自己在配置里填 TP / PP / DP / micro-batch",
+    "why": "大多数算法同学不知道怎么配。配错的结果是 OOM 或者 MFU 只有 15%，却要占 1,000 张卡跑几个小时才发现。"
+   },
+   "good": {
+    "t": "提供几套经验模板（7B、13B、70B 各一套）",
+    "why": "新手好用，能避开最常见的坑。但模型结构一变（MoE、长上下文、不同 GPU 数）模板就不适用，大家还是要自己改。"
+   },
+   "great": {
+    "t": "规划器：估显存 + 估通信，给出候选，提交前校验",
+    "why": "规划器按模型结构、GPU 数、序列长度估每卡显存（16 B/参数、激活、重计算）和各维度通信量，排除放不下的方案，推荐 1–3 个；用户可以覆盖但要过显存校验；第一次启动先跑几十个 step 的 dry run 看 MFU。"
+   },
+   "pick": "让用户说「要多少卡」，让平台说「怎么切」；覆盖权留着，但要有校验兜底。"
+  },
+  "c_launch": {
+   "q": "1,024 张卡的作业怎么拉起来？",
+   "bad": {
+    "t": "每台机器各自抢到就先启动，凑够了再开始",
+    "why": "128 台里先到的占着卡等后到的，两个大作业互相占着对方需要的机器就死锁了；GPU 白白空转。"
+   },
+   "good": {
+    "t": "gang scheduling：128 台全部满足才一起放行",
+    "why": "避免了部分分配的死锁。但不看拓扑的话，128 台可能散落在十几个交换机下，PP / DP 的跨机通信变慢，MFU 掉。"
+   },
+   "great": {
+    "t": "gang + 拓扑感知 + 热备预留",
+    "why": "放在同一个 pod / 同一组交换机下（机间带宽有保障）；调度器给每个大作业预留 2–3% 的热备，坏节点能就地换；排队很久的大作业可以用「预留 + 回填小作业」避免被小作业饿死。"
+   },
+   "pick": "训练作业的第一个资源是「一起拿到、挨在一起的 N 台机器」，不是 N 张卡。"
+  },
+  "c_ckpt_how": {
+   "q": "checkpoint 怎么存？",
+   "bad": {
+    "t": "所有 rank 汇总到 rank 0，同步写一个大文件",
+    "why": "1 TB 经过一台机器的网卡和磁盘，几分钟起步；1,024 张卡全部空等。rank 0 还可能因为内存装不下 OOM。"
+   },
+   "good": {
+    "t": "每个 rank 并行写自己的分片，同步写完再继续",
+    "why": "聚合带宽高，假设 40 GB/s 时 1 TB 约 25–30 秒。但训练仍要停这么久，间隔只能放大，故障后重做的进度就多。"
+   },
+   "great": {
+    "t": "分片 + 异步 + 两级（本地 / 内存 → 远端），加载时可按新并行度重新分片",
+    "why": "训练只停到 GPU 状态拷进主机内存（假设约 3 秒），后台写本地 NVMe、再上传；浪费从约 3.7% 降到约 1.2%。恢复时优先读本地 / 邻居内存。写完校验，定期真加载验证。"
+   },
+   "pick": "checkpoint 的成本 = 训练被阻塞的时间，不是写出去的字节数。"
+  },
+  "c_recover": {
+   "q": "节点坏了之后，作业怎么恢复？",
+   "bad": {
+    "t": "人工发现、人工重新提交",
+    "why": "半夜坏了，早上才发现；白白空转几小时。还要手工挑 checkpoint，容易选错。"
+   },
+   "good": {
+    "t": "自动检测 + 作业级重启，回调度队列重新排队",
+    "why": "不需要人了。但 128 台重新排队，大作业排队时间不确定，可能等几十分钟到几小时。"
+   },
+   "great": {
+    "t": "自动检测 + 热备节点顶替 + 作业级重启，从最近的已验证 checkpoint 起",
+    "why": "换节点不用排队，重启时间稳定在 10 分钟内（假设）；坏节点 cordon 并记黑名单。进程级弹性留给万卡规模、MTBF 以小时计时再考虑。"
+   },
+   "pick": "先把重启时间压到「可预测的 10 分钟」，再谈能不能不重启。"
+  },
+  "c_metrics": {
+   "q": "怎么判断训练是不是健康高效？",
+   "bad": {
+    "t": "看 GPU utilization 和 loss",
+    "why": "utilization 在通信等待时也能 100%；loss 看上去正常，吞吐可能已经掉了三成。"
+   },
+   "good": {
+    "t": "看 tokens/s 和 step 时间",
+    "why": "能看出变慢，但不知道慢在哪：是数据、通信、还是某个 rank。"
+   },
+   "great": {
+    "t": "MFU + 每个 rank 的 step 时间分解 + 硬件健康信号",
+    "why": "MFU 对着 6 × 参数量 × tokens/s 反推；每个 rank 上报数据等待 / 前向 / 反向 / 通信等待 / 优化器；DCGM 和 IB 错误计数当预警。分解出的『谁慢』『慢在哪一段』能直接指到动作。"
+   },
+   "pick": "监控的价值在于能指出下一步该做什么，不只是显示一个数字。"
+  },
+  "c_parallel": {
+   "q": "DP / FSDP / TP / PP 怎么组合？",
+   "bad": {
+    "t": "所有卡只用 DP（每卡一份完整模型）",
+    "why": "70B 每张卡要 1,120 GB 状态，80 GB 的卡根本放不下；DP 不省显存。"
+   },
+   "good": {
+    "t": "纯 FSDP（ZeRO-3）把状态切到 1,024 张卡",
+    "why": "每卡状态约 1.1 GB，放得下。但每层都要跨 128 台 all-gather 参数，通信约是 DP 的 1.5 倍，小 batch 下通信暴露在关键路径上，MFU 上不去。"
+   },
+   "great": {
+    "t": "TP=8 放机内 + PP=4 跨机 + DP=32（ZeRO-1），小模型只用 FSDP",
+    "why": "最重的通信（TP 每层 4 次 all-reduce）走 NVLink，PP 只传激活，DP 梯度和反向重叠。每卡约 9 GB 参数梯度 + 优化器 ZeRO-1 后很小，剩下给激活；7B 不上 TP / PP，纯 FSDP 即可。"
+   },
+   "pick": "让通信量最大的并行维度占最快的链路；能少一个维度就少一个。"
+  },
+  "c_mem": {
+   "q": "显存紧张时，先省哪里？",
+   "bad": {
+    "t": "直接把 micro-batch 调到 1",
+    "why": "放得下了，但每次前向 / 反向的计算量小，GPU 吃不满，PP 的气泡也变大（m 小），MFU 掉得很厉害。"
+   },
+   "good": {
+    "t": "全量激活重计算",
+    "why": "显存省很多，但多一遍前向，约 +33% 计算，MFU 直接少三分之一。"
+   },
+   "great": {
+    "t": "先选择性重计算（只重算 attention 里最占显存的部分）+ 合适的 ZeRO 档位，再按需加全量重计算",
+    "why": "选择性重计算开销小得多（Megatron 的 selective recomputation 论文）；ZeRO-1 / 2 通信几乎不变，只有放不下才升到 ZeRO-3。顺序是从便宜的省法开始。"
+   },
+   "pick": "省显存的每个手段都在拿算力或通信来换，先用便宜的。"
+  },
+  "c_data": {
+   "q": "数据怎么读，才能续跑后不重不漏？",
+   "bad": {
+    "t": "每个 rank 自己随机打乱、各读各的",
+    "why": "续跑后顺序全变：有的样本训两遍，有的永远没轮到；loss 曲线对不上，没法判断是数据还是模型出问题。"
+   },
+   "good": {
+    "t": "每个 rank 记自己读到第几条，存进 checkpoint",
+    "why": "同样的 DP 数下能续上。但 DP 数一变（少了一个 DP 组、换节点后重新分配）就对不上。"
+   },
+   "great": {
+    "t": "(seed, epoch) 决定的全局确定性顺序 + 全局 consumed_samples 游标 + RNG 状态",
+    "why": "任意 rank 数下都能算出该读哪；能精确跳过一段（loss spike 时）；预取到本地 NVMe，data wait < 1%。承诺数据顺序确定，不承诺 bit 级一致。"
+   },
+   "pick": "游标要用和并行度无关的单位：全局样本序号。"
+  },
+  "c_interval": {
+   "q": "checkpoint 间隔怎么定？",
+   "bad": {
+    "t": "每小时存一次（拍的）",
+    "why": "MTBF 12 小时的集群，平均每次故障重做 30 分钟，一天两次就是一个小时白干；而 MTBF 3 小时的大集群更糟。"
+   },
+   "good": {
+    "t": "按经验：每 N 个 step 存一次",
+    "why": "step 时间会变（改并行度、改 batch），N 个 step 的实际时间也变；和故障率没有关系。"
+   },
+   "great": {
+    "t": "Young / Daly：T = √(2 × C × MTBF)，C 和 MTBF 都用实测值，持续调整",
+    "why": "C 是 checkpoint 阻塞的时间（异步后约 3 秒），MTBF 从历史 Run 的 end_reason 统计。例：MTBF 12h、C=3s → 约 8.5 分钟，浪费约 1.2%。故障变频繁就自动缩短间隔。"
+   },
+   "pick": "间隔是 C 和 MTBF 算出来的，不是拍出来的；C 越小，可以存得越勤。"
+  },
+  "c_detect": {
+   "q": "怎么发现作业卡住了？",
+   "bad": {
+    "t": "等 NCCL 默认超时",
+    "why": "超时可能是几十分钟；这期间 1,024 张卡全空转，一次 hang 就丢一个多小时的集群时间。"
+   },
+   "good": {
+    "t": "进程退出码 + 心跳，调短集合通信超时到分钟级",
+    "why": "能抓到崩溃和大部分 hang。但不知道是谁卡住了，定位靠人翻日志。"
+   },
+   "great": {
+    "t": "心跳 + step 进度监控 + watchdog dump 每个 rank 的 collective 位置 + DCGM 预警",
+    "why": "step 超过正常时间 N 倍就介入；dump 出谁没到齐；Xid / ECC / NVLink 错误提前把节点标成待摘除。发现时间从几十分钟降到约 1 分钟。"
+   },
+   "pick": "hang 比 crash 贵得多，因为它没有报错。"
+  },
+  "c_straggler": {
+   "q": "某个 rank 慢了怎么办？",
+   "bad": {
+    "t": "不处理，反正没报错",
+    "why": "一个 rank 慢 33%，整个 1,024 卡作业慢 33%，一个月白烧约 10 天的 GPU。"
+   },
+   "good": {
+    "t": "发现整体变慢后人工排查",
+    "why": "能抓到，但要翻几十个 rank 的日志，经常第二天才找到那台机器。"
+   },
+   "great": {
+    "t": "rank 间 step 时间对比 + 入场 burn-in + 自动 cordon 并换热备",
+    "why": "慢的 rank 计算时间长、其他 rank 的通信等待变长，一眼定位；换节点前先确认不是该 rank 数据特别长。重启一次的成本低于持续慢。"
+   },
+   "pick": "同步训练里，最慢的一张卡决定全部的速度。"
+  },
+  "c_spike": {
+   "q": "loss spike 了怎么处理？",
+   "bad": {
+    "t": "什么也不做，期待它自己回落",
+    "why": "有些不会回落，带着坏的状态继续训几天，最后整个 checkpoint 作废。"
+   },
+   "good": {
+    "t": "发现后人工回滚到上一个 checkpoint 重训",
+    "why": "回滚到 spike 前，但数据顺序不变的话，同一批坏数据会再触发一次 spike。"
+   },
+   "great": {
+    "t": "检测 + 回滚到 spike 前的 checkpoint + 精确跳过那批数据 + 复发则查硬件",
+    "why": "PaLM 的做法：回滚约 100 步、跳过几百个 batch；游标用全局样本序号才能精确跳；换数据还复发就把同一批数据放到别的机器上重算，排查静默数据错误。小幅 spike 只告警，不自动回滚。"
+   },
+   "pick": "回滚只解决「状态坏了」，跳数据才解决「数据坏了」。"
+  }
+ },
+ "diagram": {
+  "w": 1040,
+  "h": 620,
+  "nodes": [
+   {
+    "id": "user",
+    "label": "算法同学",
+    "sub": "提交 / 看进度",
+    "x": 80,
+    "y": 320,
+    "kind": "actor",
+    "info": "提交作业、看 loss 和 MFU、暂停 / 取消 / 从 checkpoint 分叉。只说要多少卡，不手填 TP / PP / DP。"
+   },
+   {
+    "id": "api",
+    "label": "Job API",
+    "sub": "校验 · 规划器",
+    "x": 280,
+    "y": 320,
+    "kind": "svc",
+    "info": "校验配置；规划器按模型结构、GPU 数、序列长度估每卡显存（16 B/参数 + 激活）和通信量，给出并行切法；提交返回 202。"
+   },
+   {
+    "id": "meta",
+    "label": "元数据库",
+    "sub": "Postgres",
+    "x": 280,
+    "y": 120,
+    "kind": "db",
+    "info": "job: id, owner, model_config, dataset_id, num_gpus, state\nrun: id, job_id, start_step, end_step, nodes, end_reason\ncheckpoint: id, job_id, step, uri, data_cursor, verified"
+   },
+   {
+    "id": "sched",
+    "label": "调度器",
+    "sub": "gang · 拓扑感知",
+    "x": 490,
+    "y": 320,
+    "kind": "svc",
+    "info": "128 台全部满足才放行（all-or-nothing），尽量在同一 pod / 同一组交换机下；给大作业留热备；被 cordon 的节点不再分配。"
+   },
+   {
+    "id": "workers",
+    "label": "训练 Worker",
+    "sub": "128 台 × 8 H100",
+    "x": 730,
+    "y": 320,
+    "kind": "gpu",
+    "info": "TP=8 在机内 NVLink，PP=4 + DP=32 跨机（ZeRO-1）。每 step 读数据、前向反向、梯度同步；异步存 checkpoint；每 step 上报指标和心跳。"
+   },
+   {
+    "id": "data",
+    "label": "数据 shard",
+    "sub": "tokenized · 清单",
+    "x": 960,
+    "y": 320,
+    "kind": "db",
+    "info": "预先 tokenize、拼成定长序列的 shard 文件 + 清单（shard 名、样本数）。顺序由 (seed, epoch) 决定，游标是全局样本序号；本机 NVMe 预拉。"
+   },
+   {
+    "id": "ctl",
+    "label": "Job Controller",
+    "sub": "监护 · 重启",
+    "x": 490,
+    "y": 120,
+    "kind": "svc",
+    "info": "盯每个 Run 的心跳和 step 进度；发现崩溃 / hang 后记 end_reason，cordon 坏节点，向调度器要热备，从最近已验证 checkpoint 起新 Run；重复出问题的节点进黑名单。"
+   },
+   {
+    "id": "spare",
+    "label": "热备节点池",
+    "sub": "预留 2–3%",
+    "x": 730,
+    "y": 120,
+    "kind": "svc",
+    "info": "预留的健康机器，已通过 burn-in。坏节点出现时顶上，不用重新排队 128 台。用掉之后补充，补充前要先过 burn-in。"
+   },
+   {
+    "id": "nvme",
+    "label": "节点 NVMe",
+    "sub": "checkpoint 一级",
+    "x": 730,
+    "y": 520,
+    "kind": "db",
+    "info": "GPU 状态先拷到主机内存（约秒级），再写本地 NVMe，训练立即继续；恢复时优先从这里 / 邻居读。"
+   },
+   {
+    "id": "ckpt",
+    "label": "Checkpoint 存储",
+    "sub": "分片 · 对象存储",
+    "x": 960,
+    "y": 520,
+    "kind": "db",
+    "info": "每个 rank 分片并行写、后台异步上传；每个约 1 TB（70B，14 B/参数）；写完校验、定期真加载验证；保留最近几个滚动 + 长期保留点。"
+   },
+   {
+    "id": "mon",
+    "label": "Metrics",
+    "sub": "MFU · step 分解",
+    "x": 490,
+    "y": 520,
+    "kind": "svc",
+    "info": "每 rank 每 step：loss、grad norm、数据等待 / 前向 / 反向 / 通信等待 / 优化器时间、tokens/s、显存。MFU = 6 × 参数 × tokens/s ÷ 峰值。"
+   },
+   {
+    "id": "anomaly",
+    "label": "异常检测",
+    "sub": "straggler · spike",
+    "x": 280,
+    "y": 520,
+    "kind": "svc",
+    "info": "rank 间计算时间对比（超过中位数 1.1–1.2 倍持续几个 step 告警）；loss / grad norm 偏离滑动均值；MFU 掉；告警给 Controller。"
+   },
+   {
+    "id": "health",
+    "label": "节点健康",
+    "sub": "DCGM · burn-in",
+    "x": 960,
+    "y": 120,
+    "kind": "svc",
+    "info": "DCGM 的 Xid / ECC / NVLink / 温度，InfiniBand 链路错误；入场前后的 burn-in（GEMM + all-reduce 基准）；异常节点 cordon 并通知调度器。"
+   }
+  ]
+ },
+ "followups": [
+  {
+   "tag": "原理",
+   "q_zh": "混合精度训练里每个参数要占多少字节？为什么 70B 一张卡放不下？",
+   "q_en": "In mixed-precision training, how many bytes does each parameter take, and why doesn't a 70B model fit on one GPU?",
+   "zh": "**先说结论**：混合精度 + Adam，每个参数约 16 字节。70B × 16 B = 1,120 GB，一张 80 GB 的 H100 的 14 倍。\n\n**逐项拆开**（面试时要能 30 秒报出来）：\n- bf16 参数：2 B（前向反向用它算）。\n- bf16 梯度：2 B。\n- fp32 主权重：4 B（优化器在 fp32 上更新，避免小更新被 bf16 的精度吃掉）。\n- Adam 的一阶动量 m：4 B，二阶动量 v：4 B。\n- 合计 2 + 2 + 4 + 4 + 4 = **16 B**。这是 ZeRO 论文里的标准账：K = 12 是优化器相关的部分。\n\n**再算几个对照**\n- 70B：1,120 GB。只放 bf16 参数 140 GB 也放不下。\n- 7B：112 GB，也放不下一张 80 GB 的卡。\n- 状态之外还有**激活**，随序列长度和 batch 线性涨，要另算。\n\n**怎么办**：把这 16 B 切开放。ZeRO-1 切 12 B 的优化器状态，ZeRO-2 再切 2 B 梯度，ZeRO-3 / FSDP 连 2 B 参数都切。32 路 TP×PP 切 + DP 上 ZeRO-1，每卡约 9 GB 参数梯度加不到 1 GB 优化器状态。\n\n**对比**：推理只要权重（70B bf16 = 140 GB，加 KV cache），训练是它的 8 倍，所以训练平台的第一件事是「切」。\n\n**面试里怎么说**：先报 16 字节，再乘 70B 得 1,120 GB，再除以 80 GB 得 14 倍；然后说「所以状态必须分片，我下一步讲怎么切」。三步算完不到 20 秒，面试官就知道你不是背的。如果他追问激活，就说激活随序列长度和 batch 线性涨，要另算，可以用重计算换。",
+   "en": "Mixed precision with Adam costs about 16 bytes per parameter. For 70 billion that's 1,120 gigabytes, fourteen times an 80 gigabyte H100.\n\nThe breakdown I can say in thirty seconds: 2 bytes for the bf16 parameter used in forward and backward, 2 for the bf16 gradient, 4 for the fp32 master weight, because the optimizer updates in fp32 so small updates don't vanish in bf16 precision, and 4 plus 4 for Adam's first and second moments. That's 2 plus 2 plus 4 plus 4 plus 4, 16 bytes, the standard accounting from the ZeRO paper, where the optimizer-related part is the 12.\n\nComparisons: the 70B needs 1,120 gigabytes, and even just the bf16 weights, 140 gigabytes, don't fit. A 7B model needs 112 gigabytes, which also doesn't fit on one 80 gigabyte card. And activations come on top, growing with sequence length and batch size.\n\nSo we shard those 16 bytes. ZeRO-1 shards the 12 bytes of optimizer state, ZeRO-2 also the gradients, ZeRO-3 or FSDP also the parameters. With 32-way tensor and pipeline sharding plus ZeRO-1 over data parallel, we get about 9 gigabytes of parameters and gradients per GPU and under a gigabyte of optimizer state. Contrast with inference, which needs just the weights, 140 gigabytes for the 70B plus KV cache: training needs about eight times that, which is why the first job of a training platform is sharding."
+  },
+  {
+   "tag": "原理",
+   "q_zh": "为什么 TP 放机内、PP 放跨机？通信各是多少？",
+   "q_en": "Why does tensor parallelism stay inside a node and pipeline parallelism go across nodes?",
+   "zh": "**一句话**：TP 通信量大又延迟敏感，要放最快的链路；PP 只在 stage 边界传激活，通信少，能忍受慢链路。\n\n**TP 的通信**：Megatron 风格的 TP 里，每个 transformer 层前向有 2 次 all-reduce（attention 一次、MLP 一次），反向再 2 次。80 层的模型每个 step、每个 micro-batch 就是几百次 all-reduce，每次的数据量是 (batch × 序列长度 × hidden) 量级的激活。而且它们在**关键路径上**，没法和计算完全重叠。\n\n**PP 的通信**：只在相邻 stage 的边界传一份激活（前向）和一份激活梯度（反向），每个 micro-batch 每个边界两次点对点传输。量比 TP 小得多，也不需要 all-reduce 的同步。\n\n**带宽差**：H100 机内 NVLink 约 900 GB/s（双向合计），机间 InfiniBand NDR 每口 400 Gb/s ≈ 50 GB/s。差一个数量级。\n所以：**TP = 8 = 一台机器的卡数**，PP 跨机，DP 在最外层（梯度 all-reduce 可以和反向重叠）。\n\n**什么时候会违反这条规则**\n- TP 想超过 8：就要跨机做 TP，每层 all-reduce 走机间网络，MFU 会明显掉。除非模型大到不得不，否则宁可加 PP。\n- PP 太深：气泡占比 (p − 1) / m 变大，要增加 micro-batch 数 m 来压。\n\n**怎么验证放对了**：看 step 时间分解里的通信占比；拓扑感知调度要保证 PP / DP 的跨机通信在同一组交换机下。",
+   "en": "Tensor parallelism is communication-heavy and latency-sensitive, so it needs the fastest links. Pipeline parallelism only passes activations at stage boundaries, so it tolerates slower links.\n\nIn Megatron-style tensor parallelism, each transformer layer does two all-reduces in forward, one for attention and one for the MLP, and two more in backward. For an 80-layer model that's hundreds of all-reduces per micro-batch, each moving activations of batch times sequence length times hidden size, and they're on the critical path, so they can't fully overlap with compute. Pipeline parallelism only sends one activation forward and one activation gradient backward across each stage boundary per micro-batch, point to point, much less data and no collective synchronization.\n\nThe bandwidth gap: H100 NVLink inside a node is about 900 gigabytes a second in total, while one InfiniBand NDR port is 400 gigabits, about 50 gigabytes a second. An order of magnitude. So tensor parallel equals 8, the number of GPUs in a node, pipeline goes across nodes, and data parallel is outermost because gradient all-reduce can overlap with backward.\n\nWhen do you break the rule? Going beyond TP 8 means tensor parallel across nodes, with every layer's all-reduce on the inter-node network, and MFU drops noticeably; prefer adding pipeline stages. Pipeline that's too deep makes the bubble, p minus 1 over m, large, so you raise the micro-batch count. To verify, check the communication share in the step breakdown, and make sure topology-aware scheduling keeps pipeline and data-parallel traffic under the same switch group."
+  },
+  {
+   "tag": "设计",
+   "q_zh": "异步 checkpoint 具体怎么做？怎么保证存下来的是一致的快照？",
+   "q_en": "How does asynchronous checkpointing actually work, and how do you make sure the snapshot is consistent?",
+   "zh": "**要解决的矛盾**：训练要继续改权重，checkpoint 又要存「某一个 step 的一致状态」。\n\n**做法（三段）**\n1. **快照（阻塞，秒级）**：在 step 边界（优化器更新完、下一个 step 开始前），每个 rank 把自己那份 GPU 状态拷到 pinned 主机内存。这一步所有 rank 在同一个 step，所以拿到的是**同一个 step 的一致状态**。1 GB / 卡，走 PCIe 秒级，假设约 3 秒。\n2. **持久化（后台，不阻塞）**：后台线程把主机内存里的那份写本地 NVMe，再异步上传到对象存储。训练此时已经在跑下一个 step，GPU 和主机内存的拷贝互不影响。\n3. **提交（原子）**：所有 rank 都写完、校验完，由一个协调者写一条「这个 checkpoint 完整可用」的 commit 记录（元数据库里 `verified = true`，或者写一个 manifest 文件）。恢复时只认有 commit 的 checkpoint，半截的不算。\n\n**要注意的坑**\n- 后台上传要**限速并监控积压**：如果下一次快照到了，上一次还没传完，主机内存里会同时堆两份；积压说明存储跟不上，要么拉长间隔，要么加带宽。\n- 主机内存要预留：1 GB / 卡 × 8 卡 = 8 GB / 台，对 1–2 TB 内存的训练机不是问题。\n- 分片格式要**记录并行度**，加载时能按新的 TP / PP / DP 重新切（PyTorch Distributed Checkpoint 的重新分片）。否则换了 DP 数就没法恢复。\n- 只存「一个 rank 一份」：DP 副本里有冗余，用 ZeRO-1 后每个 rank 存的就是唯一的那一片，不重复写。\n\n**怎么验证**：写完校验大小 + 校验和；定期挑一个在小集群加载并训练几个 step。",
+   "en": "The tension: training keeps changing the weights, but a checkpoint must be a consistent state of one step.\n\nThree phases. First, snapshot, blocking for seconds: at a step boundary, after the optimizer update and before the next step, each rank copies its GPU state to pinned host memory. Since all ranks are at the same step, the snapshot is consistent. About 1 gigabyte per GPU over PCIe, I assume about 3 seconds. Second, persist, in the background: threads write that host copy to local NVMe and then upload to object storage while training is already running the next step. Third, commit, atomically: once every rank has written and verified its shard, a coordinator records that the checkpoint is complete, either a verified flag in the metadata database or a manifest file. Recovery only trusts committed checkpoints, so half-written ones are ignored.\n\nPitfalls. Rate-limit and monitor the upload backlog: if the next snapshot arrives before the last upload finishes, two copies pile up in host memory, which means storage can't keep up and we need a longer interval or more bandwidth. Reserve host memory, about 8 gigabytes per node, trivial on a machine with a terabyte or two. Record the parallel layout in the shard format so loading can reshard for a different TP, PP or DP, as PyTorch Distributed Checkpoint does; otherwise changing the DP size makes recovery impossible. And with ZeRO-1, each rank writes a unique slice, so nothing is written twice. To verify, check sizes and checksums after writing, and periodically load one on a small cluster and train a few steps."
+  },
+  {
+   "tag": "取舍",
+   "q_zh": "FSDP 和 3D 并行（Megatron 式）怎么选？",
+   "q_en": "How do you choose between FSDP and Megatron-style 3D parallelism?",
+   "zh": "**FSDP（ZeRO-3）的好处**：只有 DP 一个维度，**不用改模型代码**，不用手动划分 stage，PyTorch 原生支持。显存按卡数线性降。\n**坏处**：每层前向和反向都要 all-gather 参数，通信量约是纯 DP 的 1.5 倍，而且这些 all-gather 的规模随着卡数变大；到几百张卡以上、跨机，通信越来越难被计算盖住，MFU 往下掉。每卡的 micro-batch 小的时候更明显。\n\n**3D 并行的好处**：TP 的通信走 NVLink、PP 只传激活，通信量大的部分都在快链路上；跨机的流量只剩 PP 的激活和 DP 的梯度，MFU 能保持较高（Megatron-LM 论文报告 3,072 张 A100 约 52% 峰值）。\n**坏处**：复杂。stage 划分要平衡，气泡要调 micro-batch，模型结构（MoE、不同层大小）变了要重新调；故障恢复、checkpoint 重新分片也更复杂。\n\n**我的选择规则**\n- **7B–13B、几十卡以内**：FSDP（或 HSDP：节点内分片、节点间复制）就够，简单。\n- **70B、上千卡**：FSDP 的跨机 all-gather 成为瓶颈，上 TP（机内）+ FSDP / ZeRO-1（DP 维度），再看需不需要 PP。\n- 规则是：**一个一个维度往上加，每加一个都用 MFU 证明值得**。\n\n**折中**：HSDP（hybrid sharded）：节点内 FSDP 全分片、节点间只做梯度 all-reduce。把 all-gather 限制在机内 NVLink 上，是上到几百卡前最划算的一档。\n\n**怎么决定**：规划器里用一个简化的性能模型（通信量 / 带宽 + 气泡）排候选，再用 dry run 的 MFU 选。",
+   "en": "FSDP, which is ZeRO-3, has one dimension only, data parallel, needs no model code changes, no manual stage splitting, and is native in PyTorch; memory drops linearly with GPU count. The cost: every layer does an all-gather of parameters in forward and backward, about 1.5 times the communication of plain data parallel, and at a few hundred GPUs across nodes it gets harder to hide behind compute, so MFU falls, more so with small micro-batches.\n\nThree-dimensional parallelism keeps the heaviest traffic on fast links: tensor parallel on NVLink, pipeline sending only activations, so cross-node traffic is pipeline activations plus data-parallel gradients, and MFU can stay high. Megatron-LM reported about 52 percent of peak on 3,072 A100s. The cost is complexity: balancing stages, tuning micro-batches for the bubble, re-tuning when the architecture changes, and more complicated recovery and checkpoint resharding.\n\nMy rule: for 7B to 13B on a few dozen GPUs, FSDP or hybrid sharding is enough and simple. For a 70B on a thousand GPUs, cross-node all-gathers become the bottleneck, so I add tensor parallel inside the node with FSDP or ZeRO-1 on the data dimension, then see whether pipeline is needed. Add one dimension at a time and prove each with MFU. A middle option is hybrid sharded data parallel: full sharding inside a node, only gradient all-reduce across nodes, which confines all-gathers to NVLink and is the best value before a few hundred GPUs. The planner ranks candidates with a simple model of communication over bandwidth plus bubble, then picks by dry-run MFU."
+  },
+  {
+   "tag": "取舍",
+   "q_zh": "MTBF 随规模怎么变？卡数涨 10 倍，checkpoint 策略要变吗？",
+   "q_en": "How does MTBF change with scale? If the cluster grows 10x, does the checkpoint strategy change?",
+   "zh": "**MTBF 基本随卡数反比**：每张卡 / 每台机器 / 每条链路都有独立的故障率，同步训练里**任何一个**出问题整个作业就停。N 倍的卡 → 故障率约 N 倍 → MTBF 约 1/N。\n参照：Llama 3 在 16K 张 H100 上 54 天遇到 419 次非预期中断，约 3 小时一次。按线性关系 1,024 卡约是 48 小时（我们取保守的 12 小时）。\n\n**卡数涨 10 倍（1,024 → 10K）会发生什么**（用 Young 公式 T = √(2 × C × MTBF) 和浪费 ≈ C/T + T/(2M)）：\n- MTBF 12 小时 → 约 1.2 小时（4,320 秒）。\n- 异步 C = 3 秒：T_opt = √(2 × 3 × 4,320) ≈ 161 秒 ≈ 2.7 分钟；浪费 ≈ 1.9% + 1.9% ≈ 3.7%。\n- 同步 C = 30 秒：T_opt ≈ 509 秒 ≈ 8.5 分钟；浪费 ≈ 5.9% + 5.9% ≈ 11.8%。重启另算：10 分钟 ÷ 1.2 小时 ≈ 14%。\n- 所以结论翻了：1,024 卡时同步写也勉强能接受，**10K 卡时同步 checkpoint 会吃掉一成多**。\n\n**策略要跟着变**\n1. checkpoint 必须异步、分片，并且做**内存级 / 本地一级**，C 压到几秒。\n2. 重启时间 R 的占比上升：热备必须到位，加载优先读本地 / 邻居内存；R 从 10 分钟压到 3–5 分钟都值得。\n3. 到这个规模，**进程级恢复 / 弹性**开始有回报（MTBF 以小时计、重启占比高）。\n4. 故障检测要更快：hang 一次浪费 N 倍卡的时间。\n\n**反过来看：往下**：缩到 128 卡，MTBF 约 4 天，checkpoint 每小时存一次也只浪费不到 1%，别在这个规模上去做复杂的两级 checkpoint。",
+   "en": "MTBF scales roughly inversely with GPU count. Every GPU, machine and link has its own failure rate, and in synchronous training any one of them stops the job, so N times the GPUs means about N times the failure rate. As a reference, Llama 3 had 419 unexpected interruptions in 54 days on 16K H100s, about one every 3 hours; linearly that's about 48 hours at 1,024 GPUs, and I take a conservative 12.\n\nNow grow tenfold. MTBF goes from 12 hours to about 1.2 hours, 4,320 seconds. With asynchronous checkpoints costing 3 seconds, the Young optimum is about 161 seconds, under 3 minutes, and waste is about 3.7 percent. With synchronous checkpoints at 30 seconds, the optimum is about 8.5 minutes and waste is about 11.8 percent, and a 10-minute restart adds another 14 percent on its own. So the conclusion flips: at 1,024 GPUs synchronous is tolerable, at 10K GPUs it eats over a tenth of the cluster.\n\nThe strategy changes: checkpoints must be asynchronous and sharded, with in-memory or local tiers, so cost is a few seconds. Restart time matters more, so hot spares must be in place and loading should prefer local or neighbor memory. At this scale process-level recovery and elastic training start to pay off. Failure detection has to be faster because a hang burns ten times as many GPUs. And in the other direction, at 128 GPUs the MTBF is days and an hourly checkpoint wastes under a percent, so don't build a two-tier system there."
+  },
+  {
+   "tag": "运维",
+   "q_zh": "怎么知道作业到底有没有「有效训练」？有效训练时间怎么算？",
+   "q_en": "How do you measure whether a job is actually making effective progress, and how do you compute effective training time?",
+   "zh": "**定义**：有效训练时间 = 真正在推进「新 step」的时间 ÷ 作业从开始到现在的总时间（挂钟时间）。\n\n**哪些时间不算有效**\n- 排队等 GPU（如果统计从拿到 GPU 起算，这一项另外看）。\n- 启动：拉镜像、rendezvous、加载 checkpoint、预热。\n- **重做**：故障后回到上一个 checkpoint，重新训的那一段，要算重复，不算有效。\n- checkpoint 阻塞时间。\n- 故障检测前的空转（hang 到被发现这段）。\n- 人工处理的等待。\n\n**怎么记账**：Run 表里每个 Run 有 `start_step`、`end_step`、起止时间；重启后新 Run 的 `start_step` 小于旧 Run 的 `end_step`，**两者之差就是重做的 step 数**。每个 Run 再记启动耗时、checkpoint 阻塞耗时。有效时间 = 唯一的新 step 数 × 平均 step 时间。\n\n**一个例子**（假设 24 小时）：\n- 故障 2 次，每次重启 10 分钟 → 20 分钟。\n- 每次重做平均半个 checkpoint 间隔（约 4 分钟，异步 8.5 分钟间隔）→ 8 分钟。\n- checkpoint 阻塞：每 8.5 分钟 3 秒 → 约 8.5 分钟 / 天。\n- 合计约 37 分钟 / 1,440 分钟 ≈ 2.6% → 有效约 97%。这个数和 90% 的目标比，说明还有预算留给更晚发现的 hang 或 straggler。\n\n**怎么用**：把它变成面板上的一个数，按原因拆开（重启 / 重做 / checkpoint / 空转）。**哪一项占比最大，就先优化哪一项**。比如 hang 空转占大头，就去缩检测时间；重做占大头，就缩 checkpoint 间隔。\nLlama 3 论文就报告了超过 90% 的有效训练时间，并给出了各类中断的占比，这就是这种账。",
+   "en": "Effective training time is the time spent advancing new steps divided by total wall-clock time since the job started.\n\nWhat doesn't count: queueing, if you measure from when GPUs were granted then queueing is separate; startup, meaning image pull, rendezvous, checkpoint load and warm-up; redone work, which is the stretch retrained after rolling back to the last checkpoint; checkpoint blocking time; idle time between a hang and its detection; and waiting for humans.\n\nBookkeeping: each run record has a start step, an end step and timestamps. When a run restarts, its start step is lower than the previous run's end step, and the difference is the number of redone steps. We also record startup time and checkpoint blocking time per run. Effective time is the count of unique new steps times the average step time.\n\nAn example over 24 hours, with my assumptions: two failures at 10 minutes of restart each is 20 minutes. Each failure redoes on average half a checkpoint interval, about 4 minutes with an 8.5-minute interval, so 8 minutes. Checkpoint blocking is 3 seconds every 8.5 minutes, about 8.5 minutes a day. Total about 37 minutes out of 1,440, about 2.6 percent, so around 97 percent effective, which leaves budget against the 90 percent target for late-detected hangs and stragglers.\n\nThen put it on a dashboard split by cause, and fix the biggest slice first: if hang idle time dominates, shorten detection; if redo dominates, shorten the checkpoint interval. The Llama 3 paper reports over 90 percent effective training time with a breakdown of interruptions, and that's exactly this kind of accounting."
+  },
+  {
+   "tag": "取舍",
+   "q_zh": "要不要用抢占式 / 便宜的 GPU 跑训练？",
+   "q_en": "Should we run training on preemptible or cheaper GPUs?",
+   "zh": "**先说账**：假设抢占式价格是按需的 30–40%（具体折扣看云厂商，这里是假设），但每个节点平均每隔几小时被回收一次。\n\n**同步大作业的问题**：1,024 卡里**任何一台**被回收，整个作业就停。128 台，每台平均 24 小时被回收一次 → 整个作业平均 24 ÷ 128 ≈ 11 分钟就中断一次（假设独立）。\n- 要靠 checkpoint 每 1–2 分钟存一次才撑得住；C = 3 秒时 T_opt = √(2 × 3 × 675) ≈ 63 秒，浪费 ≈ 4.7% + 4.7% ≈ 9.4%，再加上每次重启 R = 5 分钟（300 秒）折成 R / MTBF ≈ 45%。**重启时间一项就把便宜的折扣吃光了。**\n- 所以大规模同步训练**不适合**混用抢占式。\n\n**适合的场景**\n- **小作业 / 微调**：8–16 卡的 7B 微调，MTBF 长一些，checkpoint 小（几十 GB），重启快，用抢占式很划算。\n- **可弹性的 DP 作业**：纯 FSDP / DP，进程级恢复能做得好的，缩一两个 DP 组继续。\n- **离线任务**：数据预处理、评测、embedding 回填，天然可拆、可重试。\n\n**设计上怎么留口子**\n- 调度器标注作业能不能被抢占 / 用抢占卡（`preemptible: true`），大作业默认 false。\n- 被抢占时有短暂通知窗口（云厂商通常给 30 秒到 2 分钟的预告）：监听这个信号，立即触发一次 checkpoint。\n- 价格以 goodput 算：**每个有效 token 的成本**，不是每 GPU 小时的成本。\n\n**结论**：便宜卡的折扣要用有效训练时间去折算，对 1,024 卡的同步作业折算之后几乎没有收益。",
+   "en": "Let me do the economics. Assume preemptible GPUs cost 30 to 40 percent of on-demand, a made-up but typical range, and each node is reclaimed every day or so on average.\n\nFor a big synchronous job, any one reclaimed node stops everything. With 128 nodes each reclaimed about every 24 hours, the job is interrupted about every 11 minutes, assuming independence. To survive that you'd checkpoint every minute or two: with a 3-second checkpoint, the Young optimum is about 63 seconds and waste is about 9.4 percent, and a 5-minute restart on every interruption adds roughly 45 percent. The restart time alone eats the discount, so large synchronous training doesn't mix with preemptible capacity.\n\nWhere it fits: small jobs and fine-tunes, like a 7B on 8 to 16 GPUs, where the interruption rate is lower, checkpoints are tens of gigabytes and restarts are fast. Elastic data-parallel jobs, where we can shrink by a group and continue. And offline work like preprocessing, evaluation and embedding backfills, which split and retry naturally.\n\nIn the design, the scheduler marks jobs as preemptible-allowed, and big jobs default to no. When the cloud gives a short notice, typically tens of seconds to a couple of minutes, we listen for it and trigger an immediate checkpoint. And we compute price as cost per effective token, not per GPU hour. For a 1,024-GPU synchronous job, after adjusting for effective training time, the savings are close to nothing."
+  },
+  {
+   "tag": "原理",
+   "q_zh": "流水线气泡怎么算？micro-batch 数 m 受什么约束？",
+   "q_en": "How do you compute the pipeline bubble, and what constrains the number of micro-batches m?",
+   "zh": "**公式**：p 个 stage、每个 DP rank 每个 step 处理 m 个 micro-batch，气泡占比约 **(p − 1) / m**（相对于理想的无气泡时间）。直觉：流水线要先「灌满」再「排空」，头尾各有 p − 1 个时间片有 stage 在空等。\n\n**走数字**（p = 4）：\n- m = 8 → 3 / 8 = **37.5%**，很浪费。\n- m = 32 → 3 / 32 ≈ **9.4%**。\n- m = 64 → 3 / 64 ≈ 4.7%。\n\n**m 从哪来 —— 被全局 batch 约束**\nm = 全局 batch（序列数）÷ (DP 数 × micro-batch size)。假设全局 batch 约 4M tokens，序列长度 4,096 → 约 1,024 条序列；DP = 32、micro-batch size = 1 → m = 32，正好是上面的 9.4%。\n这里有个反直觉的地方：**DP 开得越大，每个 DP rank 分到的 micro-batch 越少，m 越小，气泡越大**。DP = 64 时 m = 16，气泡升到约 18.8%。\n而全局 batch 不能随便加大 —— 太大会损害收敛（需要调学习率，超过临界 batch size 后收益递减），所以这是一个由算法和系统共同决定的约束。\n\n**怎么压气泡**\n1. **1F1B 调度**：气泡占比和 GPipe 一样，但每个 stage 同时挂着的激活只有约 p 个 micro-batch，而不是 m 个，显存省很多。\n2. **Interleaved 1F1B**：每台设备放多段不连续的层（v 个虚拟 stage），气泡降到约 1 / v，代价是通信量也多了 v 倍的边界传输。这是 Megatron-LM 论文里的做法。\n3. **减小 p**：stage 少了气泡就少；能用 TP 更大或激活重计算换，就不要把 PP 开深。\n\n**怎么发现气泡太大**：step 时间分解里「空等」占比；或者 MFU 比预期低 10% 左右，通信又不高。",
+   "en": "The bubble fraction is about p minus 1 over m, where p is the number of pipeline stages and m is the number of micro-batches each data-parallel rank processes per step. The intuition: the pipeline has to fill and then drain, and at each end, p minus 1 time slots have some stages sitting idle.\n\nWith p equal to 4: m of 8 gives 3 over 8, 37.5 percent, very wasteful. m of 32 gives about 9.4 percent. m of 64 gives about 4.7 percent.\n\nWhere does m come from? It's constrained by the global batch. m equals the global batch in sequences divided by the data-parallel size times the micro-batch size. Say the global batch is about 4 million tokens at sequence length 4,096, so roughly 1,024 sequences. With DP 32 and micro-batch size 1, m is 32, the 9.4 percent case. The counterintuitive part: the more data parallelism you use, the fewer micro-batches each rank gets, so m shrinks and the bubble grows. At DP 64, m is 16 and the bubble is about 18.8 percent. And you can't just grow the global batch, because past a critical batch size it hurts convergence and returns diminish, so it's a constraint shared by the algorithm and the system.\n\nTo reduce the bubble: use the 1F1B schedule, which has the same bubble as GPipe but keeps only about p micro-batches of activations in flight instead of m, saving a lot of memory. Use interleaved 1F1B, with each device holding v non-contiguous chunks of layers, which cuts the bubble by roughly a factor of v at the cost of v times more boundary communication; that's from the Megatron-LM paper. And use fewer stages where TP or recomputation can compensate. You notice a too-large bubble as idle time in the step breakdown, or MFU about ten percent lower than expected while communication isn't high."
+  },
+  {
+   "tag": "痛点",
+   "q_zh": "面试官：「我们千卡作业每天都要掉两三次，每次恢复要 40 分钟，一天白白损失好几个小时。」你怎么接？",
+   "q_en": "Interviewer: \"Our thousand-GPU job fails two or three times a day and each recovery takes 40 minutes, so we lose hours every day.\" How do you respond?",
+   "zh": "**原则**：面试官讲痛点，**先给判断顺序和方案，再反问**，不要把话题转走。\n\n**先把 40 分钟拆开**（30 秒说完）：\n1. **发现**：从故障发生到被发现多久？如果是 hang，默认超时可能就占 10–30 分钟。\n2. **换节点**：重新排队拿 128 台，还是有热备？排队时间不确定，常常是最大的一项。\n3. **起进程 + 建通信组**：rendezvous、NCCL 初始化，千卡下几分钟。\n4. **加载 checkpoint**：1 TB 从远端对象存储拉，假设聚合 20–40 GB/s 要 30–50 秒，但如果存储带宽被别的作业分走，可能长得多。\n5. **重做**：回到上次 checkpoint，丢的进度，取决于间隔。\n6. **预热**：dataloader 预取、CUDA graph / kernel autotune。\n\n**然后按成本从低到高给方案**\n- **立刻能做、不花钱**：把集合通信超时调到分钟级、加心跳和 step 进度监控 —— 发现时间从几十分钟到 1 分钟。\n- **便宜**：预留热备节点（2–3%），换节点不再排队；checkpoint 先写本地 NVMe，恢复时优先读本地 / 邻居。\n- **中等**：checkpoint 改成异步分片，间隔按 Young 公式算（MTBF 12 小时 + C = 3 秒 → 约 8.5 分钟），重做损失从半小时降到几分钟。\n- **较大投入**：两级 / 内存 checkpoint、预创建通信组、进程级恢复。\n- 目标：40 分钟 → 10 分钟以内，每天 2–3 次也只损失约 30 分钟（约 2%）。\n\n**最后两个反问**\n「这 40 分钟里，你们有没有分过阶段耗时，哪一段最长？」\n「掉的是干脆崩溃，还是以 hang 为主？还有，坏过的那些节点有没有重复出问题？」",
+   "en": "The rule: when the interviewer describes a pain point, give the diagnosis order and a plan first, then ask questions.\n\nFirst I'd split the 40 minutes into phases. Detection: how long between failure and noticing it? For a hang, the default timeout alone can be 10 to 30 minutes. Replacement: do we requeue for 128 nodes or have hot spares? Queue time is unpredictable and often the largest piece. Startup: rendezvous and NCCL initialization take minutes at a thousand GPUs. Checkpoint load: 1 terabyte from remote object storage at an assumed 20 to 40 gigabytes a second is 30 to 50 seconds, but much longer if storage bandwidth is shared. Redo: progress since the last checkpoint, which depends on the interval. And warm-up.\n\nThen fixes, cheapest first. Free and immediate: set collective timeouts to minutes and add heartbeats and step-progress monitoring, cutting detection from tens of minutes to about one. Cheap: reserve hot spares, about 2 to 3 percent, so replacement doesn't requeue, and write checkpoints to local NVMe so recovery reads locally or from a neighbor. Medium: asynchronous sharded checkpoints with the interval from the Young formula, about 8.5 minutes for a 12-hour MTBF and 3-second cost, shrinking the redo loss from half an hour to a few minutes. Larger investments: two-tier in-memory checkpoints, pre-created communicators and process-level recovery. The target is under 10 minutes, so even three failures a day costs about 30 minutes, around 2 percent.\n\nThen two questions back. Have you timed each phase, and which is longest? And are the failures mostly clean crashes or hangs, and do the same nodes keep failing?"
+  },
+  {
+   "tag": "多问合一",
+   "q_zh": "面试官一口气问：「70B 训练要多少张卡、多少天？checkpoint 多久存一次？loss spike 了怎么办？」",
+   "q_en": "Interviewer, all at once: \"How many GPUs and how many days for a 70B run, how often do you checkpoint, and what do you do on a loss spike?\"",
+   "zh": "**先复述成编号，再逐条答**：\n「好，三个问题：一、70B 要多少张卡、跑多久；二、checkpoint 多久存一次；三、loss spike 怎么处理。我按顺序说。」\n\n**一、多少卡、多少天**（算数，假设写出来）\n- 总算力：训练 FLOPs ≈ 6 × 参数 × tokens = 6 × 70e9 × 2e12（2T tokens）≈ **8.4e23 FLOPs**。\n- 1,024 张 H100，峰值 989 TFLOPS，假设 MFU 40%：1,024 × 989e12 × 0.4 ≈ 4.05e17 FLOPs/s。\n- 时间 = 8.4e23 ÷ 4.05e17 ≈ 2.07e6 秒 ≈ **24 天**。\n- 反过来：想 12 天跑完就要 2,048 卡；再算上有效训练时间 95%，约 25 天。\n- 显存校验：70B × 16 B = 1.12 TB，TP=8 × PP=4 切 32 路，每卡约 9 GB 参数梯度 + 优化器，放得下。\n\n**二、checkpoint 间隔**\n- 公式 T = √(2 × C × MTBF)。假设 MTBF = 12 小时、异步 C = 3 秒 → 约 510 秒 ≈ **8.5 分钟**，浪费约 1.2%。\n- 如果同步写、C = 30 秒 → 约 27 分钟，浪费约 3.7%。\n- 所以 checkpoint 做成异步分片，间隔 10 分钟左右，保留最近几个滚动点。\n\n**三、loss spike**\n- 检测 loss / grad norm 偏离滑动均值。\n- 回滚到 spike 前（约 100 步）的 checkpoint，**跳过那几百个 batch**（PaLM 的做法），游标是全局样本序号所以能精确跳；复发就查硬件（SDC）。\n- 小幅只告警，不自动回滚。\n\n**补一个对照**：如果面试官接着问「为什么不直接 MFU 拉到 50%」—— 我会说 Megatron-LM 论文里 3,072 张 A100 训 1T 参数约 52% 峰值是**最优配置**下的结果，我们的 70B 在 1,024 卡上 40% 是个现实的目标；每多 1 个百分点，24 天就能省约 14 小时，值得为它调并行切法，但不值得为它牺牲可恢复性。\n\n最后问一句：「三个问题里，你想让我展开哪一个？」",
+   "en": "Restate with numbers first: \"Three questions: how many GPUs and how many days for the 70B, how often to checkpoint, and what to do on a loss spike. I'll take them in order.\"\n\nOne, compute. Training FLOPs are about 6 times parameters times tokens, so 6 times 70 billion times 2 trillion tokens, about 8.4 times 10 to the 23. On 1,024 H100s at 989 teraflops peak and an assumed 40 percent MFU, that's about 4 times 10 to the 17 FLOPs a second, so about 2 million seconds, around 24 days. For 12 days I'd need about 2,048 GPUs, and counting 95 percent effective training time, about 25 days at 1,024. Memory check: 70 billion times 16 bytes is 1.12 terabytes, split 32 ways by TP 8 and PP 4, so about 9 gigabytes per GPU for parameters and gradients plus a small optimizer share with ZeRO-1, which fits.\n\nTwo, checkpoint interval. T equals the square root of 2 times C times MTBF. With a 12-hour MTBF and an asynchronous cost of 3 seconds, that's about 510 seconds, 8.5 minutes, and about 1.2 percent waste. If it were synchronous at 30 seconds, about 27 minutes and 3.7 percent waste. So asynchronous sharded checkpoints roughly every 10 minutes, keeping a rolling few.\n\nThree, loss spike. Detect loss or gradient norm deviating from its moving average. Roll back to a checkpoint before the spike, about 100 steps, and skip the few hundred batches around it, as PaLM did; the cursor is a global sample index so we can skip exactly. If it recurs, suspect hardware, silent data corruption. Mild spikes only alert. Then: \"Which of the three should I go deeper on?\""
+  }
+ ],
+ "skeleton": "**一句话主线**：先把显存和算力的账[[算清楚]]，再让每一次失败的代价有[[上界]]。\n\n**需求**\n- 功能：提交作业，平台拉起跑完 / 卡坏后[[自动续跑]] / 看进度，能暂停、取消、[[fork]]\n- 非功能：MFU [[40%]]；掉节点最多丢一个 [[checkpoint 间隔]]、10 分钟内重启；数据[[不重不漏]]；有效训练时间 ≥ [[90%]]；5 分钟内发现 straggler / spike\n\n**实体**：Job · [[Run]] · ParallelPlan · Checkpoint · [[DataCursor]] · Node\n\n**API**：POST /jobs 返回 [[202]]；用户只说卡数，并行切法由[[规划器]]给；:fork；GET /runs 看重启原因\n\n**HLD 三条**\n1. Job API → 调度器 [[gang + 拓扑]] → Worker；70B 每参数 [[16 字节]] = [[1,120 GB]] → 必须切\n2. Checkpoint [[异步分片]] + 本地 NVMe；Controller 盯心跳 → cordon → [[热备]] → 重启；游标进 checkpoint\n3. Metrics 看 [[MFU]] 和 step 分解，不看 GPU util；异常检测盯 [[straggler]] 和 loss spike\n\n**深挖五个**\n- 并行：TP=[[8]] 放机内 NVLink，PP + DP 跨机；气泡 [[(p−1)/m]]；7B 只用 [[FSDP]]；反问「真的需要 3D 吗」\n- 数据：顺序由 [[(seed, epoch)]] 决定，游标是[[全局样本序号]]，存 RNG\n- checkpoint：1 TB，间隔 T = [[√(2 × C × MTBF)]]；异步后约 [[8.5 分钟]]、浪费约 [[1.2%]]\n- 恢复：[[hang]] 比 crash 贵；默认作业级重启 + 热备；反问「真的需要[[弹性]]吗」\n- 可观测：straggler 一个慢全员慢；spike 回滚 + [[跳数据]]（PaLM）\n\n**数字**：H100 [[80 GB]] / [[989 TFLOPS]]；训练 FLOPs ≈ [[6ND]]；70B 2T tokens 1,024 卡约 [[24]] 天；Llama 3 54 天 [[419]] 次中断",
+ "numbers": [
+  {
+   "k": "H100 SXM 显存",
+   "v": "80 GB HBM3",
+   "src": "NVIDIA 规格表"
+  },
+  {
+   "k": "H100 BF16 稠密算力",
+   "v": "约 989 TFLOPS",
+   "src": "NVIDIA 规格表"
+  },
+  {
+   "k": "H100 机内 NVLink 带宽",
+   "v": "约 900 GB/s（双向合计）",
+   "src": "NVIDIA 规格表（NVLink 4）"
+  },
+  {
+   "k": "InfiniBand NDR 单口",
+   "v": "400 Gb/s ≈ 50 GB/s",
+   "src": "NVIDIA / InfiniBand 规格"
+  },
+  {
+   "k": "混合精度 + Adam 每参数字节",
+   "v": "16 B（2 + 2 + 4 + 4 + 4）",
+   "src": "ZeRO 论文（Rajbhandari et al., 2020）"
+  },
+  {
+   "k": "70B 训练状态总量",
+   "v": "70B × 16 B = 1,120 GB，约 14 张 80 GB 卡仅放状态",
+   "src": "按上面的 16 B 计算"
+  },
+  {
+   "k": "训练 FLOPs 经验公式",
+   "v": "约 6 × 参数量 × tokens",
+   "src": "Kaplan et al. 2020；前向 2 + 反向 4"
+  },
+  {
+   "k": "Megatron-LM 的 MFU",
+   "v": "3,072 张 A100 训 1T 参数，约 52% 峰值",
+   "src": "Megatron-LM SC'21（Narayanan et al.）"
+  },
+  {
+   "k": "流水线气泡比例",
+   "v": "约 (p − 1) / m",
+   "src": "Megatron-LM / 1F1B 调度的标准结论"
+  },
+  {
+   "k": "Llama 3 405B 的故障规模",
+   "v": "54 天内 419 次非预期中断（约 3 小时一次）；16K H100",
+   "src": "Llama 3 论文（Meta, 2024）"
+  },
+  {
+   "k": "Young 公式",
+   "v": "T_opt = √(2 × C × MTBF)",
+   "src": "Young 1974；Daly 2006 高阶修正"
+  },
+  {
+   "k": "本题估算：70B 2T tokens 跑多久",
+   "v": "约 24 天（1,024 H100，MFU 40%）",
+   "src": "假设；6 × 70e9 × 2e12 ÷ (1,024 × 989e12 × 0.4)"
+  },
+  {
+   "k": "本题估算：checkpoint 大小与间隔",
+   "v": "约 1 TB；异步 C=3s、MTBF=12h → 约 8.5 分钟",
+   "src": "假设 MTBF 12h、14 B/参数；Young 公式"
+  },
+  {
+   "k": "本题估算：有效训练时间",
+   "v": "约 95–97%",
+   "src": "假设每天 2 次故障、重启 10 分钟、异步 checkpoint"
+  }
+ ],
+ "defs": [
+  {
+   "term": "MFU",
+   "zh": "模型实际做的 FLOPs 除以硬件理论峰值，衡量训练效率，不是 GPU utilization。",
+   "en": "Model FLOPs utilization: the model's actual FLOPs divided by hardware peak, not GPU utilization."
+  },
+  {
+   "term": "ZeRO / FSDP",
+   "zh": "把优化器状态、梯度、参数在 DP 的各个 rank 之间分片，去掉冗余；FSDP 约等于 ZeRO-3。",
+   "en": "Shard optimizer state, gradients and parameters across data-parallel ranks to remove redundancy; FSDP is roughly ZeRO-3."
+  },
+  {
+   "term": "Tensor parallel",
+   "zh": "把每层的矩阵切到多张卡上，每层都要 all-reduce，放机内 NVLink。",
+   "en": "Split each layer's matrices across GPUs with an all-reduce per layer, kept inside a node on NVLink."
+  },
+  {
+   "term": "Pipeline parallel",
+   "zh": "按层切成几个 stage，只在边界传激活；代价是流水线气泡。",
+   "en": "Split layers into stages and pass activations at boundaries; the cost is the pipeline bubble."
+  },
+  {
+   "term": "Pipeline bubble",
+   "zh": "流水线里 stage 等待数据而空闲的时间，约占 (p − 1) / m。",
+   "en": "Idle time in a pipeline while stages wait for data, about (p minus 1) over m."
+  },
+  {
+   "term": "Activation recomputation",
+   "zh": "前向不存激活、反向时重算，用约 33% 额外计算换显存。",
+   "en": "Don't store activations in forward and recompute them in backward, trading about a third more compute for memory."
+  },
+  {
+   "term": "Sharded checkpoint",
+   "zh": "每个 rank 只写自己那一份状态，并行写，加载时可按新并行度重新分片。",
+   "en": "Each rank writes only its own slice in parallel, and loading can reshard for a different parallel layout."
+  },
+  {
+   "term": "Young / Daly 公式",
+   "zh": "最优 checkpoint 间隔约为 √(2 × 写入开销 × MTBF)。",
+   "en": "The optimal checkpoint interval is about the square root of 2 times checkpoint cost times MTBF."
+  },
+  {
+   "term": "Gang scheduling",
+   "zh": "一个作业需要的所有节点要么一起拿到、要么都不拿，避免部分分配死锁。",
+   "en": "All nodes a job needs are granted together or not at all, avoiding deadlock from partial allocations."
+  },
+  {
+   "term": "Straggler",
+   "zh": "同步训练里比别人慢的 rank，拖慢整个作业。",
+   "en": "A rank slower than its peers in synchronous training, slowing the entire job."
+  },
+  {
+   "term": "Hang",
+   "zh": "某个 rank 卡在集合通信里，其他 rank 干等，没有报错。",
+   "en": "A rank stuck in a collective while all others wait, with no error raised."
+  },
+  {
+   "term": "Silent data corruption",
+   "zh": "硬件算错但没报错，只能靠重算比对发现。",
+   "en": "Hardware computing a wrong result without raising an error, found only by recomputing and comparing."
+  }
+ ],
+ "asks": [
+  {
+   "zh": "你们现在作业掉线后，从发现故障到重新开始训练，大概多久？哪一段最长？",
+   "en": "When a job fails today, how long from detection to training again, and which phase is the longest?"
+  },
+  {
+   "zh": "现在最大的损失来源是 hang、straggler，还是 checkpoint 间隔太长导致的重做？有没有统计过有效训练时间？",
+   "en": "Is your biggest loss hangs, stragglers, or redo from long checkpoint intervals, and do you track effective training time?"
+  }
+ ]
+}

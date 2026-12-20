@@ -1,0 +1,722 @@
+{
+ "id": "a1",
+ "track": "ai",
+ "title": "LLM 推理服务",
+ "subtitle": "多模型 · 多租户 · 流式输出",
+ "prompt_en": "Design an inference platform that serves open-weight LLMs — a 70B, an 8B, and dozens of team fine-tunes — to many internal teams behind an OpenAI-compatible API.",
+ "prompt_zh": "给公司内部几十个团队做一个推理平台：跑开源模型（一个 70B、一个 8B，外加各团队的微调版），对外是 OpenAI 兼容接口，支持流式。",
+ "hook": "这题考的不是「会不会用 vLLM」。\n面试官想看三件事：\n\n1. 你知道 GPU 推理的瓶颈在哪 —— prefill 吃算力，decode 吃显存带宽，KV cache 吃显存。\n2. 你能把这三个瓶颈翻译成设计决策 —— batching、KV 管理、路由、限流、扩容。\n3. 你会算账 —— 一张卡能扛多少并发，是 KV cache 算出来的，不是拍脑袋。\n\n所以整场的主线是：**先让一张卡跑满，再让一群卡分得公平、扩得动、挂得起。**",
+ "steps": [
+  {
+   "key": "req",
+   "zh": "开场先报路线：「我先对需求，再列实体和接口，画一下请求怎么走，然后按功能一条条搭高层设计，最后挑几个点深挖。」\n\n### 功能需求（top 3）\n\n1. 调用方用 OpenAI 兼容接口发请求，指定模型，**流式**拿到结果。\n2. 平台方能上线 / 下线模型，包括各团队的 LoRA 微调版，调用方不用改代码。\n3. 每个团队（租户）有配额和优先级：在线对话优先，离线批量可以慢慢跑。\n\n**Out of scope**：训练和微调本身、计费结算、内容安全审核（放在网关前面另一个服务）、多模态。\n\n### 非功能需求（量化）\n\n1. **延迟**：交互请求 TTFT p95 < 500ms（prompt ≤ 4k tokens），TPOT p95 < 50ms，也就是每秒 20 个 token 以上。\n2. **成本 / 吞吐**：GPU 是最贵的东西。目标不是「GPU 跑满」，是 **goodput 最大** —— 满足 SLO 的 token 数 / 秒 / 卡。\n3. **隔离**：一个团队把流量打爆，别人的 p95 不能跟着坏。\n4. **可用性**：99.9%。一台机器挂了，最多它身上正在跑的那几条流失败，而且能重试。\n5. **弹性**：白天流量是夜里的 3–5 倍。拉起一个 70B 副本要分钟级 —— 这条会改设计。\n\n**Out of scope**：跨 region 强一致、请求级 exactly-once（生成本来就不是确定性的）。\n\n### 规模（先问，再报假设）\n\n- 峰值 500 req/s，其中 70B 占 20%，也就是 100 req/s。\n- 平均 prompt 1,500 tokens，平均输出 300 tokens。\n- 估算我先不做，到「要几张卡」和「一张卡多少并发」这两个决策点再算。",
+   "en": "I'll start by laying out the route: requirements, core entities, the API, a quick request flow, then build the high-level design one functional requirement at a time, and finish with deep dives.\n\n**Functional.** One, a caller sends an OpenAI-compatible request, picks a model, and gets a streamed response. Two, the platform team can add or remove models, including each team's LoRA fine-tunes, without callers changing code. Three, each team is a tenant with a quota and a priority: interactive traffic first, offline batch can wait. Out of scope: training and fine-tuning, billing, content moderation, and multimodal.\n\n**Non-functional.** Latency: time to first token under 500 milliseconds at p95 for prompts up to 4k tokens, and time per output token under 50 milliseconds, so at least 20 tokens a second. Cost: GPUs are the expensive part, so the goal is not \"GPUs look busy\", it's maximum goodput, meaning tokens per second per GPU that actually meet the SLO. Isolation: one team's spike must not hurt another team's p95. Availability: three nines, and a dead machine only fails the streams it was serving, which can be retried. Elasticity: daytime traffic is three to five times night traffic, and bringing up a 70B replica takes minutes, which will shape the design.\n\n**Scale.** I'll assume 500 requests a second at peak, 20 percent of them on the 70B, so 100 a second. Average prompt 1,500 tokens, average output 300. I'll do the math when it changes a decision."
+  },
+  {
+   "key": "ent",
+   "zh": "初版，只列名词，字段到 HLD 落库的时候再补：\n\n- **Model**：一份基础权重（70B / 8B），带它需要的 GPU 规格。\n- **Adapter**：挂在某个 base 上的 LoRA 微调，属于某个租户。\n- **Replica**：一个跑起来的推理引擎实例 = 模型 × GPU 形状（比如 TP=4）× 引擎参数。\n- **Tenant**：一个团队，配额（tokens/min）+ 优先级。\n- **Request**：一次生成请求，prompt + 参数 + 优先级。\n- **KV Block**：KV cache 的一块（固定 token 数），可以被多个请求共享（prefix cache）。\n\n最后这个是推理题特有的。很多人漏掉它，但后面一半的深挖都是在管它。",
+   "en": "A first pass, nouns only. Model is a set of base weights with the GPU shape it needs. Adapter is a LoRA fine-tune on top of a base, owned by a tenant. Replica is one running engine: a model on a GPU shape, like tensor parallel four, with engine settings. Tenant is a team with a token quota and a priority. Request is one generation call. And KV Block is a fixed-size chunk of the KV cache that can be shared across requests for prefix caching. That last one is specific to inference, and half of the deep dives are really about managing it."
+  },
+  {
+   "key": "api",
+   "zh": "```\nPOST /v1/chat/completions   {model, messages, max_tokens, stream: true, priority?}\n                            -> SSE: data: {delta} ... data: {usage} data: [DONE]\nPOST /v1/batches            {input_file_id, model, completion_window: \"24h\"}  -> 202 {batch_id}\nGET  /v1/batches/{batch_id} -> {status, output_file_id, counts}\n\nPOST /admin/models          {name, weights_uri, gpu_shape, min_replicas, max_replicas}\nPOST /admin/adapters        {base_model, adapter_uri, tenant}\n```\n\n几个要讲出来的点：\n\n- **租户从 API key 取**，绝不从 body 里取。\n- 流式用 **SSE**：单向、走普通 HTTP、穿得过各种代理。WebSocket 在这里没有必要。\n- 最后一帧带 **usage**（prompt_tokens / completion_tokens），计量靠它。\n- `model` 字段可以写 `llama-70b` 也可以写 `llama-70b:team-x-lora`，调用方不关心它怎么部署 —— 这就是功能 2 要的「不改代码」。\n- 离线批量是 **202 + 轮询**，因为它是 long-running task。",
+   "en": "Chat completions is the main call, streamed over server-sent events, with a final usage frame so we can meter tokens. Batches is the offline path: it returns 202 with a batch id, and the caller polls. The admin side registers models and adapters. Three things I'd call out. The tenant comes from the API key, never the body. SSE is enough because the stream is one-way and it passes through ordinary HTTP proxies. And the model field can name a base model or an adapter, like llama-70b colon team-x-lora, so callers never care how it's deployed."
+  },
+  {
+   "key": "flow",
+   "zh": "推理服务不是数据处理题，但「一个请求在 GPU 上怎么走」值得 30 秒画一下，后面所有优化都挂在这几步上：\n\n1. **Gateway**：认证 → 拿到租户 → 按 token 预扣配额（prompt tokens + max_tokens）。\n2. **Router**：在这个模型的副本里挑一个（看负载、看谁手里有这段 prefix 的 KV）。\n3. **引擎调度器**：请求进等待队列。每一轮 iteration，调度器决定这一轮跑哪些序列。\n4. **Prefill**：一次性算完整段 prompt 的 KV，写进 paged KV blocks，吐出第一个 token。**这一步决定 TTFT。**\n5. **Decode**：每轮每条序列只生成 1 个 token，边生成边通过 SSE 推回去。**这一步决定 TPOT。**\n6. **结束**：释放 KV blocks（或者留下当 prefix cache），发 usage 事件给计量，退还多扣的配额。",
+   "en": "Even though this isn't a data pipeline, the request lifecycle is worth thirty seconds because every optimization hangs off it. The gateway authenticates and reserves quota in tokens. The router picks a replica of that model. The engine's scheduler queues the request and, every iteration, decides which sequences run. Prefill computes the KV cache for the whole prompt in one pass and emits the first token, which sets time to first token. Decode then produces one token per sequence per iteration and streams it back, which sets time per output token. At the end we free the KV blocks or keep them as prefix cache, emit usage, and refund unused quota."
+  }
+ ],
+ "hld": [
+  {
+   "fr": "1) 调用方发请求，流式拿到结果",
+   "zh": "先搭最少的组件让它能跑：\n\n调用方 → **API Gateway**（鉴权）→ **Router** → **Replica**（推理引擎，比如 vLLM / SGLang，跑在一台 4×H100 上，TP=4）。\n\nGateway 和 Router 是无状态的，横向随便加。真正难的是 Replica 里面：**一张卡怎么同时服务很多请求？**\n\n为什么这件事这么重要 —— 先算一下 decode 的下限：\n\n- 70B fp16 权重 = 140 GB。\n- 每生成一个 token，要把全部权重从显存读一遍。\n- TP=4，四张 H100 显存带宽加起来约 13.4 TB/s。\n- 140 GB ÷ 13.4 TB/s ≈ **10ms / token**。这是 batch=1 时的物理下限。\n\n关键在这里：batch=1 读一遍权重出 1 个 token，batch=64 读一遍权重出 64 个 token。\ndecode 是 **memory-bound**，算力大量闲着，所以 **batch 加大几乎是免费的** —— 直到 KV cache 把显存吃满。\n\n这就引出第一个选择（见取舍卡）。\n\n结果怎么回去：SSE。客户端断开要**立刻取消生成**，不然这条序列的 KV 一直占着显存、白白生成到 max_tokens。",
+   "en": "Minimum to make it work: client, API gateway for auth, a router, and replicas running an engine like vLLM or SGLang on a node with four H100s using tensor parallelism. Gateway and router are stateless. The hard part is inside the replica: how does one GPU serve many requests at once?\n\nHere's why it matters. A 70B model in fp16 is 140 gigabytes. Every decode step reads all of those weights. Four H100s give about 13.4 terabytes a second of memory bandwidth, so the floor is roughly 10 milliseconds per token at batch size one. But at batch size 64, the same weight read produces 64 tokens. Decode is memory-bound and the compute is mostly idle, so a bigger batch is nearly free until the KV cache fills memory. That's the first decision.\n\nResults go back over SSE, and if the client disconnects we cancel generation immediately, otherwise that sequence keeps its KV memory and burns GPU time up to max tokens.",
+   "add": [
+    "client",
+    "gw",
+    "router",
+    "r70"
+   ],
+   "edges": [
+    "client>gw:SSE",
+    "gw>router",
+    "router>r70"
+   ],
+   "choices": [
+    "c_batch",
+    "c_stream"
+   ]
+  },
+  {
+   "fr": "2) 平台方上线 / 下线模型（含团队 LoRA），调用方不改代码",
+   "zh": "加三样东西：\n\n- **Model Registry**（Postgres）：模型名 → 权重地址、GPU 形状、TP 度、引擎参数、min/max 副本数；adapter → base、租户、地址。\n- **Controller**：一个 reconcile 循环（k8s operator 的思路）。读 registry 里的「期望状态」，和实际跑着的副本比，多了缩、少了拉。\n- **对象存储**放权重，节点本地 **NVMe** 做缓存。\n\nRouter 不每次查库：它 watch registry，把「模型 → 副本列表」放内存里。\n\n**Registry 旁边要写的字段**：`model.gpu_shape`、`model.tp`、`adapter.base_model`、`adapter.tenant`、`replica.state`（loading / ready / draining）。\n\n这里的关键选择是：**几十个团队各有一个 LoRA，怎么部署？**\n\n假设：50 个团队，每个团队一个 70B 的 LoRA。\n每个都起一套完整部署 = 50 × 4 张 H100 = 200 张卡，大部分时间每套只有零星流量。\n但 LoRA adapter 本身只有几十到几百 MB（取决于 rank 和挂在哪些层），base 权重 140 GB 是大家共用的。\n所以正确的形状是：**一个 base 副本同时挂很多 adapter**，一个 batch 里混着不同 adapter 的请求一起算（S-LoRA / Punica 这条路，vLLM 也支持 multi-LoRA）。",
+   "en": "Three additions. A model registry in Postgres maps a model name to its weights, GPU shape, tensor parallel degree, engine settings and replica bounds, and maps each adapter to its base and tenant. A controller runs a reconcile loop like a Kubernetes operator: compare desired state in the registry with what's running, and scale up or down. Weights live in object storage with a local NVMe cache on each node. The router watches the registry and keeps the model-to-replica map in memory.\n\nThe key decision is how to deploy dozens of team fine-tunes. Say 50 teams each have a LoRA on the 70B. A full deployment per team is 50 times four GPUs, 200 GPUs, mostly idle. But an adapter is only tens to hundreds of megabytes, while the 140 gigabyte base is shared. So the right shape is one base replica serving many adapters, mixing requests for different adapters in the same batch. That's the S-LoRA and Punica line of work, and vLLM supports multi-LoRA serving.",
+   "add": [
+    "reg",
+    "ctrl",
+    "obj",
+    "nvme",
+    "r8"
+   ],
+   "edges": [
+    "reg>router:路由表 watch",
+    "reg>ctrl:期望状态",
+    "ctrl>r70:拉起 / 缩容",
+    "obj>nvme:预拉权重",
+    "nvme>r70:加载",
+    "router>r8"
+   ],
+   "choices": [
+    "c_lora",
+    "c_route"
+   ]
+  },
+  {
+   "fr": "3) 每个团队有配额和优先级；离线批量慢慢跑",
+   "zh": "两件事：**限流用什么单位**，**离线流量放哪**。\n\n**限流单位**：\n\n假设：A 团队发 1 个请求，prompt 32k tokens；B 团队发 1 个请求，prompt 50 tokens。\n按 QPS 算，两个都是「1 个请求」。\n但 A 的 prefill 算力是 B 的 600 多倍，KV 显存也是。\n所以**限流的单位必须是 token**。\n\n做法：Gateway 上每个租户一个 token bucket。进来时按 prompt tokens + max_tokens **预扣**，结束时按实际用量**退还**。\n预扣的原因：不扣的话，一个租户可以一次塞进 1,000 个请求，等发现超了，KV 已经被占满了。\n\n**优先级**：请求带 class（interactive / batch）。Gateway 只管「这个租户还有没有额度」，**谁先跑**是引擎调度器的事（深挖 3）。\n\n**离线批量**：`/v1/batches` 写进一个 **Batch 队列**，Batch Dispatcher 用低优先级往同一批副本里喂，只在有空闲 KV 的时候喂。\n在线流量一来，离线的序列先被抢占。这样夜里的空闲 GPU 被离线吃掉，白天让位。\n\n用量事件（usage）从 Gateway 发到计量（Kafka → 账单），这一路是异步的，不能卡住响应。",
+   "en": "Two questions: what unit do we rate limit in, and where does offline traffic go.\n\nUnit first. Team A sends one request with a 32k-token prompt. Team B sends one with 50 tokens. By requests per second they're equal, but A costs over 600 times the prefill compute and KV memory. So the unit has to be tokens. Each tenant gets a token bucket at the gateway. On admission we reserve prompt tokens plus max tokens, and refund the difference at the end. We reserve up front because otherwise a tenant can push a thousand requests in at once and fill the KV cache before we notice.\n\nPriority: each request has a class, interactive or batch. The gateway only answers \"does this tenant have budget\". Which sequence runs first is the engine scheduler's job, which I'll cover in a deep dive.\n\nOffline batch goes into a batch queue. A dispatcher feeds it into the same replicas at low priority, only when there's free KV capacity, and those sequences are the first to be preempted. So idle night-time GPUs get used, and batch steps aside during the day. Usage events flow asynchronously from the gateway to metering.",
+   "add": [
+    "meter",
+    "bq",
+    "bd"
+   ],
+   "edges": [
+    "gw>meter:usage",
+    "client>bq:/v1/batches",
+    "bq>bd",
+    "bd>router:低优先级"
+   ],
+   "choices": [
+    "c_quota",
+    "c_offline"
+   ]
+  }
+ ],
+ "dives": [
+  {
+   "nfr": "延迟（TTFT / TPOT）",
+   "focus": [
+    "router",
+    "r70"
+   ],
+   "q": "长 prompt 进来，为什么别人的流会卡？TTFT 和 TPOT 怎么同时守住？",
+   "zh": "**为什么会卡**\n\n假设：一个副本上正有 60 条流在 decode，每轮 30ms。\n这时进来一个 16k tokens 的 RAG 请求。\n如果调度器把它的整段 prefill 塞进同一轮 —— 这一轮要算 16k tokens，可能几百 ms。\n这 60 条流在这一轮里都停住了。用户看到的就是：字吐到一半，卡一下。\n**TPOT 的 p99 就是被 prefill 打坏的。**\n\n**怎么修**：chunked prefill（Sarathi-Serve 的思路）。\n每一轮给一个 token 预算，比如 2,048。先放 decode 的 token（每条流 1 个），剩下的预算给 prefill，长 prompt 切成几块分几轮做完。\n代价：这条长 prompt 自己的 TTFT 变长一点。换来的是所有正在 decode 的流不抖。\n\n**再往上一档：PD 分离**（DistServe / Splitwise / Mooncake）。\nprefill 一池卡，decode 一池卡，prefill 算完把 KV 通过 RDMA / NVLink 传到 decode 卡。两池可以各自选 TP 度、各自扩容。\n**但真的需要吗？** 我们平均 prompt 1.5k、输出 300，chunked prefill 一般就够。\nPD 分离是在 prompt 很长（RAG、长文档、agent 多轮上下文 10k+）而且 SLO 很紧时才值得 —— 它多了 KV 传输带宽、两池配比要调、一个请求跨两台机器，故障面也更大。\n\n**TTFT 的大头：prefix cache**\n\n先回头算一下要几张卡（这是会改设计的估算）：\n\n- 70B 的 prefill：100 req/s × 1,500 tokens = 15 万 tokens/s。\n- 每个 token 前向约 2 × 70B = 140 GFLOP → 约 2.1 × 10^16 FLOP/s。\n- decode：100 × 300 = 3 万 tokens/s → 约 0.4 × 10^16 FLOP/s。\n- 假设实际 MFU 40%，一张 H100 约 400 TFLOP/s → 一共约 **64 张卡、16 个 TP=4 副本**。\n- 注意比例：**prefill 占了八成算力。**\n\n所以最大的杠杆是**不算重复的 prefill**。agent 和 RAG 的请求，开头往往是同一段 2k 的 system prompt + 工具定义。\n引擎按 block 做 hash（vLLM automatic prefix caching / SGLang RadixAttention），命中的 block 直接复用 KV，不重算。\n命中一半，prefill 算力就省一半，TTFT 也直接掉。\n\n但引擎内 prefix cache 只在**同一个副本**里有效 —— 这就是为什么 Router 要做 prefix 亲和（取舍卡「Router 怎么选副本」）。\n\n**TPOT 再压：speculative decoding**\n小模型先猜 k 个 token，大模型一次验证。在 batch 小、算力闲的时候有用（夜里、低峰、长尾租户）。\nbatch 大的时候已经 compute-bound，猜错的 token 是纯浪费 —— 所以它要能按负载开关，不是一律打开。",
+   "en": "Why do streams stall? Say a replica has 60 streams decoding at 30 milliseconds per step, and a 16k-token RAG request arrives. If the scheduler puts its whole prefill into one iteration, that iteration takes hundreds of milliseconds and all 60 streams freeze. That's what breaks p99 time per output token.\n\nThe fix is chunked prefill, the Sarathi-Serve idea. Each iteration has a token budget, say 2,048. Decode tokens go in first, one per stream, and the rest of the budget goes to prefill, so a long prompt is split across several iterations. The long request's own first token comes a bit later, but nobody else stutters.\n\nOne level up is prefill-decode disaggregation, like DistServe, Splitwise and Mooncake: separate GPU pools, with KV transferred over RDMA or NVLink. Each pool picks its own parallelism and scales on its own. But do we need it? With 1,500-token prompts and 300-token outputs, chunked prefill is usually enough. Disaggregation pays off with very long prompts and tight SLOs, and it costs KV transfer bandwidth, pool ratio tuning, and a bigger failure surface.\n\nNow the capacity math, because it changes the design. Prefill on the 70B is 100 requests times 1,500 tokens, 150 thousand tokens a second, at about 140 gigaflops per token. That's around 2 times 10 to the 16 flops a second. Decode is about a fifth of that. At 40 percent utilization an H100 does about 400 teraflops, so roughly 64 GPUs, 16 replicas. And prefill is about 80 percent of the compute.\n\nSo the biggest lever is not recomputing prefill. Agent and RAG requests often start with the same 2k-token system prompt and tool definitions. The engine hashes KV blocks, like vLLM's automatic prefix caching or SGLang's RadixAttention, and reuses matching blocks. A 50 percent hit rate cuts prefill compute in half. But it only works within one replica, which is why the router needs prefix affinity.\n\nFor time per token, speculative decoding helps when batches are small and compute is idle. At large batch sizes we're compute-bound and wrong guesses are pure waste, so it should switch on and off with load.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_prefill",
+    "c_prefix"
+   ]
+  },
+  {
+   "nfr": "成本（goodput）",
+   "focus": [
+    "r70",
+    "r8"
+   ],
+   "q": "一个副本到底能扛多少并发？怎么知道它「满了」？",
+   "zh": "**并发上限是 KV cache 算出来的**\n\nLlama-3-70B：80 层，8 个 KV head（GQA），head_dim 128，fp16。\n每个 token 的 KV = 2（K 和 V）× 80 × 8 × 128 × 2 字节 = **320 KB**。\n\n一个 TP=4 副本：\n- 显存 4 × 80 = 320 GB。\n- 权重 140 GB，再留一成给激活和 CUDA graph。\n- 剩下约 **150 GB 给 KV**。\n\n平均一条序列 1,500 + 300 = 1,800 tokens → 约 576 MB。\n- **按需分配**（paged）：150 GB ÷ 0.576 GB ≈ **260 条并发**。\n- **按 max_len 8k 预分配**（老做法）：每条先占 2.5 GB → 只有 **约 57 条**。\n\n同样的卡，并发差 4–5 倍。decode 又是 batch 越大越划算，所以吞吐也差这么多。\n这就是 PagedAttention 的意义：KV 按 16 个 token 一块分配，像操作系统的虚拟内存一样用 block table 映射。论文里报告老系统浪费 60–80% 的 KV 显存，vLLM 降到 4% 以下，吞吐 2–4 倍。\n\n**再往上压**：\n- **FP8 权重**：140 GB → 70 GB，多出来的全给 KV。代价是质量 —— 要拿我们自己的评测集过一遍，不只看公开 benchmark。\n- **FP8 KV cache**：KV 减半 = 并发翻倍。对长上下文影响更大，同样要评测。\n- **TP=4 还是 TP=8**：TP=8 每个副本 KV 空间更大、单条更快；但 all-reduce 通信更多、副本数减半，路由和容错的颗粒更粗。先压测两种，看 goodput 曲线。\n\n**怎么知道它满了 —— 别看 GPU utilization**\n\nnvidia-smi 的 utilization 是「这段时间里有没有 kernel 在跑」。batch=1 慢慢 decode 也能显示 100%。\n它说明不了还能不能再塞请求。\n\n该看的：\n- **KV block 占用率**（快满了就要开始排队或抢占）\n- **等待队列里的 pending tokens**\n- **TTFT / TPOT 的 p95** 离 SLO 还有多远\n\n最后做法：压测画一条曲线，横轴并发，纵轴 TPOT。找到「TPOT 刚好碰到 50ms」的那个点，把引擎的 max_num_seqs 和 token 预算设在那里。那个点上的 tokens/s 就是这个副本的 goodput。",
+   "en": "Concurrency is set by the KV cache. Llama 3 70B has 80 layers, 8 KV heads with grouped-query attention, head dimension 128. In fp16 that's 2 times 80 times 8 times 128 times 2 bytes, about 320 kilobytes per token. A tensor-parallel-four replica has 320 gigabytes. Minus 140 for weights and some headroom, about 150 gigabytes is left for KV. An average sequence of 1,800 tokens is about 576 megabytes. With paged allocation that's around 260 concurrent sequences. If we preallocate for an 8k max length, each takes 2.5 gigabytes and we get about 57. Same hardware, four to five times the concurrency, and since decode gets cheaper per token with bigger batches, roughly that much throughput. That's PagedAttention: KV in 16-token blocks mapped through a block table like virtual memory. The paper reports existing systems wasting 60 to 80 percent of KV memory, vLLM under 4 percent, and two to four times the throughput.\n\nTo push further: FP8 weights halve the weights and hand that memory to KV, FP8 KV cache doubles concurrency, but both need our own eval set, not just public benchmarks. Tensor parallel eight gives more KV room per replica but more all-reduce traffic and half as many replicas. Benchmark both.\n\nHow do we know a replica is full? Not GPU utilization. That number only says a kernel was running; batch size one can show 100 percent. Watch KV block usage, pending tokens in the queue, and p95 latency against the SLO. Then load test: concurrency on one axis, time per token on the other, and set the engine's max sequences where it touches 50 milliseconds. Tokens per second at that point is the replica's goodput.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_capacity"
+   ]
+  },
+  {
+   "nfr": "隔离 / 公平",
+   "focus": [
+    "gw",
+    "r70",
+    "bd"
+   ],
+   "q": "一个租户把副本塞满了，别人的请求怎么办？",
+   "zh": "Gateway 的 token bucket 管的是「一分钟内总量」。它管不了**同一时刻**谁占着 KV。\n\n假设：A 团队的 bucket 很大（他们买了大额度），一秒钟灌进来 300 个长请求。\n它们都没超额度，全被放进了副本。\n引擎调度器如果是 FIFO —— KV 被 A 占满，B 团队一个 50 token 的聊天请求排在 300 个后面，TTFT 变成几秒。\n**额度没超，但隔离已经坏了。**\n\n**引擎内要按租户公平调度**：\n- 每个租户一个等待队列。\n- 调度器每轮挑「到目前为止被服务 token 最少的租户」的请求先进 —— 这就是 VTC（Virtual Token Counter，OSDI'24 那篇 LLM serving 公平性的论文）。按 token 记账，不按请求数。\n- 优先级叠在上面：interactive 永远先于 batch。\n\n**KV 满了还要进来高优先级的请求 → 抢占**：\n- **recompute**：直接扔掉低优先级序列的 KV，以后重新 prefill。新版 vLLM 默认这样。适合短序列、算力有富余。\n- **swap**：把 KV 拷到 CPU 内存，以后拷回来。适合长序列（重算太贵），但吃 PCIe 带宽，拷的时候也在影响别人。\n- 被抢占的永远先是 batch class，其次是超了公平份额的租户。\n\n**还不够怎么办**：给付费最多 / SLO 最严的租户**专用副本**。代价是利用率下降，所以只给极少数。\n\n一句话：**Gateway 管总量，调度器管瞬时，专用副本管极端情况。**",
+   "en": "The gateway's token bucket controls volume per minute. It can't control who holds KV memory right now. Say team A has a large quota and sends 300 long requests in one second. None exceed the quota, so all are admitted. With a first-in-first-out scheduler, A fills the KV cache, and team B's 50-token chat request waits behind 300 others. Quota is fine, isolation is broken.\n\nSo the engine schedules fairly per tenant. Each tenant has its own queue, and each iteration admits from the tenant that has received the fewest tokens so far. That's the virtual token counter idea from the OSDI 2024 paper on LLM serving fairness. It counts tokens, not requests. Priority sits on top: interactive always before batch.\n\nWhen KV is full and a high-priority request arrives, we preempt. Recompute drops the victim's KV and redoes prefill later, which is vLLM's default and fine for short sequences. Swap copies KV to CPU memory, better for long sequences, but it uses PCIe bandwidth. Victims are batch traffic first, then tenants over their fair share. For the few tenants with the strictest SLOs, dedicated replicas, at the cost of utilization. Gateway for volume, scheduler for the instant, dedicated capacity for the extremes.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_fair"
+   ]
+  },
+  {
+   "nfr": "可用性",
+   "focus": [
+    "router",
+    "ctrl",
+    "mon"
+   ],
+   "q": "一台 GPU 机器在流式输出到一半时挂了，会怎样？",
+   "zh": "先分清两种情况：\n\n**还没吐出任何 token 就挂了**（还在排队或 prefill）\n→ Router 透明重试到另一个副本。用户只是 TTFT 慢一点，完全无感。\n\n**已经吐出一半了**\n→ 不能假装没事，生成不是确定性的，换个副本重来，后半句可能和前半句接不上。\n两种做法：\n- 返回一个明确的错误帧（`finish_reason: error`），让 SDK 决定重来。简单、诚实。\n- 或者 Router 把「原 prompt + 已经发出去的 token」当成新 prompt 续写。用户看到的是同一条流接着往下走，只是中间停顿一下。代价是一次额外 prefill，而且采样参数相同也不保证风格完全一致。\n默认第一种，对聊天类租户开第二种。\n\n**怎么尽早发现坏卡**\n- 别只靠「请求失败了才知道」。读 DCGM 指标：Xid 错误、ECC 错误、NVLink 错误、温度。\n- 有异常的副本先标 **draining**：不接新请求，在跑的跑完，然后 Controller 换掉。\n- Router 侧加**熔断**：一个副本连续错误率超阈值，先摘掉，过一会儿放一点流量探活。\n\n**为什么不承诺 exactly-once**\n对流式聊天，用户可以重发，重复生成只是多花点钱。\n对离线批量，每条输入有 `custom_id`，Batch Dispatcher 按 id 记录完成状态，挂了从没完成的那条接着跑 —— 这里需要的是**幂等续跑**，不是 exactly-once。\n\n**整个可用区挂了**\n副本分散在多个 AZ，Router 跨 AZ 选。registry 用托管 Postgres 多 AZ。权重在对象存储，任何 AZ 都能拉。",
+   "en": "Two cases. If no token has been sent yet, the router retries on another replica and the user just sees a slower first token. If half the answer is already out, we can't pretend: generation isn't deterministic, and a fresh run may not continue the sentence. Either we send an explicit error frame and let the SDK retry, which is simple and honest, or the router resumes by sending the original prompt plus the tokens already streamed as a new prompt, so the user sees a pause and then the same stream continuing. That costs an extra prefill and the style may drift slightly. Default to the first, enable the second for chat tenants.\n\nDetect bad GPUs early instead of waiting for failures: watch DCGM signals like Xid errors, ECC errors, NVLink errors and temperature. Mark a suspicious replica as draining: no new requests, finish current ones, then the controller replaces it. The router also circuit-breaks replicas with a high error rate and probes them later.\n\nWe don't promise exactly-once. For chat, a retry just costs a little more. For batch, each line has a custom id and the dispatcher records completion, so after a crash it resumes from the unfinished lines. That's idempotent resume, not exactly-once. For a zone outage, replicas are spread across zones, the registry is multi-zone, and weights in object storage are reachable from anywhere.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_fail"
+   ]
+  },
+  {
+   "nfr": "弹性",
+   "focus": [
+    "ctrl",
+    "nvme",
+    "mon",
+    "bd"
+   ],
+   "q": "白天流量涨 3–5 倍，拉起一个 70B 副本要几分钟，怎么扩？",
+   "zh": "**先算冷启动要多久**（这个数会改设计）\n\n- 70B fp16 权重 140 GB。\n- 从对象存储拉，假设单机 1–2 GB/s → **70–140 秒**，光是下载。\n- 再加：加载进显存、初始化引擎、CUDA graph capture、预热 → 总共**几分钟**。\n\n几分钟意味着：**等看到延迟变差再扩容，就已经晚了。**\n\n**扩容信号**\n- 不要用 CPU 或 GPU utilization（理由见深挖 2）。\n- 用 **pending tokens**（排队的 token 总数）和 **KV 占用率**，加上 TTFT p95 的趋势。\n- 缩容要慢：冷却时间长一点，避免抖动。\n\n**缩短冷启动**\n- 节点 NVMe 预先缓存热门模型的权重，Controller 在调度时优先选「已经有这份权重」的节点。\n- 权重**流式加载**：边从存储读边往显存写，不先落盘再读一遍（safetensors 可以 mmap，很多 loader 都支持流式）。\n- 保留一个 **warm pool**：几台已经加载好权重、但不接流量的副本。代价是钱。\n\n**再往上：别把扩容当唯一手段**\n\n一个很多人没问的问题：**真的需要给 70B 做 autoscaling 吗？**\n公司的 GPU 大多是包年预留的，夜里缩下去也不省钱。\n更好的做法：\n- **按日周期提前扩**（预测式），而不是被动等指标。\n- **离线批量当缓冲**：夜里离线把 GPU 吃满；白天在线涨了，先抢占离线、把副本让给在线。不用等任何冷启动。\n- 真正需要动态的是**多个模型之间腾挪 GPU**：8B 夜里没人用，把那几台机器换成跑离线 embedding 回填。\n- 冷门的团队 LoRA 可以 scale-to-zero —— adapter 只有几百 MB，加载是秒级的，base 一直在。",
+   "en": "First, how long is a cold start? 140 gigabytes of weights at one to two gigabytes a second from object storage is 70 to 140 seconds just to download, then loading, engine init, CUDA graph capture and warm-up, so several minutes. That means scaling on observed latency is already too late.\n\nSignals: not CPU or GPU utilization. Use pending tokens in the queue and KV usage, plus the trend of p95 time to first token. Scale down slowly to avoid flapping.\n\nShorten the cold start: cache popular weights on local NVMe and schedule onto nodes that already have them, stream weights straight from storage into GPU memory, and keep a small warm pool of loaded replicas that take no traffic, which costs money.\n\nBut the senior question is: do we even need to autoscale the 70B? Most company GPUs are reserved, so scaling down at night saves nothing. Better: scale ahead of the daily curve, and use offline batch as the buffer. At night batch fills the GPUs; in the day, interactive traffic preempts batch and takes those replicas with no cold start at all. What really needs to be dynamic is moving GPUs between models, like turning idle 8B nodes into an embedding backfill job at night. And rarely used team adapters can scale to zero, because loading a few hundred megabytes takes seconds while the base stays up.",
+   "add": [
+    "mon"
+   ],
+   "edges": [
+    "r70>mon",
+    "r8>mon",
+    "mon>ctrl:扩缩信号"
+   ],
+   "choices": [
+    "c_scale"
+   ]
+  }
+ ],
+ "final": {
+  "zh": "**终版**：调用方 → Gateway（鉴权、按 token 预扣配额、发 usage）→ Router（按模型 / adapter 选池，池内 prefix 亲和 + 有界负载，看引擎上报的 KV 占用和 pending tokens）→ Replica（continuous batching + paged KV + chunked prefill + prefix cache + 按租户公平调度 + multi-LoRA）。\nRegistry + Controller 管期望状态和副本生命周期；权重从对象存储预拉到 NVMe；Metrics 喂给 Controller 做扩缩；离线批量走队列，低优先级填谷、随时让位。",
+  "en": "Final design: clients go through the gateway for auth, token quota and usage events; the router picks the pool by model or adapter, then a replica by prefix affinity with bounded load, using KV usage and pending tokens reported by the engines; each replica runs continuous batching, paged KV, chunked prefill, prefix caching, per-tenant fair scheduling and multi-LoRA. The registry and controller own desired state and replica lifecycle, weights are pre-pulled to NVMe, metrics drive scaling, and offline batch fills the gaps at low priority and yields instantly.",
+  "levels": [
+   {
+    "lvl": "Mid",
+    "t": "能把六步走完；知道 continuous batching 和 KV cache 是什么；限流想到按 token；能说出流式用 SSE。"
+   },
+   {
+    "lvl": "Senior",
+    "t": "能用 KV cache 算出一个副本的并发上限；讲清 chunked prefill 为什么守住 TPOT；prefix cache + 亲和路由；不用 GPU util 做扩容信号；失败重试分「出没出过 token」。"
+   },
+   {
+    "lvl": "Staff",
+    "t": "从成本出发：算出 prefill 占八成算力，所以 prefix cache 是第一杠杆；对 PD 分离、autoscaling 反问「真的需要吗」；用离线批量当弹性缓冲；讲清 goodput 怎么压测出来、怎么变成调度参数。"
+   }
+  ]
+ },
+ "choices": {
+  "c_batch": {
+   "q": "一张卡怎么同时服务很多请求？",
+   "bad": {
+    "t": "一次只跑一个请求",
+    "why": "decode 时每出一个 token 都要把 140 GB 权重读一遍，算力几乎全闲着。一张 4 卡机器每秒只出几十个 token。"
+   },
+   "good": {
+    "t": "Static batching：凑够一批一起跑",
+    "why": "读一遍权重出一批 token，吞吐上来了。但整批要等最长的那条生成完才能换下一批：假设 A 要 20 个 token、B 要 500 个，A 的位置空等 480 轮。新请求也要等下一批，TTFT 很差。"
+   },
+   "great": {
+    "t": "Continuous batching + PagedAttention",
+    "why": "每一轮（iteration）重新决定谁在 batch 里：谁生成完谁走，新请求下一轮就进（Orca 的 iteration-level scheduling）。KV 按 16 token 一块按需分配，不按 max_len 预留，同样显存并发高 4–5 倍。"
+   },
+   "pick": "batch 越大越划算（decode 是 memory-bound），所以一切都是为了在不碰 SLO 的前提下把 batch 做大。"
+  },
+  "c_stream": {
+   "q": "结果怎么返回给调用方？",
+   "bad": {
+    "t": "等整段生成完再一次返回",
+    "why": "300 个 token × 40ms = 12 秒，用户盯着空白 12 秒。网关超时也容易先到。"
+   },
+   "good": {
+    "t": "SSE 流式",
+    "why": "第一个 token 出来就推，用户感知的是 TTFT。单向、走普通 HTTP，比 WebSocket 简单。"
+   },
+   "great": {
+    "t": "SSE + 断开即取消 + usage 收尾帧",
+    "why": "客户端断开立刻取消生成、释放 KV（不然白跑到 max_tokens）；最后一帧带 usage，计量和配额退还都靠它。"
+   },
+   "pick": "流式不只是体验问题：取消语义直接决定 KV 显存会不会被死请求占着。"
+  },
+  "c_lora": {
+   "q": "几十个团队各有一个 LoRA 微调，怎么部署？",
+   "bad": {
+    "t": "每个微调一套完整部署",
+    "why": "50 个团队 × 4 张 H100 = 200 张卡，大部分时间每套只有零星流量。"
+   },
+   "good": {
+    "t": "合并权重，按需拉起，不用就缩到 0",
+    "why": "省了常驻成本。但每次冷启动都要拉 140 GB 的完整权重，几分钟，冷门团队的第一个请求等不起。"
+   },
+   "great": {
+    "t": "Multi-LoRA：一个 base 副本挂很多 adapter",
+    "why": "adapter 只有几十到几百 MB，按需从 NVMe 加载到显存，秒级；一个 batch 里混不同 adapter 的请求一起算（S-LoRA / Punica）。Router 按 adapter 亲和性路由，避免每个副本都要加载所有 adapter。"
+   },
+   "pick": "共享贵的（base 权重），隔离便宜的（adapter）。"
+  },
+  "c_route": {
+   "q": "Router 怎么在一个模型的多个副本里挑一个？",
+   "bad": {
+    "t": "Round robin",
+    "why": "请求长短差几百倍，轮询完全不看负载；也不知道谁手里有这段 prefix 的 KV。"
+   },
+   "good": {
+    "t": "Least outstanding tokens",
+    "why": "看每个副本手里还有多少 token 要算（不是请求数），负载均衡了。但 prefix cache 命中率很低：同一段 system prompt 被打散到所有副本。"
+   },
+   "great": {
+    "t": "Prefix 亲和 + 有界负载",
+    "why": "按 prompt 前几个 KV block 的 hash 做一致性哈希，同前缀落到同一副本；某个副本负载超过平均的 1.x 倍就溢出到下一个（bounded-load consistent hashing）。负载信号用引擎上报的 KV 占用和 pending tokens。"
+   },
+   "pick": "命中率和负载均衡是对着拉的，有界负载就是在两者之间设一个上限。"
+  },
+  "c_quota": {
+   "q": "限流用什么单位？",
+   "bad": {
+    "t": "按 QPS",
+    "why": "一个 32k prompt 和一个 50 token 的请求都算 1 次，前者的算力和 KV 是后者的 600 多倍。"
+   },
+   "good": {
+    "t": "按 token 的 token bucket，预扣 + 退还",
+    "why": "进来时扣 prompt + max_tokens，结束按实际退还。挡住了「一次塞 1,000 个请求」。"
+   },
+   "great": {
+    "t": "Gateway 管总量 + 引擎内按租户公平调度",
+    "why": "token bucket 只管一分钟的总量，管不了瞬时谁占着 KV；再加优先级 class 和引擎内按 token 记账的公平调度（深挖 3）。"
+   },
+   "pick": "限流的单位要和成本的单位一致：GPU 的成本是 token，不是请求。"
+  },
+  "c_offline": {
+   "q": "离线批量请求放在哪跑？",
+   "bad": {
+    "t": "和在线混在一个队列",
+    "why": "一个 10 万条的批量任务能把在线流量的 TTFT 拖到几十秒。"
+   },
+   "good": {
+    "t": "单独一个离线集群",
+    "why": "隔离干净。但两边各自要按峰值配卡，在线夜里空着、离线白天抢不到。"
+   },
+   "great": {
+    "t": "同一池子，低优先级填谷，随时让位",
+    "why": "离线只在有空闲 KV 时进，在线来了先抢占离线；夜里 GPU 被离线吃满，白天离线自动退。离线承诺 24h 窗口，不承诺延迟。"
+   },
+   "pick": "离线批量不只是一类流量，它是整个平台的弹性缓冲。"
+  },
+  "c_prefill": {
+   "q": "长 prompt 的 prefill 让正在 decode 的流卡顿，怎么办？",
+   "bad": {
+    "t": "不管，整段 prefill 塞进一轮",
+    "why": "一个 16k prompt 的一轮要几百 ms，同一副本上所有流都停住，TPOT p99 爆掉。"
+   },
+   "good": {
+    "t": "Chunked prefill",
+    "why": "每轮一个 token 预算（比如 2,048），decode 先放，剩下给 prefill，长 prompt 分几轮做完。长请求自己的 TTFT 略慢，其他人不抖。"
+   },
+   "great": {
+    "t": "按负载形态决定要不要 PD 分离",
+    "why": "prefill 池和 decode 池分开，KV 走 RDMA / NVLink 传。两池各自扩、各自选 TP。但多了 KV 传输带宽和配比调优，平均 prompt 只有 1.5k 时 chunked prefill 往往就够了。"
+   },
+   "pick": "Great 不是「上最复杂的」，是知道什么时候复杂的值得。"
+  },
+  "c_prefix": {
+   "q": "很多请求开头是同一段 system prompt，怎么省？",
+   "bad": {
+    "t": "每次都重新 prefill",
+    "why": "prefill 本来就占八成算力，重复的 2k system prompt 被算了无数遍。"
+   },
+   "good": {
+    "t": "引擎内 prefix cache",
+    "why": "按 KV block 做 hash，命中直接复用（vLLM automatic prefix caching / SGLang RadixAttention）。但只在同一副本里有效。"
+   },
+   "great": {
+    "t": "Prefix cache + 亲和路由 + 分层 KV 存储",
+    "why": "Router 把同前缀送到同一副本；放不下的 KV 下沉到 CPU 内存 / NVMe，甚至跨节点共享（LMCache、Mooncake 这条路）。代价是路由偏向热点，要用有界负载兜住。"
+   },
+   "pick": "prefix cache 是引擎的事，命中率是路由的事。"
+  },
+  "c_capacity": {
+   "q": "怎么判断一个副本「满了」？",
+   "bad": {
+    "t": "看 GPU utilization",
+    "why": "nvidia-smi 的 utilization 只说明有 kernel 在跑，batch=1 慢慢 decode 也能 100%。"
+   },
+   "good": {
+    "t": "看 tokens/s 和等待队列长度",
+    "why": "能看出趋势，但不知道离 SLO 还有多远。"
+   },
+   "great": {
+    "t": "压测出 goodput 曲线 + 盯 KV 占用和 pending tokens",
+    "why": "横轴并发、纵轴 TPOT，找到刚碰 50ms 的点，把 max_num_seqs 和 token 预算设在那里；线上看 KV block 占用、pending tokens、p95 离 SLO 的距离。"
+   },
+   "pick": "满不满是相对 SLO 说的，不是相对硬件说的。"
+  },
+  "c_fair": {
+   "q": "引擎里一个租户把 KV 占满了，别人怎么办？",
+   "bad": {
+    "t": "FIFO",
+    "why": "先来先服务，A 团队一秒灌进 300 个长请求，B 团队的短请求排在后面等几秒。"
+   },
+   "good": {
+    "t": "每个租户一个队列，按请求轮询",
+    "why": "比 FIFO 公平。但一个 32k 请求和一个 50 token 请求还是算一样，长请求多的租户占便宜。"
+   },
+   "great": {
+    "t": "按 token 记账的公平调度 + 优先级抢占",
+    "why": "每轮挑被服务 token 最少的租户（VTC）；KV 满了先抢占 batch class，再抢占超份额的租户；短序列 recompute、长序列 swap 到 CPU。"
+   },
+   "pick": "公平要在成本的单位上算：token。"
+  },
+  "c_fail": {
+   "q": "一台 GPU 机器挂了，正在跑的请求怎么办？",
+   "bad": {
+    "t": "直接返回 500",
+    "why": "用户自己重来，而且下一次可能又打到同一台坏机器上。"
+   },
+   "good": {
+    "t": "健康检查 + 没出过 token 的透明重试",
+    "why": "Router 把还在排队 / prefill 的请求重试到别的副本，用户只是 TTFT 慢一点。已经出过 token 的返回明确的错误帧。"
+   },
+   "great": {
+    "t": "主动摘除 + 优雅 drain + 续写",
+    "why": "读 DCGM 的 Xid / ECC 错误提前发现坏卡，先 draining 再替换；Router 熔断；已出过 token 的可以用「原 prompt + 已发 token」续写。离线批量按 custom_id 幂等续跑。"
+   },
+   "pick": "重试的边界是「有没有对外发出过 token」。"
+  },
+  "c_scale": {
+   "q": "白天流量涨 3–5 倍，怎么扩？",
+   "bad": {
+    "t": "按 CPU / GPU utilization 扩，每次从对象存储冷拉",
+    "why": "信号是错的；冷启动几分钟，等看到慢再扩已经晚了。"
+   },
+   "good": {
+    "t": "按 pending tokens / KV 占用扩 + NVMe 缓存 + warm pool",
+    "why": "信号对了，冷启动缩短了。warm pool 要花钱常驻。"
+   },
+   "great": {
+    "t": "预测式扩容 + 离线让位 + 多模型间腾挪 GPU",
+    "why": "按日周期提前扩；白天在线抢占离线，不用等冷启动；GPU 是预留的，缩容不省钱，真正要动态的是模型之间换卡；冷门 LoRA scale-to-zero，秒级加载。"
+   },
+   "pick": "先问「缩容到底省不省钱」，再决定 autoscaling 做到什么程度。"
+  }
+ },
+ "diagram": {
+  "w": 1040,
+  "h": 620,
+  "nodes": [
+   {
+    "id": "client",
+    "label": "调用方",
+    "sub": "SDK / agent / 服务",
+    "x": 80,
+    "y": 320,
+    "kind": "actor",
+    "info": "内部团队的服务、agent、notebook。只拿到一个 API key 和一个 model 名字，不知道背后怎么部署。"
+   },
+   {
+    "id": "gw",
+    "label": "API Gateway",
+    "sub": "鉴权 · token 限流",
+    "x": 280,
+    "y": 320,
+    "kind": "svc",
+    "info": "无状态。API key → 租户；按 prompt + max_tokens 预扣 token bucket，结束按实际用量退还；发 usage 事件。"
+   },
+   {
+    "id": "router",
+    "label": "Router",
+    "sub": "模型 · prefix 感知",
+    "x": 490,
+    "y": 320,
+    "kind": "svc",
+    "info": "内存里有「模型 → 副本」表（watch registry）。池内按 prefix hash 一致性哈希 + 有界负载；负载看引擎上报的 KV 占用和 pending tokens；没出过 token 的失败透明重试；熔断坏副本。"
+   },
+   {
+    "id": "r70",
+    "label": "Replica · 70B",
+    "sub": "TP=4 · paged KV",
+    "x": 730,
+    "y": 230,
+    "kind": "gpu",
+    "info": "4×H100。continuous batching + PagedAttention + chunked prefill + prefix cache；按租户公平调度（VTC）+ 优先级抢占。约 150 GB 给 KV，平均约 260 条并发。"
+   },
+   {
+    "id": "r8",
+    "label": "Replica · 8B",
+    "sub": "multi-LoRA",
+    "x": 730,
+    "y": 410,
+    "kind": "gpu",
+    "info": "一个 base 挂很多团队的 LoRA adapter，同一个 batch 里混着算。冷门 adapter 秒级从 NVMe 加载。"
+   },
+   {
+    "id": "reg",
+    "label": "Model Registry",
+    "sub": "Postgres",
+    "x": 490,
+    "y": 90,
+    "kind": "db",
+    "info": "model: weights_uri, gpu_shape, tp, engine_args, min/max_replicas\nadapter: base_model, tenant, uri\nreplica: node, state(loading/ready/draining)"
+   },
+   {
+    "id": "ctrl",
+    "label": "Controller",
+    "sub": "reconcile · 扩缩",
+    "x": 960,
+    "y": 90,
+    "kind": "svc",
+    "info": "reconcile 循环：期望状态 vs 实际副本。调度时优先选已经缓存了权重的节点；坏卡先 draining 再替换；按 pending tokens / KV 占用 / 日周期扩缩。"
+   },
+   {
+    "id": "obj",
+    "label": "对象存储",
+    "sub": "权重 · adapter",
+    "x": 730,
+    "y": 560,
+    "kind": "db",
+    "info": "权重的唯一来源。70B fp16 = 140 GB，冷拉 1–2 GB/s 要 70–140 秒（假设）。"
+   },
+   {
+    "id": "nvme",
+    "label": "节点 NVMe",
+    "sub": "权重热缓存",
+    "x": 960,
+    "y": 520,
+    "kind": "db",
+    "info": "热门模型权重预拉到本地盘；加载时流式读进显存。"
+   },
+   {
+    "id": "meter",
+    "label": "用量计量",
+    "sub": "Kafka → 账单",
+    "x": 280,
+    "y": 90,
+    "kind": "queue",
+    "info": "usage 事件异步发，不能卡响应。按租户、模型、prompt / completion tokens 汇总。"
+   },
+   {
+    "id": "bq",
+    "label": "Batch 队列",
+    "sub": "离线 · 24h 窗口",
+    "x": 280,
+    "y": 540,
+    "kind": "queue",
+    "info": "/v1/batches 的输入按行入队，每行带 custom_id，完成状态按 id 记录，挂了从没做完的那行续跑。"
+   },
+   {
+    "id": "bd",
+    "label": "Batch Dispatcher",
+    "sub": "低优先级填谷",
+    "x": 490,
+    "y": 540,
+    "kind": "svc",
+    "info": "只在副本有空闲 KV 时喂请求，class=batch，第一个被抢占。夜里把 GPU 吃满，白天自动退。"
+   },
+   {
+    "id": "mon",
+    "label": "Metrics",
+    "sub": "KV · pending · TTFT",
+    "x": 960,
+    "y": 320,
+    "kind": "svc",
+    "info": "引擎指标 + DCGM（Xid / ECC / NVLink）。喂给 Controller 做扩缩和坏卡摘除，喂给 Router 做负载均衡。"
+   }
+  ]
+ },
+ "followups": [
+  {
+   "tag": "原理",
+   "q_zh": "为什么说 decode 是 memory-bound？batch 变大为什么几乎免费？",
+   "q_en": "Why is decode memory-bound, and why is a bigger batch almost free?",
+   "zh": "**先说结论**：decode 每一步要把全部权重从显存读一遍，但每条序列只算 1 个 token，算力用不满；batch 加大，权重还是只读一遍，多出来的序列分摊了这次读取。\n\n**走一遍数字**：\n- 70B fp16 = 140 GB 权重。TP=4，显存带宽合计约 13.4 TB/s。\n- batch=1：读一遍 140 GB ≈ 10ms，出 1 个 token。算的部分：2 × 70B = 140 GFLOP，四张卡一毫秒都用不到。**大部分时间在等显存。**\n- batch=64：还是读一遍权重 ≈ 10ms，出 64 个 token。算力 64 × 140 GFLOP ≈ 9 TFLOP，四张卡几毫秒。**还是在等显存。**\n\n**什么时候不免费了**：\n1. 算力追上来了 —— batch 大到某个点（几百）变成 compute-bound，每轮时间开始随 batch 线性涨。\n2. KV cache 也要读 —— 每条序列每一步要读自己全部的 KV，batch 大、上下文长，KV 读取会超过权重读取。\n3. 显存放不下更多 KV —— 这是最常先碰到的墙。\n\n**对比**：prefill 一次算几千个 token，天然 compute-bound；decode 一次一个，天然 memory-bound。这就是为什么有人把它们拆到两池卡上（PD 分离）。",
+   "en": "Each decode step has to read every weight from GPU memory, but each sequence only computes one token, so compute sits idle. Make the batch bigger and the weights are still read once; the extra sequences share that read.\n\nWith numbers: the 70B in fp16 is 140 gigabytes, and four H100s give about 13.4 terabytes a second. At batch size one, reading the weights takes about 10 milliseconds and produces one token; the math is 140 gigaflops, which four GPUs do in well under a millisecond. At batch 64 it's still one weight read, about 10 milliseconds, now producing 64 tokens, and the math is around 9 teraflops, a few milliseconds. Still waiting on memory.\n\nIt stops being free in three ways. At a few hundred sequences compute catches up and step time grows with batch size. Each sequence also reads its own KV cache every step, so with long contexts KV reads can exceed weight reads. And most often, you simply run out of memory for more KV. Prefill is the opposite: thousands of tokens in one pass, so it's compute-bound. That contrast is why some systems split them onto separate GPU pools."
+  },
+  {
+   "tag": "原理",
+   "q_zh": "PagedAttention 解决了什么问题？block 大小怎么取？",
+   "q_en": "What problem does PagedAttention solve, and how do you pick the block size?",
+   "zh": "**问题**：老做法按 max_len 给每条序列预留一整段连续的 KV 显存。\n假设 max_len = 8k，实际平均 1.8k —— 四分之三是空的，但别人用不了。还有外部碎片：释放的空洞大小不一，新序列塞不进去。论文里测的是浪费 60–80%。\n\n**做法**：照搬操作系统的虚拟内存。\n- KV 切成固定大小的 block（vLLM 默认 16 个 token 一块）。\n- 每条序列一张 block table：逻辑上第几块 → 物理上哪一块。\n- 生成到需要新 block 时才分配一块。浪费只剩最后一块没填满的部分，论文里降到 4% 以下。\n- 白送的好处：block 可以被多条序列共享（引用计数）—— 同一个 prompt 采样多个回答、prefix cache，都是共享 block，写时复制。\n\n**block 大小的取舍**：\n- 太小：block table 变长，attention kernel 每次跳着读，访存效率差，管理开销大。\n- 太大：最后一块浪费变多；prefix cache 的命中颗粒变粗（前缀要对齐整块才能复用）。\n- 16 是个折中。真要改，拿自己的流量压测：看吞吐和 prefix 命中率。\n\n**一句话**：它不是让 attention 更快，是让**同样的显存装下更多条序列**，而 batch 越大 decode 越划算 —— 所以吞吐翻了几倍。",
+   "en": "The old approach reserved one contiguous KV region per sequence sized for max length. If max length is 8k and the average is 1,800, three quarters sits empty and nobody else can use it, plus external fragmentation from variable-size holes. The paper measured 60 to 80 percent waste.\n\nPagedAttention borrows virtual memory. KV is split into fixed-size blocks, 16 tokens by default in vLLM. Each sequence has a block table mapping logical blocks to physical ones, and a new block is allocated only when needed. Waste is only the unfilled part of the last block, under 4 percent in the paper. A free bonus: blocks can be shared with reference counting and copy-on-write, which is how parallel sampling and prefix caching work.\n\nBlock size is a trade-off. Too small and the block table grows, the attention kernel reads scattered memory, and bookkeeping costs more. Too large and the last block wastes more, and prefix cache hits get coarser because a prefix must fill whole blocks to be reused. Sixteen is a reasonable default; if I changed it I'd load test on our own traffic for throughput and prefix hit rate. The key point is that it doesn't make attention faster; it fits more sequences in the same memory, and bigger batches make decode cheaper."
+  },
+  {
+   "tag": "设计",
+   "q_zh": "prefix cache 要求同前缀落在同一副本，但热门前缀会把一个副本打爆，怎么办？",
+   "q_en": "Prefix caching wants the same prefix on the same replica, but a hot prefix overloads that replica. What do you do?",
+   "zh": "**先承认这是一对矛盾**：命中率要「同前缀集中」，负载均衡要「流量分散」。\n\n**做法：有界负载的一致性哈希**\n1. 取 prompt 前 N 个 KV block 的 hash 当 key，在一致性哈希环上找副本。\n2. 但每个副本有个上限：负载（pending tokens）超过全池平均的 1.25 倍（参数可调），就顺着环找下一个。\n3. 结果：冷前缀永远落在固定副本；热前缀会自然溢出到环上相邻的两三个副本，这几个副本各自也建起这段 prefix 的 cache。\n\n**超热的前缀**（比如全公司 agent 共用的那段 4k 工具定义）：\n- 干脆在所有副本上**预热**：服务启动时就把它 prefill 一遍、pin 在 cache 里不淘汰。这时它不再需要路由亲和。\n- 或者用分层 KV 存储：KV 存到 CPU 内存 / 共享存储，任何副本都能拉回来，不用重算（LMCache、Mooncake 的方向）。拉的代价要比重算小才划算 —— 4k tokens × 320 KB ≈ 1.3 GB，走 RDMA 可以，走普通网络就不一定了。\n\n**怎么知道调对了**：看两个指标一起动 —— prefix 命中率和副本间 pending tokens 的方差。只看一个一定会调偏。",
+   "en": "It's a real tension: hit rate wants the same prefix concentrated, load balancing wants traffic spread.\n\nThe standard answer is consistent hashing with bounded loads. Hash the first few KV blocks of the prompt, find a replica on the ring, but cap each replica at, say, 1.25 times the pool's average pending tokens. If it's over, walk to the next replica. Cold prefixes stay on one replica, and hot prefixes spill over to two or three neighbors, which each build their own copy of that prefix cache.\n\nFor extremely hot prefixes, like a 4k-token tool definition every agent shares, warm it on every replica at startup and pin it so it's never evicted; then it doesn't need affinity at all. Or use tiered KV storage in CPU memory or a shared store so any replica can pull it instead of recomputing, the LMCache or Mooncake direction. That only pays if transfer beats recompute: 4k tokens at 320 kilobytes each is about 1.3 gigabytes, fine over RDMA, questionable over a normal network. To tune it, watch prefix hit rate and the variance of pending tokens across replicas together. Optimizing one alone always skews the other."
+  },
+  {
+   "tag": "原理",
+   "q_zh": "KV 满了要抢占：recompute 和 swap 怎么选？",
+   "q_en": "When KV is full you preempt. How do you choose between recompute and swap?",
+   "zh": "**两种做法**\n- **recompute**：直接扔掉被抢占序列的 KV，等它下次被调度，把「原 prompt + 已生成的 token」重新 prefill 一遍。\n- **swap**：把它的 KV 拷到 CPU 内存，下次再拷回 GPU。\n\n**算一下谁便宜**：假设被抢占的序列已经有 L 个 token。\n- recompute 的代价 ≈ L 个 token 的 prefill 算力。prefill 是 compute-bound，很快，但要抢正在跑的 batch 的算力。\n- swap 的代价 ≈ 2 × L × 320 KB 走 PCIe（出去一次、回来一次）。L = 2k 时约 1.3 GB 一趟，PCIe Gen5 x16 实际几十 GB/s，几十 ms；而且拷的时候占着 PCIe，可能影响别的 swap 和权重加载。\n\n**所以**：\n- 短序列、算力有富余 → recompute。简单，没有 CPU 内存管理。新版 vLLM 默认就是这个。\n- 长序列（重算一次很贵）、算力紧张 → swap 更划算。\n- 被抢占的序列有 prefix cache 命中的部分，recompute 时那部分不用重算 —— 这会让 recompute 更占优。\n\n**比选哪种更重要的**：别频繁抢占。抢占多了说明准入太松 —— 调度器放进来的序列超过了 KV 能装的量。先调准入（按预估输出长度留余量），抢占只当兜底。",
+   "en": "Recompute throws away the victim's KV and later re-prefills the prompt plus the tokens generated so far. Swap copies the KV to CPU memory and copies it back later.\n\nCost comparison for a victim with L tokens: recompute costs L tokens of prefill compute, which is fast because prefill is compute-bound, but it steals compute from the running batch. Swap costs moving L times 320 kilobytes over PCIe twice. At 2k tokens that's about 1.3 gigabytes each way, tens of milliseconds, and it ties up PCIe for other swaps and weight loading.\n\nSo for short sequences and spare compute, recompute; it's simpler and it's vLLM's default now. For long sequences when compute is tight, swap. And any part of the victim that hits the prefix cache doesn't need recomputing, which tilts things further toward recompute.\n\nMore important than which one: don't preempt often. Frequent preemption means admission is too loose; the scheduler is letting in more sequences than KV can hold. Fix admission first, for example by reserving headroom based on expected output length, and keep preemption as the safety net."
+  },
+  {
+   "tag": "设计",
+   "q_zh": "70B 用 TP=4 还是 TP=8？什么时候用 PP？",
+   "q_en": "For the 70B, tensor parallel 4 or 8? When would you use pipeline parallelism?",
+   "zh": "**TP（tensor parallel）**：每层的矩阵切到多张卡上，每层都要 all-reduce。适合在一台机器内、有 NVLink 的情况。\n\n**TP=4 vs TP=8 的取舍**：\n- TP=8：每个副本 8 × 80 = 640 GB，扣掉 140 GB 权重，KV 空间是 TP=4 的三倍多 → 单副本并发更高；单条序列也更快（每张卡读的权重更少）。\n- 但：all-reduce 通信量更大、更频繁，NVLink 再快也有开销；副本数减半，路由颗粒更粗，一个副本挂了损失的容量是两倍；prefix cache 在副本内的共享范围变大（好处）。\n- 我的做法：两种都压测，比**每张卡**的 goodput（满足 SLO 的 tokens/s ÷ 卡数），不是比单副本吞吐。\n\n**PP（pipeline parallel）**：按层切，不同的层放不同的卡，只在边界传激活。\n- 好处：通信少，可以跨机器。\n- 坏处：推理时有气泡（要靠多个 micro-batch 填满流水线），单条请求的延迟不降反升。\n- 什么时候用：模型一台机器装不下（比如 400B+ 的 dense 模型，或者显存小的卡），就**机内 TP + 机间 PP**。\n\n**70B 在 H100 上**：一台机器装得下，TP=4 或 8 机内搞定，不需要 PP。FP8 权重的话 70 GB，TP=2 甚至单卡都可能，换来更多副本 —— 质量过评测就行。",
+   "en": "Tensor parallelism splits each layer's matrices across GPUs with an all-reduce every layer, so it belongs inside one machine with NVLink.\n\nFour versus eight: with eight, a replica has 640 gigabytes, so after the 140 gigabyte weights the KV space is more than three times larger, giving higher concurrency per replica, and each sequence is faster because each GPU reads less weight. But all-reduce traffic grows, you get half as many replicas, routing gets coarser, and losing one replica costs twice the capacity. I'd benchmark both and compare goodput per GPU, not per replica.\n\nPipeline parallelism splits by layers and only passes activations at boundaries, so it works across machines. The cost is pipeline bubbles that need multiple micro-batches to fill, and single-request latency goes up, not down. Use it when the model doesn't fit in one machine, like a 400-billion-parameter dense model: tensor parallel inside the machine, pipeline across machines. A 70B on H100s fits in one machine, so no pipeline parallelism. With FP8 weights at 70 gigabytes, even TP two or a single GPU is possible, buying more replicas, if quality holds on our evals."
+  },
+  {
+   "tag": "取舍",
+   "q_zh": "量化（FP8 / INT4）的取舍是什么？怎么确认质量没掉？",
+   "q_en": "What are the trade-offs of quantization like FP8 or INT4, and how do you confirm quality didn't drop?",
+   "zh": "**收益分三块**：\n1. 权重变小 → 同样的卡装下更多 KV（并发↑）或者用更少的卡（副本↑）。70B：fp16 140 GB → FP8 70 GB → INT4 约 35 GB。\n2. decode 是 memory-bound，读的字节少了 → 每步更快。\n3. H100 原生支持 FP8 矩阵乘 → prefill 也更快。\n\n**代价**：\n- 精度：FP8 通常损失很小；INT4（GPTQ / AWQ）更明显，尤其是数学、代码、长上下文、非英语这些「尾部」能力。\n- 只量化权重 vs 也量化激活 / KV：越激进越省，风险越大。KV 量化对长上下文影响最大。\n- 工程：要校准数据，不同引擎 / kernel 支持不一样。\n\n**怎么确认质量没掉 —— 不只看公开 benchmark**：\n1. 拿**我们自己租户的真实流量**抽样做评测集（脱敏）：按任务类型分桶 —— 抽取、代码、长文档问答、中文……\n2. 同一批输入，fp16 和量化版各跑一遍：结构化任务看精确匹配 / schema 合规率；开放生成用 LLM judge 做成对比较（pairwise），评委要先拿人工标注校准过。\n3. **看分桶，不看平均** —— 平均掉 0.5% 可能是某个桶掉了 8%。\n4. 上线走灰度：先 shadow（复制流量，不返回给用户）对比，再按租户小比例切。\n5. 给租户选择权：对质量敏感的租户可以钉在 fp16 版本上。",
+   "en": "Three gains: smaller weights mean more KV room or fewer GPUs per replica. The 70B goes from 140 gigabytes in fp16 to 70 in FP8 to about 35 in INT4. Decode is memory-bound, so fewer bytes means faster steps. And H100s have native FP8 matrix math, so prefill speeds up too.\n\nCosts: FP8 usually loses little, INT4 methods like GPTQ or AWQ lose more, especially on tail skills like math, code, long context and non-English. Quantizing activations or the KV cache saves more and risks more; KV quantization hurts long context most. And kernel support differs by engine.\n\nTo confirm quality, public benchmarks aren't enough. Build an eval set from sampled, anonymized tenant traffic, bucketed by task type: extraction, code, long-document QA, Chinese, and so on. Run fp16 and quantized on the same inputs; for structured tasks use exact match or schema compliance, for open-ended generation use a pairwise LLM judge calibrated against human labels. Look per bucket, never just the average, because a half-percent average drop can hide an eight-percent drop in one bucket. Roll out with shadow traffic first, then a small share per tenant, and let quality-sensitive tenants pin the fp16 version."
+  },
+  {
+   "tag": "取舍",
+   "q_zh": "speculative decoding 什么时候有用，什么时候反而亏？",
+   "q_en": "When does speculative decoding help, and when does it hurt?",
+   "zh": "**原理**：一个小的 draft 模型（或者模型自带的额外预测头，比如 Medusa / EAGLE）先猜 k 个 token；大模型一次前向把这 k 个都验证掉，猜对的直接收下，第一个猜错的位置换成大模型自己的结果。输出分布和不用时完全一样（这是论文证明过的），不是近似。\n\n**为什么能快**：decode 是 memory-bound，大模型验证 k 个 token 和生成 1 个 token 的时间差不多（权重都只读一遍）。猜对率高的话，一次前向出好几个 token。\n\n**什么时候有用**：\n- batch 小、算力闲：夜里、低峰、长尾租户、单条延迟要求极高的请求。\n- 输出好猜：代码补全、结构化 JSON、改写、复述 —— 接受率高。\n\n**什么时候亏**：\n- batch 已经很大、compute-bound 了：验证 k 个 token 真的要多花 k 倍算力，猜错的全是浪费，整体吞吐会掉。\n- 输出难猜（创意写作、高 temperature）：接受率低，白算。\n- draft 模型本身也占显存和算力，挤掉 KV。\n\n**所以设计上**：做成按负载开关 —— 引擎看当前 batch 大小和最近的接受率，自动决定 k 是多少、开不开。这是一个典型的「延迟换吞吐」旋钮，不是免费的午餐。",
+   "en": "A small draft model, or extra prediction heads like Medusa or EAGLE, guesses k tokens; the big model verifies all k in one forward pass, keeps the ones that match, and replaces the first mismatch with its own token. The output distribution is provably identical, not an approximation.\n\nIt's faster because decode is memory-bound: verifying k tokens costs about the same as generating one, since the weights are read once. With a high acceptance rate you get several tokens per pass.\n\nIt helps when batches are small and compute is idle, like off-peak hours, long-tail tenants, or very latency-sensitive requests, and when output is predictable, like code completion, structured JSON or rewriting.\n\nIt hurts when the batch is already large and compute-bound, because verifying k tokens really costs k times the compute and every rejected token is waste, so total throughput drops. It also hurts with hard-to-predict output like creative writing at high temperature, and the draft model takes memory away from KV. So I'd make it load-aware: the engine looks at current batch size and recent acceptance rate and decides k, or turns it off. It's a latency-for-throughput knob, not a free lunch."
+  },
+  {
+   "tag": "运维",
+   "q_zh": "GPU utilization 100% 为什么不代表满了？扩容到底看什么？",
+   "q_en": "Why doesn't 100% GPU utilization mean the GPU is full, and what should autoscaling use?",
+   "zh": "**nvidia-smi 的 utilization 是什么**：采样窗口里「有没有至少一个 kernel 在跑」的时间比例。\n它不管这个 kernel 用了多少个 SM、用了多少算力、带宽占了多少。\n\n**反例**：batch=1 慢慢 decode，每一步都有 kernel 在跑 → utilization 显示接近 100%。\n但这时再塞 100 条序列进来，每步时间几乎不变（memory-bound），吞吐翻 100 倍。\n**它是「忙」，不是「满」。**\n\n**该看什么**：\n- **KV block 占用率**：直接决定还能不能放新序列。\n- **pending tokens**：排队等 prefill 的 token 总数，是「需求超过供给」最早的信号。\n- **TTFT / TPOT 的 p95 vs SLO**：满不满是相对 SLO 说的。\n- 硬件层要看更细的：DCGM 的 SM active / tensor core active / 显存带宽占用 —— 这些才说明算力和带宽真实用了多少，用来做容量规划，不用来做实时扩容。\n\n**扩容规则怎么写**（举例）：\n- pending tokens 持续 1 分钟超过「副本数 × 单副本每秒 prefill 能力 × 2 秒」→ 扩。\n- 或者 KV 占用 > 85% 且 TTFT p95 在上升 → 扩。\n- 缩容：KV 占用 < 40% 持续 15 分钟，并且先 drain 再下线。\n\n**加一句面试官爱听的**：这些阈值不是拍的，是从压测的 goodput 曲线反推出来的。",
+   "en": "The utilization number from nvidia-smi is the fraction of time at least one kernel was running. It ignores how many SMs it used, how much compute, or how much bandwidth.\n\nCounter-example: batch size one, decoding slowly, has a kernel running almost all the time, so it shows near 100 percent. Add 100 more sequences and step time barely changes, because it's memory-bound, and throughput goes up a hundred times. Busy is not full.\n\nWhat to use: KV block usage, which directly says whether new sequences fit; pending tokens waiting for prefill, the earliest signal that demand exceeds supply; and p95 latency against the SLO, because full only means something relative to the SLO. For capacity planning, look at finer DCGM metrics like SM active, tensor core active and memory bandwidth, but not for real-time scaling.\n\nAn example rule: scale up when pending tokens stay above roughly two seconds of the pool's prefill capacity for a minute, or KV usage is above 85 percent while p95 time to first token is rising. Scale down when KV usage stays under 40 percent for fifteen minutes, draining before removal. And these thresholds come from the load-tested goodput curve, not guesses."
+  },
+  {
+   "tag": "痛点",
+   "q_zh": "面试官：「我们现在早上 9 点 TTFT p99 会飙到 8 秒。」你怎么接？",
+   "q_en": "Interviewer: \"Every morning around 9, our p99 time to first token spikes to 8 seconds.\" How do you respond?",
+   "zh": "**原则（我 Apple 那场的教训）**：面试官讲痛点的时候，**先给方案，再反问**。不要把话题转走。\n\n**先给一个能落地的判断顺序**（30 秒说完）：\n1. 先分清是**排队**还是**prefill 本身慢**：看 TTFT 拆成「排队时间 + prefill 时间」。8 秒几乎一定是排队。\n2. 如果是排队，看是**总量不够**还是**被某个租户挤占**：按租户看 pending tokens。9 点常见的是批量任务和上班高峰撞在一起。\n3. 再看**扩容来不来得及**：70B 冷启动几分钟，9 点的峰是每天都有的 —— 这是预测式扩容最典型的场景，8:30 就该扩好。\n\n**然后给方案**，按成本从低到高：\n- 离线批量 9 点前停止新派发，或者降成可抢占（立刻生效、不花钱）。\n- 引擎内开按租户公平调度，挡住单租户挤占。\n- 8:30 预测式扩容 + warm pool。\n- 看 prefix 命中率：早上 agent 流量多，开 prefix 亲和路由能省掉大量 prefill。\n\n**最后反问**（把它变成对话）：\n「这个 8 秒是所有租户都一样，还是集中在几个团队？」\n「你们现在扩容是看什么指标触发的？」\n\nEnglish 版本同理：先说 \"My first step would be to split TTFT into queueing time and prefill time\"，再给方案，最后问。",
+   "en": "The rule I learned the hard way: when the interviewer describes a pain point, give a plan first, then ask questions. Don't change the subject.\n\nSo: \"My first step would be to split time to first token into queueing time and prefill time. Eight seconds is almost certainly queueing. Then I'd check whether it's total capacity or one tenant crowding others, by looking at pending tokens per tenant; at 9 a.m. it's common for batch jobs to collide with the start of the workday. And I'd check whether scaling can keep up: a 70B cold start takes minutes, and a spike that happens every day at 9 is the textbook case for predictive scaling, so capacity should be ready by 8:30.\"\n\nThen fixes, cheapest first: stop dispatching new batch work before 9 or make it preemptible, which is instant and free; turn on per-tenant fair scheduling in the engine; scale ahead at 8:30 with a warm pool; and check prefix cache hit rate, because morning agent traffic shares long prefixes and affinity routing can remove a lot of prefill.\n\nThen turn it into a conversation: \"Is the 8 seconds spread across all tenants, or concentrated in a few teams?\" and \"What metric triggers your scaling today?\""
+  },
+  {
+   "tag": "多问合一",
+   "q_zh": "面试官一口气问：「你需要多少张卡？一张卡挂了正在流式输出的请求怎么办？成本怎么降？」",
+   "q_en": "Interviewer, all at once: \"How many GPUs do you need, what happens to in-flight streams when one dies, and how would you cut cost?\"",
+   "zh": "**原则**：多问合一的题，**先复述成编号，再逐条答**。我 Apple 那场 backfill 题就是只答了一半。\n\n「好，三个问题：一是要多少卡，二是坏卡时在途的流怎么办，三是怎么降成本。我按顺序说。」\n\n**一、多少卡**（按 70B 算，假设都写出来）\n- prefill：100 req/s × 1,500 tokens × 140 GFLOP ≈ 2.1 × 10^16 FLOP/s；decode 约是它的五分之一。\n- 假设 MFU 40%，一张 H100 约 400 TFLOP/s → 约 64 张卡，16 个 TP=4 副本。\n- 再按 KV 校一下：一个副本约 260 条并发够不够 —— 100 req/s × 每条大约 15 秒在系统里（300 token × 50ms）≈ 1,500 条在途 ÷ 16 ≈ 94 条/副本，够。\n- 再加 N+2 冗余和峰值余量。\n\n**二、坏卡**\n- 没出过 token 的透明重试；出过 token 的返回错误帧或续写。\n- DCGM 提前发现，draining 后替换；Router 熔断。\n\n**三、降成本**（按杠杆排）\n1. prefix cache + 亲和路由 —— prefill 占八成算力，这是第一杠杆。\n2. FP8 权重 / KV —— 并发翻倍，过评测。\n3. 离线批量填谷 —— 预留的卡夜里不空着。\n4. 小请求路由到 8B —— 不是每个请求都需要 70B（这一条要和租户约定）。\n\n最后补一句：「三个问题里，你最想让我展开哪一个？」",
+   "en": "Restate first: \"Three questions: how many GPUs, what happens to in-flight streams on failure, and how to cut cost. I'll take them in order.\"\n\nGPUs, for the 70B: prefill is 100 requests a second times 1,500 tokens times 140 gigaflops, about 2 times 10 to the 16 flops a second, and decode adds about a fifth. At 40 percent utilization an H100 does about 400 teraflops, so roughly 64 GPUs, 16 replicas at tensor parallel four. Sanity check with KV: each request spends about 15 seconds in the system, 300 tokens at 50 milliseconds, so about 1,500 in flight, about 94 per replica, well under the roughly 260 a replica can hold. Then add N plus two redundancy and peak headroom.\n\nFailures: requests that haven't streamed anything retry transparently; ones that have get an error frame or a resume. Detect bad GPUs early through DCGM, drain and replace, and circuit-break at the router.\n\nCost, by leverage: prefix caching with affinity routing, since prefill is about 80 percent of compute; FP8 weights or KV, gated by evals; offline batch to fill reserved GPUs at night; and routing simple requests to the 8B where tenants agree. Then: \"Which of the three would you like me to go deeper on?\""
+  }
+ ],
+ "skeleton": "**一句话主线**：先让一张卡跑满，再让一群卡分得[[公平]]、扩得动、挂得起。\n\n**需求**\n- 功能：OpenAI 兼容 + [[流式]] / 上下线模型和 [[LoRA]] 不改代码 / 租户[[配额 + 优先级]]\n- 非功能：TTFT p95 < [[500ms]]，TPOT p95 < [[50ms]] / [[goodput]] 最大 / 隔离 / 99.9 / 冷启动[[分钟级]]\n\n**实体**：Model · Adapter · Replica · Tenant · Request · [[KV Block]]\n\n**API**：chat/completions 走 [[SSE]]，最后一帧带 [[usage]] / batches 返回 [[202]] / 租户从 [[API key]] 取\n\n**HLD 三条**\n1. GW → Router → Replica；decode 是 [[memory-bound]] → batch 越大越划算 → [[continuous batching]] + [[PagedAttention]]\n2. Registry + [[Controller reconcile]] + NVMe 缓存；团队微调用 [[multi-LoRA]] 共享 base\n3. 按 [[token]] 限流，预扣 + 退还；离线批量[[同池低优先级填谷]]\n\n**深挖五个**\n- 延迟：长 prompt 卡流 → [[chunked prefill]] → 必要时 PD 分离；prefill 占 [[八成]]算力 → [[prefix cache]] + 亲和路由\n- 成本：每 token KV [[320 KB]]（70B）→ 一副本约 [[150 GB]] 给 KV → 约 [[260]] 条并发（预分配只有约 57）\n- 隔离：Gateway 管总量，引擎 [[VTC]] 管瞬时；抢占 recompute vs [[swap]]\n- 可用：重试边界 = [[有没有发出过 token]]；DCGM [[Xid]] 提前摘\n- 弹性：冷启动几分钟 → 看 [[pending tokens]] 不看 GPU util；离线让位；反问「[[缩容省不省钱]]」\n\n**数字**：H100 [[80 GB]] / [[3.35 TB/s]]；70B fp16 [[140 GB]]；TP=4 decode 下限约 [[10ms]]/token；约 [[64]] 张卡",
+ "numbers": [
+  {
+   "k": "H100 SXM 显存 / 带宽",
+   "v": "80 GB HBM3 · 约 3.35 TB/s",
+   "src": "NVIDIA 规格表"
+  },
+  {
+   "k": "H100 BF16 稠密算力",
+   "v": "约 989 TFLOPS（实际按 30–50% MFU 估）",
+   "src": "NVIDIA 规格表；MFU 是经验值"
+  },
+  {
+   "k": "70B 权重大小",
+   "v": "fp16 140 GB · FP8 70 GB · INT4 约 35 GB",
+   "src": "参数量 × 每参数字节"
+  },
+  {
+   "k": "Llama-3-70B 每 token KV",
+   "v": "约 320 KB（fp16）",
+   "src": "2 × 80 层 × 8 KV head × 128 × 2 B"
+  },
+  {
+   "k": "Llama-3-8B 每 token KV",
+   "v": "约 128 KB（fp16）",
+   "src": "2 × 32 层 × 8 KV head × 128 × 2 B"
+  },
+  {
+   "k": "每 token 前向算力",
+   "v": "约 2 × 参数量 FLOP（70B ≈ 140 GFLOP）",
+   "src": "经验公式，忽略 attention 项"
+  },
+  {
+   "k": "TP=4 时 70B decode 下限",
+   "v": "约 10 ms / token（batch=1）",
+   "src": "140 GB ÷ 13.4 TB/s"
+  },
+  {
+   "k": "PagedAttention 效果",
+   "v": "KV 浪费 60–80% → < 4%；吞吐 2–4×",
+   "src": "vLLM 论文（SOSP'23）"
+  },
+  {
+   "k": "vLLM 默认 block 大小",
+   "v": "16 tokens",
+   "src": "vLLM 文档"
+  },
+  {
+   "k": "本题估算：70B 要几张卡",
+   "v": "约 64 张 H100 / 16 副本",
+   "src": "假设 100 req/s、1.5k in / 300 out、MFU 40%"
+  },
+  {
+   "k": "本题估算：一副本并发",
+   "v": "约 260 条（paged）vs 约 57 条（按 8k 预分配）",
+   "src": "约 150 GB KV ÷ 576 MB"
+  },
+  {
+   "k": "TPOT 50 ms 等于",
+   "v": "每秒 20 个 token",
+   "src": "1000 ÷ 50"
+  }
+ ],
+ "defs": [
+  {
+   "term": "TTFT",
+   "zh": "从请求到达到第一个 token 返回的时间，主要由排队 + prefill 决定。",
+   "en": "Time to first token: queueing plus prefill."
+  },
+  {
+   "term": "TPOT / ITL",
+   "zh": "相邻两个输出 token 的间隔，由每轮 decode 的时间决定。",
+   "en": "Time per output token, set by each decode step."
+  },
+  {
+   "term": "Goodput",
+   "zh": "满足 SLO 的那部分吞吐，按每张卡算。",
+   "en": "Throughput that actually meets the SLO, per GPU."
+  },
+  {
+   "term": "Continuous batching",
+   "zh": "每一轮重新组 batch，生成完的走、新来的进，不等整批结束。",
+   "en": "Re-form the batch every iteration; finished sequences leave, new ones join."
+  },
+  {
+   "term": "PagedAttention",
+   "zh": "KV cache 按固定大小的 block 分配，用 block table 映射，像虚拟内存。",
+   "en": "KV cache in fixed-size blocks mapped through a block table, like virtual memory."
+  },
+  {
+   "term": "Prefix caching",
+   "zh": "相同前缀的 KV block 按 hash 复用，不重算 prefill。",
+   "en": "Reuse KV blocks for identical prefixes instead of recomputing prefill."
+  },
+  {
+   "term": "Chunked prefill",
+   "zh": "长 prompt 的 prefill 切块，和 decode 混在每一轮里跑，防止 decode 卡顿。",
+   "en": "Split long prefills into chunks mixed with decode each iteration."
+  },
+  {
+   "term": "PD 分离",
+   "zh": "prefill 和 decode 放在不同的 GPU 池，KV 从前者传到后者。",
+   "en": "Prefill and decode on separate GPU pools, with KV transferred between them."
+  },
+  {
+   "term": "Speculative decoding",
+   "zh": "小模型先猜 k 个 token，大模型一次验证，输出分布不变。",
+   "en": "A draft guesses k tokens, the target verifies them in one pass, same output distribution."
+  },
+  {
+   "term": "Tensor parallel",
+   "zh": "把每层的矩阵切到多张卡上，每层做 all-reduce。",
+   "en": "Split each layer's matrices across GPUs with an all-reduce per layer."
+  },
+  {
+   "term": "Multi-LoRA serving",
+   "zh": "一个 base 模型副本同时服务很多 LoRA adapter，同一 batch 混着算。",
+   "en": "One base replica serves many LoRA adapters in the same batch."
+  }
+ ],
+ "asks": [
+  {
+   "zh": "你们现在推理的瓶颈更多是在延迟 SLO 上，还是在 GPU 成本上？",
+   "en": "Is your main pressure today the latency SLO or GPU cost?"
+  },
+  {
+   "zh": "在线和离线流量现在是共用一池卡，还是分开的？抢占是怎么做的？",
+   "en": "Do online and batch traffic share a GPU pool today, and how is preemption handled?"
+  }
+ ]
+}

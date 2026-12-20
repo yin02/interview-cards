@@ -1,0 +1,730 @@
+{
+ "id": "b6",
+ "track": "agent",
+ "title": "多 agent 协作",
+ "subtitle": "中心编排 · 上下文传递 · 成本爆炸 · 死循环",
+ "prompt_en": "Design a system where a planner agent and several specialist worker agents collaborate on one complex task, like writing a research report or fixing a bug that spans several repositories.",
+ "prompt_zh": "一个复杂任务（比如写一份调研报告，或者修一个跨多个仓库的 bug）由 planner + 多个专长 worker agent 协作完成。设计这套协作系统：怎么拆、怎么派、怎么汇总、怎么控成本、怎么避免死循环和冲突。",
+ "hook": "这题考的不是「会不会画一个 planner 指挥几个 worker 的图」。\n面试官想看三件事：\n\n1. 你知道多 agent **不是默认答案** —— 每多一个 agent，就多一份重复读上下文的 token、多一个会出错的交接点。先问「单 agent + 工具够不够」，答得出什么时候才值得拆。\n2. 你知道协作的**四个硬问题** —— 上下文怎么传、成本怎么控、怎么不死循环 / 踢皮球、两个 agent 改同一份东西怎么办 —— 并且每个都有机制，不是一句「加个监督者」。\n3. 你知道怎么**评测和排查** —— 端到端对不对、每个子 agent 贡献了多少、一条跨 agent 的 trace 怎么串起来。\n\n所以整场的主线是：**只在「并行省时间」或「上下文隔离」真的划算的地方拆；拆了之后，用有界的预算、有界的轮数、有版本的共享产物，把协作变成一个可终止、可追溯的过程。**",
+ "steps": [
+  {
+   "key": "req",
+   "zh": "开场先报路线：「我先对需求，再列实体和接口，画一下一个任务怎么走，然后按功能一条条搭高层设计，最后挑几个点深挖。」\n\n### 功能需求（top 3）\n\n1. 用户提交一个复杂任务（调研报告 / 跨仓库修 bug），**立刻拿到 task_id**，之后订阅进度、拿最终产物。\n2. planner 把任务**拆成子任务**，派给专长 worker（检索、编码、写作、评审），**能并行的并行**，最后汇总成一份交付。\n3. 过程中**可控**：用户能看到每个 agent 在干什么、能中途取消或改方向；卡住、超预算、需要人决定时能**转人工**。\n\n**Out of scope**：单个 agent 内部怎么写 prompt、工具的鉴权与幂等（工具网关那题）、单个 run 的持久化和恢复（运行时那题 —— 这里把每个 agent 当作运行时上的一个 run）、沙箱执行代码（沙箱那题）。\n\n### 非功能需求（量化）\n\n1. **成本上限**：每个任务有总 token 预算（默认 100 万 tokens / 约 5 美元）；多 agent 的总 token 不超过同任务单 agent 的 **3 倍**，超过就说明不值得拆。预算到顶必须停，不是「尽量」。\n2. **收敛（防死循环 / 踢皮球）**：任务在**有限步内必然结束**：全局最多 20 轮协作、30 分钟；连续 3 轮没有新的有效产物，就触发介入（换策略或转人工）。\n3. **失败隔离与重试预算**：一个 worker 超时 / 失败，只影响它那条子任务；每个子任务最多重试 2 次、每个任务最多 10 次；子任务硬超时 10 分钟。\n4. **模型不确定前提下的正确性**：每个 worker 的**交付物必须符合约定 schema**（合规率 ≥ 98%，含最多 2 次修复）；最终交付在评测集上的通过率有基线并且**不低于**同任务的单 agent 基线，否则不上线。\n5. **一致性与可观测**：并发写共享产物**不丢更新、不静默覆盖**；每一个 token 和每一次工具调用都能归因到某个 agent 和某个子任务；任一任务的跨 agent trace 查询 < 2 秒。\n\n**Out of scope**：跨 region 强一致；agent 之间的实时语音 / 多模态通信；让 agent 自己动态创建新的 worker 类型（这里 worker 种类由平台预先注册）。\n\n### 规模（先问，再报假设）\n\n- 每天 2 万个复杂任务，平均每个任务 1 个 planner + 5 个 worker 执行，p50 约 8 分钟。\n- 同时在跑的任务 ≈ 20,000 ÷ 86,400 × 480 秒 ≈ **110 个**，每个约 6–7 个 agent → 约 **700 个 agent run** 同时在跑，每个 agent run 就是运行时那题里的一个 run。\n- 估算我先不做，到「token 成本是单 agent 的几倍」这个决策点再算。",
+   "en": "I'll start by laying out the route: requirements, core entities, the API, a quick look at how one task flows, then build the high-level design one functional requirement at a time, and finish with deep dives.\n\nFunctional. One, a user submits a complex task, like a research report or a bug that spans several repositories, immediately gets a task id, and can subscribe to progress and fetch the final artifact. Two, a planner splits the task into subtasks, assigns them to specialist workers for retrieval, coding, writing and review, runs what can run in parallel, and merges the results into one deliverable. Three, it stays controllable: the user sees what each agent is doing, can cancel or redirect, and when it's stuck, over budget, or needs a human decision, it hands off. Out of scope: how a single agent writes its prompts, tool authentication and idempotency, which is the tool gateway problem, persistence and recovery of a single run, which is the runtime problem, so here each agent is one run on that runtime, and code sandboxes.\n\nNon-functional. Cost cap: each task has a total token budget, by default 1 million tokens or about 5 dollars, and the multi-agent total must stay within 3 times the same task done by one agent, because beyond that splitting isn't worth it; and a hard stop at the cap. Convergence: the task must end in a bounded number of steps, at most 20 collaboration rounds and 30 minutes, and three consecutive rounds with no new useful artifact trigger an intervention, either change strategy or hand off to a human. Failure isolation and retry budget: one worker timing out or failing only affects its own subtask; each subtask gets at most 2 retries, each task at most 10, and a hard subtask timeout of 10 minutes. Correctness under an uncertain model: each worker's deliverable must match an agreed schema, at least 98 percent compliance including at most 2 repairs, and the final output's pass rate on an eval set has a baseline and must not be below the single-agent baseline, otherwise we don't ship the split. Consistency and observability: concurrent writes to shared artifacts never lose updates or overwrite silently; every token and tool call is attributable to an agent and a subtask; and a cross-agent trace query takes under 2 seconds.\n\nScale assumption: 20 thousand complex tasks a day, each with one planner and about 5 workers, p50 about 8 minutes. Concurrent tasks are 20,000 over 86,400 times 480 seconds, about 110, each with 6 or 7 agents, so about 700 agent runs at once, each being one run on the runtime. I'll do the math when it changes a decision."
+  },
+  {
+   "key": "ent",
+   "zh": "初版，只列名词，字段到 HLD 落库的时候再补：\n\n- **Task**：用户的一个复杂任务。有总预算、状态（planning / running / waiting_human / done / failed）。\n- **Plan**：planner 产出的子任务图（DAG）：谁依赖谁。可以被修订，每次修订有版本号。\n- **Subtask**：图里的一个节点。**任务说明 + 期望的交付 schema + 验收标准 + 预算 + 超时**，分配给某类 worker。\n- **Agent Run**：一个 agent（planner 或 worker）的一次执行，就是运行时那题的 run，有自己的 step 日志。\n- **Artifact**：agent 产出的东西（检索到的资料、代码补丁、报告章节）。**有版本、不可变**，存在共享产物存储里，别人通过引用来读。\n- **Budget**：任务级预算，分配给各个子任务，每个 agent run 有自己的份额。\n\n注意 Artifact 是**一等公民**，agent 之间传递的不是「聊天记录」，是产物的引用。",
+   "en": "A first pass, nouns only. Task is the user's complex task, with a total budget and a state of planning, running, waiting for human, done or failed. Plan is the subtask graph the planner produces, a DAG of who depends on whom; it can be revised, and each revision has a version. Subtask is a node in the graph: a task statement, an expected deliverable schema, acceptance criteria, a budget and a timeout, assigned to a kind of worker. Agent Run is one execution of one agent, planner or worker, which is a run on the runtime with its own step log. Artifact is something an agent produced, like retrieved material, a code patch or a report section; it is versioned and immutable, stored in shared artifact storage, and others read it by reference. And Budget is the task-level budget, divided among subtasks, with each agent run holding its own share. Note that Artifact is a first-class citizen: what agents pass to each other isn't chat history, it's references to artifacts."
+  },
+  {
+   "key": "api",
+   "zh": "```\nPOST /v1/tasks                {goal, inputs, budget?, mode?: \"auto|single|multi\", idempotency_key}\n                              -> 202 {task_id}\nGET  /v1/tasks/{id}           -> {status, plan_version, cost, progress[], result_ref?}\nGET  /v1/tasks/{id}/events    -> SSE: plan_updated / subtask_started / subtask_done / artifact / need_human / done\n                                 每条带 seq；支持 Last-Event-ID\nPOST /v1/tasks/{id}/cancel    -> 202\nPOST /v1/tasks/{id}/guidance  {message | approve | reject}   (人工介入：改方向 / 批准 / 接管)\nGET  /v1/artifacts/{ref}      -> 产物内容（带版本）\n```\n\n几个要讲出来的点：\n\n- **提交 202、进度 SSE**：任务几分钟到几十分钟，不能挂在一个请求上。\n- **断线 / 崩溃后的语义**：客户端断线 —— 任务继续，重连带 `Last-Event-ID` 从事件日志补。任务编排器崩了 —— 任务的真相在**任务板（Plan + 子任务状态）+ 各 agent run 的 step 日志**里，新的编排器读任务板，**只重新派发「状态不是 done 的子任务」**，已经 done 的子任务的产物不重做。每个 agent run 自己的恢复由运行时负责（从最近一个已落库的 step 续）。\n- **`mode`**：`auto` 由平台决定用不用多 agent（先尝试单 agent 能不能做），`single` 强制单 agent，`multi` 强制拆分。给调用方一个出口，也给我们做对照评测用。\n- `guidance` 是人工介入的唯一入口：改方向、批准一个高风险动作、或者接管。\n- 产物通过引用取，带版本号，agent 之间也走同一个接口。",
+   "en": "Submit a task with a goal, inputs, an optional budget, a mode of auto, single or multi, and an idempotency key, and get 202 with a task id. A GET returns status, plan version, cost, progress and the result reference. Events stream over SSE: plan updated, subtask started, subtask done, artifact, need human, done, each with a sequence number, resumable with Last-Event-ID. Cancel is a POST, and guidance is the one entry point for human intervention: redirect, approve or reject, or take over. Artifacts are fetched by reference with a version.\nPoints to call out. Submit returns 202 and progress is SSE, because tasks last minutes to tens of minutes. Resume semantics: if the client disconnects, the task continues and the client resumes from the event log with Last-Event-ID. If the orchestrator crashes, the truth is in the task board, meaning the plan and subtask states, plus each agent run's step log; a new orchestrator reads the board and re-dispatches only subtasks that aren't done, and artifacts from finished subtasks aren't redone. Each agent run's own recovery is the runtime's job, resuming from its last persisted step. The mode field: auto lets the platform decide whether to use multiple agents, trying a single agent first, single forces one agent, multi forces splitting; it gives callers an escape hatch and gives us a baseline for comparison evals. And artifacts are fetched by reference with versions, and agents use the same interface."
+  },
+  {
+   "key": "flow",
+   "zh": "一个任务的 6 步，后面所有机制都挂在上面：\n\n1. **提交**：API 校验、写 Task（带总预算）、返回 202。\n2. **规划**：**planner 读任务，产出一份 Plan**（子任务 DAG）：每个子任务有说明、交付 schema、验收标准、预算、依赖。Plan 写进任务板，带版本号。\n3. **派发**：编排器扫任务板，把**依赖已满足**的子任务派给 worker（每个 worker 是运行时上的一个 run）；能并行的同时派（扇出）。\n4. **执行**：worker 只拿到**自己的任务说明 + 它依赖的产物的引用**，调工具干活，把交付物写进共享产物存储（新版本），把子任务状态置为 done（交付 schema 校验通过才算）。\n5. **汇总与评审**：依赖都 done 的汇总子任务派给 synthesizer（或 planner 自己）；评审 worker 检查；不通过则把**具体意见**写成新的子任务回到第 3 步（**有轮数上限**）。\n6. **结束**：交付写成最终产物，任务置 done；或预算 / 轮数到顶 / 失败 → 带着已有的产物转人工。",
+   "en": "Six steps for one task. Submit: the API validates, writes a Task with its total budget, and returns 202. Plan: the planner reads the task and produces a Plan, a DAG of subtasks, each with a statement, a deliverable schema, acceptance criteria, a budget and dependencies; the plan is written to the task board with a version. Dispatch: the orchestrator scans the board and dispatches subtasks whose dependencies are met to workers, each a run on the runtime, fanning out those that can run in parallel. Execute: a worker receives only its own task statement plus references to the artifacts it depends on, calls tools, writes the deliverable to shared artifact storage as a new version, and marks the subtask done only if the deliverable passes schema validation. Synthesize and review: when dependencies are done, a synthesis subtask goes to a synthesizer or the planner; a review worker checks, and if it fails, the specific comments become new subtasks back at dispatch, with a round limit. Finish: the deliverable becomes the final artifact and the task is done; or if the budget or round limit is hit, or something fails, we hand off to a human with the artifacts so far."
+  }
+ ],
+ "hld": [
+  {
+   "fr": "1) 用户提交复杂任务，立刻拿到 task_id，订阅进度、拿最终产物",
+   "zh": "先搭最少的组件让它能跑：\n\n用户 → **任务入口**（鉴权、幂等、202）→ **Orchestrator**（planner + 调度逻辑）→ **任务板**（Postgres：Task / Plan / Subtask / 状态）。\n\n**Orchestrator 做两件事**：\n- **规划**：调一个 planner 模型，产出 Plan（子任务 DAG）。\n- **调度**：一个循环 —— 读任务板，找依赖已满足、尚未派发的子任务，派发；收到子任务完成，更新状态，检查是否可以汇总 / 结束。\n\n**Orchestrator 本身无状态**：所有状态在任务板里，所以它崩了随便谁接手（和运行时那题同一个套路：租约 + fencing，这里略）。\n\n**任务板落库的字段**：\n`task(id, tenant, goal, budget_total, budget_left, status, plan_version, round)`、\n`subtask(id, task_id, plan_version, spec_ref, schema, deps[], owner_agent_run, status[pending|running|done|failed|blocked], budget, attempts, deliverable_ref, started_at)`。\n\n**第一个大选择：拓扑** —— 中心编排（orchestrator-worker）还是去中心（黑板 / 消息总线 / agent 之间互相 handoff）？见取舍卡。\n\n**我的选择：中心编排**。理由：\n- **有一个地方知道全局进度、预算、轮数** —— 死循环检测、预算分配、转人工都需要一个全局视角；\n- 失败有明确的归属（子任务 → 谁负责重试）；\n- 容易观测：一棵树，不是一张网。\n代价：orchestrator 是瓶颈和单点，planner 模型自己的上下文会变长。所以 **orchestrator 的「调度」部分是普通代码，不是 LLM**：只有「规划 / 重新规划 / 评审汇总」才调模型，其余是确定性的状态机。这点很重要 —— 能用代码做的别让模型做，省钱也更可靠。\n\n**为什么这一步没有 worker**：先把「任务怎么被记录和推进」想清楚，worker 是下一步。",
+   "en": "Minimum to make it work: the user, a task entry for auth, idempotency and 202, an orchestrator with the planner and scheduling logic, and a task board in Postgres holding Task, Plan, Subtask and state.\nThe orchestrator does two things. Planning: call a planner model to produce the Plan, the subtask DAG. Scheduling: a loop that reads the board, finds subtasks whose dependencies are met and that aren't dispatched, dispatches them, and on completion updates state and checks whether it can synthesize or finish. The orchestrator itself is stateless: all state is on the board, so if it crashes anyone can take over, the same lease and fencing pattern as the runtime design, which I'll skip here.\nStored on the board: the task with tenant, goal, total and remaining budget, status, plan version and round; and the subtask with task and plan version, spec reference, schema, dependencies, owning agent run, status, budget, attempts, deliverable reference and start time.\nThe first big choice is topology: central orchestration, orchestrator-worker, versus decentralized, a blackboard, a message bus, or agents handing off to one another. My choice is central orchestration. There's one place that knows global progress, budget and round count, and loop detection, budget allocation and human handoff all need a global view; failures have a clear owner, since a subtask has someone responsible for retrying; and it's easy to observe, a tree instead of a web. The cost is that the orchestrator is a bottleneck and a single point, and the planner model's own context grows. So the scheduling part of the orchestrator is ordinary code, not an LLM: only planning, re-planning and review or synthesis call a model, and the rest is a deterministic state machine. What code can do, don't make a model do; it's cheaper and more reliable.\nThere are no workers in this step on purpose: first get clear how a task is recorded and advanced, workers come next.",
+   "add": [
+    "user",
+    "api",
+    "orch",
+    "board"
+   ],
+   "edges": [
+    "user>api:202 / SSE",
+    "api>orch:创建任务",
+    "orch>board:Plan 状态"
+   ],
+   "choices": [
+    "c_topology"
+   ]
+  },
+  {
+   "fr": "2) planner 拆子任务，派给专长 worker，并行执行，汇总成交付",
+   "zh": "加三样东西：**专长 worker**、**共享产物存储**、**工具网关**。\n\n**Worker**：每个是运行时上的一个 run，配一套**专长的**系统提示 + **更小的工具集**。例如：\n- 检索 worker：只有搜索 / 读网页 / 读文档的工具；\n- 编码 worker：只有读写某个仓库、跑测试的工具；\n- 评审 worker：只读，没有写工具（评审者不应该能改它评审的东西）。\n**专长 = 更短的上下文 + 更小的工具集 + 更窄的权限**，这是拆 agent 的真正理由（不是「角色扮演」）。\n\n**上下文怎么传**（这一步最关键的选择，见取舍卡）：\n- 不好：把 planner 的整个对话历史传给 worker：每个 worker 一开始就带着几万 token，N 个 worker 就是 N 份；而且 worker 会被无关内容分心；\n- 好：只传**任务说明 + 交付 schema + 验收标准 + 依赖产物的引用**（几百到几千 token）。worker 需要的细节通过 `read_artifact(ref)` 按需取。\n\n**走一遍数字**（假设，只为说明量级）：\n- 单 agent 做完整个报告：30 步，上下文随步数从 0 涨到约 40k，平均约 40k × 30 步 ≈ **120 万 input tokens**。\n- 多 agent、**传全量历史**：每个 worker 起点 30k、12 步平均 36k → 12 × 36k ≈ 43 万；5 个 worker ≈ 216 万；加 planner 20 万、汇总 8 万 → 约 **244 万**，是单 agent 的 **2 倍**。\n- 多 agent、**只传任务说明 + 引用**：每个 worker 起点 3k、12 步平均 9k → 12 × 9k ≈ 11 万；5 个 ≈ 54 万；加 planner 20 万、汇总 6 万 → 约 **80 万**，是单 agent 的 **0.67 倍**。\n同一套架构，传法不同，差 3 倍。（这是假设数字，真实系统要实测；公开经验是多 agent 往往比单 agent 贵得多 —— 所以才要有 3 倍的上限。）\n\n**并行扇出与汇总**：\n- DAG 里没有依赖的子任务同时派发（比如 5 个检索子任务）。墙钟时间 ≈ 最慢那个，不是总和：单 agent 30 步 × 20 秒 ≈ 10 分钟；5 个 worker 并行每个 12 步 × 20 秒 = 4 分钟 + 规划和汇总约 2 分钟 ≈ 6 分钟。\n- **汇总是新的瓶颈**：5 份产物要读完才能写报告，汇总 agent 的上下文又长了。所以汇总可以**分层**（每个 worker 交付时就带一份摘要，汇总先读摘要，需要再取全文）。\n- **部分结果**：5 个里有 1 个超时，不要全盘作废；汇总可以在「4 个完成 + 1 个缺失（明确标注）」的情况下继续，由 planner 决定是否补一个子任务。",
+   "en": "Add three things: specialist workers, shared artifact storage, and the tool gateway.\nA worker is a run on the runtime with a specialist system prompt and a smaller tool set. A retrieval worker has only search, web read and document read tools. A coding worker has only read and write on one repository and running tests. A review worker is read-only, with no write tools, since a reviewer shouldn't be able to change what it reviews. Specialization means a shorter context, a smaller tool set and narrower permissions, and that's the real reason to split agents, not role-playing.\nHow context is passed is the key choice here. Passing the planner's whole conversation to each worker means each starts with tens of thousands of tokens, N workers means N copies, and workers get distracted by irrelevant content. Instead pass only the task statement, the deliverable schema, the acceptance criteria and references to dependency artifacts, a few hundred to a few thousand tokens, and the worker fetches details on demand with read artifact.\nNumbers, assumed and only to show magnitude. A single agent doing the whole report: 30 steps, context growing to about 40k, averaging about 40k over 30 steps, roughly 1.2 million input tokens. Multi-agent passing full history: each worker starts at 30k and averages 36k over 12 steps, about 430 thousand; five workers about 2.16 million; plus planner 200 thousand and synthesis 80 thousand, about 2.44 million, 2 times the single agent. Multi-agent passing only task statement and references: each worker starts at 3k and averages 9k over 12 steps, about 110 thousand; five about 540 thousand; plus planner 200 thousand and synthesis 60 thousand, about 800 thousand, 0.67 of the single agent. Same architecture, different passing, 3 times apart. These are assumed numbers to be measured; the public experience is that multi-agent often costs much more than a single agent, which is why we have the 3 times cap.\nFan-out and merge: subtasks with no dependencies are dispatched together, like five retrieval subtasks. Wall time is about the slowest, not the sum: a single agent at 30 steps of 20 seconds is about 10 minutes; five workers in parallel at 12 steps of 20 seconds is 4 minutes, plus about 2 minutes of planning and synthesis, about 6 minutes. Synthesis becomes the new bottleneck: it must read five artifacts, so its context grows again, so synthesis can be layered, each worker delivering a summary with its artifact so synthesis reads summaries first and fetches full text when needed. And partial results: if one of five times out, don't discard everything; synthesis can proceed with four done and one explicitly marked missing, and the planner decides whether to add a subtask.",
+   "add": [
+    "wa",
+    "wb",
+    "art",
+    "tools"
+   ],
+   "edges": [
+    "orch>wa:子任务说明",
+    "orch>wb:子任务说明",
+    "wa>art:交付物",
+    "wb>art:交付物",
+    "orch>art:读摘要",
+    "wa>tools:工具",
+    "wb>tools:工具"
+   ],
+   "choices": [
+    "c_context",
+    "c_fanout"
+   ]
+  },
+  {
+   "fr": "3) 过程中可控：能看进度、取消 / 改方向，卡住或需要决定时转人工",
+   "zh": "**为什么转人工是「功能」而不是「兜底」**：多 agent 系统的失败模式比单 agent 多（互相踢皮球、规划跑偏、交付对不上），没有人工出口的话，每一种都只能「烧到预算上限」。\n\n**转人工的触发条件**（平台强制，不由 agent 决定要不要）：\n1. **预算 / 轮数到顶**但任务没完成；\n2. **无进展**：连续 3 轮没有新的有效产物；\n3. **高风险动作**：子任务要做不可逆的事（合并到主分支、对外发送、付款）—— 走工具网关的审批；\n4. **验收反复不过**：同一个子任务被评审打回 ≥ 2 次；\n5. **planner 自己说不确定**，且后果大；\n6. 冲突无法自动合并（深挖里讲）。\n\n**转的时候交接什么**（交接质量决定人工效率）：\n- **目标**和**当前 Plan**（哪些子任务 done、哪些卡住、依赖图）；\n- **卡在哪**：具体子任务、为什么卡（预算 / 验收 / 冲突 / 无进展）、最近 3 次尝试的**摘要**（不是原始日志）；\n- **已有产物的引用**（人可以直接打开）；\n- **可选操作**：补充信息后继续 / 改 Plan（砍掉某个子任务）/ 接管某个子任务 / 终止并保留产物。\n\n**人介入之后**：\n- `guidance` 写进任务板，作为一个**新的版本的 Plan 输入**；orchestrator 重新规划时看到它。\n- 接管某个子任务：该子任务标 `done(by_human)`，人的产物写进产物存储，**回流成评测样本**（让我们知道 agent 在这类子任务上哪里不行）。\n\n**用户随时能看和改**：SSE 推 `plan_updated / subtask_started / artifact`，用户看到的是一棵子任务树；取消 = 任务板置 `cancel_requested`，orchestrator 停止派发新子任务，给在跑的 agent run 发取消信号（运行时的协作式取消），已完成的产物保留。",
+   "en": "Why is handing off to a human a feature and not a fallback? A multi-agent system has more failure modes than a single agent, like passing the buck, planning drift and deliverables that don't line up, and without a human exit each one can only burn to the budget cap.\nTriggers, enforced by the platform rather than left to the agents: the budget or round limit is hit with the task unfinished; no progress, three rounds in a row with no new useful artifact; a high-risk action, like merging to the main branch, sending outward or paying, which goes through the tool gateway's approval; acceptance repeatedly failing, the same subtask rejected by review twice or more; the planner itself saying it's unsure when the consequences are large; and conflicts that can't be merged automatically, covered in a deep dive.\nWhat to hand over, since handoff quality decides human efficiency: the goal and the current Plan, meaning which subtasks are done, which are stuck, and the dependency graph; where it's stuck, which subtask, why, whether budget, acceptance, conflict or no progress, and summaries, not raw logs, of the last three attempts; references to existing artifacts the person can open directly; and the options: continue with extra information, edit the Plan, such as dropping a subtask, take over a subtask, or terminate while keeping artifacts.\nAfter the human steps in, guidance is written to the task board as input to a new plan version, which the orchestrator sees when it re-plans. If the human takes over a subtask, it's marked done by human, the human's artifact goes to artifact storage, and it flows back as an eval sample, telling us where agents fail on that kind of subtask.\nUsers can see and change things at any time: SSE pushes plan updated, subtask started and artifact, so they see a tree of subtasks; cancel sets cancel requested on the board, the orchestrator stops dispatching new subtasks and sends cancel signals to running agent runs, using the runtime's cooperative cancellation, and finished artifacts are kept.",
+   "add": [
+    "human"
+   ],
+   "edges": [
+    "orch>human:转人工 / 接管"
+   ],
+   "choices": [
+    "c_handoff"
+   ]
+  }
+ ],
+ "dives": [
+  {
+   "nfr": "成本上限",
+   "focus": [
+    "orch",
+    "budget"
+   ],
+   "q": "多 agent 每个都在重复读上下文，成本会爆炸，预算怎么分、怎么控？这里真的需要多 agent 吗？",
+   "zh": "**为什么成本会爆炸**\n\n三个来源：\n1. **重复读**：N 个 agent 各自把「任务背景」读一遍；每一步 LLM 调用都要把当前上下文**整个重新读一遍**（input tokens 按步数累加）；\n2. **交接损耗**：planner 写任务说明（输出 token）→ worker 读（输入 token）→ worker 写交付（输出）→ 汇总读（输入）。同一份信息被写了读、读了写；\n3. **协调本身要 token**：规划、评审、汇总、重新规划，这些「不产出内容」的调用也烧钱。\n公开经验：Anthropic 在讲他们多 agent 研究系统的工程博客里提到，agent 通常比聊天多用约 4 倍 token，多 agent 系统约 15 倍；并且提到 token 用量本身能解释评测里大部分的性能差异 —— 也就是说多 agent「更好」的一部分原因是「花得更多」，不是更聪明。\n\n**所以要问：真的需要多 agent 吗？**（资深点）\n先让**单 agent + 工具**做基线：\n- 单 agent 更便宜（没有交接、没有协调）、更可靠（没有 agent 间错位）、更好调试（一条线）。\n- 多 agent 只在下面这些情况**才值得**：\n  1. **真并行、省时间**：5 个互不依赖的调研子任务，并行能把 10 分钟压到 6 分钟；\n  2. **上下文隔离**：任务太大，单 agent 的上下文装不下，或者混着无关信息会让它变差（每个 worker 只带自己那一块）；\n  3. **权限 / 工具隔离**：评审者必须没有写权限；不同子任务要不同的凭证；\n  4. **专长的提示 / 模型分层**：便宜模型做检索，贵模型做规划和汇总；\n- **不值得**的：步骤本来就是**串行依赖**（后一步要前一步的完整结果）—— 拆开只多了交接；任务本身不大，单 agent 一次能做完；子任务之间**共享大量上下文**（拆开 = 每个 agent 重复读同一份）。\nCognition 有篇文章（「Don't Build Multi-Agents」）也强调这一点：多个 agent 各自做决定时，隐含的假设和上下文很容易不一致，所以他们倾向单线程 + 压缩上下文。立场不同，但提醒的是同一件事：**交接是有成本和风险的**。\n\n**平台怎么落地**：`mode=auto` 时先估算：任务能否拆出 ≥ 3 个**独立**的子任务？预估单 agent 上下文是否会超过某个阈值？都不满足就直接走单 agent。线上用**对照评测**（同一批任务单 / 多各跑一遍）持续验证「拆分是否真的更好 / 更快 / 不超过 3 倍成本」。\n\n**预算怎么分**（决定拆了以后）：\n1. **任务级总预算** B（比如 100 万 tokens）；\n2. **预留**：planner 20%（规划 + 重新规划 + 评审）、汇总 10%、**机动池 15%**（给重试和重新规划）；\n3. 剩下约 55% 按子任务的**预估复杂度**分给 worker（检索类少、编码类多），每个子任务有**自己的上限**；\n4. **预扣**：每次 LLM 调用前向自己的份额预扣，超了就停（运行时那题的预算机制，这里是**每个 agent run 一份**）；\n5. **子任务超支**怎么办：先停；向 orchestrator 申请**追加**（从机动池拨，要带理由和已有产物）；机动池空了就转人工，**不能让 worker 自己无限追加**；\n6. 任务级预算是一个**计数器在任务板里**，每个 agent run 的用量异步上报，orchestrator 据此决定是否还派新子任务。\n\n**最坏损失 = 任务总预算 B**，不管有多少个 agent，因为所有 agent 的预算都是从 B 里切出来的。\n\n**监控**：每个任务的总 token 与单 agent 基线的比值（> 3 倍告警）、各 agent 角色的 token 占比（planner 占比过高说明规划在空转）、机动池使用率、`mode=auto` 选单 / 多的比例。",
+   "en": "Why cost explodes, three sources. Repeated reading: N agents each read the task background, and every LLM call rereads the whole current context, so input tokens accumulate with step count. Handoff loss: the planner writes a task statement, output tokens; the worker reads it, input tokens; the worker writes a deliverable, output; synthesis reads it, input; the same information is written and read repeatedly. And coordination itself costs tokens: planning, review, synthesis and replanning produce no content but burn money. Public experience: Anthropic's engineering post on their multi-agent research system says agents typically use about 4 times more tokens than chat and multi-agent systems about 15 times, and that token usage alone explained most of the performance variance in their eval, meaning part of why multi-agent looks better is that it spends more, not that it's smarter.\nSo ask: do we really need multi-agent? That's the senior point. First get a single agent with tools as the baseline. A single agent is cheaper, with no handoffs or coordination, more reliable, with no inter-agent misalignment, and easier to debug, one line. Multi-agent is worth it only when: there's real parallelism that saves time, like five independent research subtasks cutting 10 minutes to 6; context isolation, when the task is too big for one context or irrelevant material makes the agent worse; permission or tool isolation, like a reviewer that must have no write access or subtasks needing different credentials; or specialist prompts and model tiering, a cheap model for retrieval and a stronger one for planning and synthesis. It isn't worth it when steps are serially dependent, so splitting only adds handoffs; when the task is small enough for one agent in one go; or when subtasks share lots of context, so splitting means every agent rereads the same thing. Cognition's article, Don't Build Multi-Agents, also stresses that when several agents make decisions separately, implicit assumptions and context easily diverge, so they prefer a single thread with compressed context. The stances differ but the warning is the same: handoffs have cost and risk.\nIn the platform: with mode auto, first estimate whether the task splits into at least 3 independent subtasks and whether a single agent's context would exceed some threshold; if neither, go single. Online, a comparison eval, the same tasks run both ways, continuously checks that splitting is really better or faster and within 3 times the cost.\nBudget allocation once we split: a task-level total B, say 1 million tokens. Reserve 20 percent for the planner for planning, replanning and review, 10 percent for synthesis, and a 15 percent contingency pool for retries and replanning. The remaining roughly 55 percent goes to workers by estimated complexity, with retrieval getting less and coding more, each subtask with its own cap. Reserve before each LLM call against your own share and stop when it's exceeded, the runtime's budget mechanism, one share per agent run. If a subtask overspends: stop first, then request an increase from the orchestrator, drawn from the contingency pool, with a reason and existing artifacts; when the pool is empty, hand off to a human; workers can never extend themselves indefinitely. The task-level budget is a counter on the task board; each run reports usage asynchronously and the orchestrator uses it to decide whether to dispatch more subtasks. The worst-case loss is the task total B, however many agents there are, because every agent's budget is carved out of B.\nMonitoring: each task's total tokens as a ratio to the single-agent baseline, alerting above 3 times; the token share per agent role, where a high planner share means planning is spinning; contingency pool usage; and the share of auto mode choosing single versus multi.",
+   "add": [
+    "budget"
+   ],
+   "edges": [
+    "orch>budget:预算份额"
+   ],
+   "choices": [
+    "c_single",
+    "c_budget_alloc"
+   ]
+  },
+  {
+   "nfr": "收敛（防死循环 / 踢皮球）",
+   "focus": [
+    "orch",
+    "board"
+   ],
+   "q": "planner 和 reviewer 来回打回、互相踢皮球，怎么保证任务在有限步内必然结束？",
+   "zh": "**多 agent 特有的循环长什么样**\n\n假设：写调研报告。writer 交稿 → reviewer 说「缺少 2024 年的数据」→ 派检索 worker 补 → writer 改稿 → reviewer 说「结构不对」→ writer 改结构 → reviewer 又说「缺少 2024 年的数据」（因为改结构时那段被丢了）……\n每一轮都有「进展」的样子，但**状态在原地打转**。单 agent 的死循环是「重复同一个动作」，多 agent 的更隐蔽：**每个 agent 都在合理地做自己的事，整体不收敛**。\n\n**三道闸**\n\n1. **硬上限（兜底）**：\n   - 全局最多 20 轮协作；每个子任务最多被评审打回 2 次；整个任务 30 分钟墙钟。\n   - 轮数的定义：orchestrator 每完成一次「派发 → 收齐 → 评审」算一轮。到顶 → 不再派发，转人工并带上最好的版本。\n\n2. **进展检测**（比计数更聪明）：\n   - **有效产物指纹**：每轮结束算一个「状态指纹」—— 所有 done 子任务产物的 hash + 评审意见的归一化摘要（例如「缺少 2024 年的数据」归一后的意见 ID）。\n   - **同一条评审意见出现 ≥ 2 次** → 之前的修复没有解决它，不是再重复同样的指令，而是**升级**：换一个子 agent、换一种策略（让 planner 重新规划这部分），或转人工。\n   - **产物指纹回到之前出现过的状态**（A → B → A）→ 在振荡，立刻停。\n   - 连续 3 轮「没有新的 done 子任务、也没有新的验收通过项」→ 无进展。\n\n3. **验收标准要客观、可检查**：\n   - 子任务创建时就附 **验收标准**（「至少引用 10 篇来源，含 2024 年数据」「所有测试通过」），**由代码或独立 verifier 检查**，不由「下一个 agent 觉得行不行」决定。\n   - 评审意见必须是**结构化**的：`{item_id, 问题, 要改的位置, 是否阻塞}`，只有「阻塞」的意见才能打回；非阻塞的作为备注记下，不触发新一轮。\n   - 这条最关键：**循环往往是因为「什么算完成」没有定义清楚**。\n\n**踢皮球怎么防**（去中心 / handoff 里最容易出现）：\n- 每个子任务有**唯一的 owner**，owner 对交付负责，别的 agent 只能给意见，不能「接手后再转手」。\n- handoff 有**次数限制**，同一个任务 handoff 超过 3 次直接升级。\n- 谁都不认的问题（owner 说是别人的），由 **orchestrator 指定**，不由 agent 互相协商。\n\n**到顶以后**：不丢产物、不假装完成。把「当前最好的版本 + 没解决的评审意见 + 已用预算」交给人，让人决定接受、补充还是放弃。\n\n**监控**：每个任务的轮数分布（p99 贴着 20 说明规划 / 验收有系统性问题）、被打回次数、振荡检测触发率、到顶转人工的比例。按**子任务类型**看 —— 某类子任务反复被打回，通常是它的验收标准写得不好。",
+   "en": "What does a loop look like in multi-agent? Say we're writing a research report. The writer submits, the reviewer says it lacks 2024 data, we send a retrieval worker to add it, the writer revises, the reviewer says the structure is wrong, the writer restructures, and the reviewer says it lacks 2024 data again, because that section was dropped during restructuring, and so on. Every round looks like progress, but the state is spinning in place. A single agent's loop is repeating one action; a multi-agent loop is subtler: each agent reasonably does its own job and the whole doesn't converge.\nThree guards. A hard cap as the backstop: at most 20 collaboration rounds globally, at most 2 review rejections per subtask, and 30 minutes of wall time per task. A round is one cycle of dispatch, collect and review by the orchestrator. At the cap, stop dispatching and hand off to a human with the best version.\nProgress detection, smarter than counting. A fingerprint of state at the end of each round: hashes of all done subtask artifacts plus a normalized summary of the review comments, like the comment lacks 2024 data normalized to a comment ID. If the same review comment appears twice, the earlier fix didn't resolve it, so instead of repeating the same instruction we escalate: change the agent, change strategy by having the planner re-plan that part, or hand off. If the artifact fingerprint returns to a previously seen state, A to B to A, it's oscillating, so stop at once. And three consecutive rounds with no new done subtask and no newly passed acceptance item means no progress.\nMake acceptance criteria objective and checkable. Attach acceptance criteria when the subtask is created, like cite at least 10 sources including 2024 data, or all tests pass, checked by code or an independent verifier, not decided by whether the next agent feels it's fine. Review comments must be structured: an item ID, the problem, the location to change, and whether it blocks; only blocking comments can reject, non-blocking ones are recorded as notes and don't trigger another round. This is the most important: loops often exist because what counts as done was never defined.\nPreventing buck-passing, which shows up most in decentralized and handoff designs: every subtask has a single owner who is responsible for the deliverable, and other agents may only comment, not take over and pass it on; handoffs have a limit, and more than 3 handoffs on one task escalates directly; and issues nobody owns are assigned by the orchestrator, not negotiated among agents.\nAt the cap, don't discard artifacts and don't pretend it's finished: hand the human the current best version, the unresolved review comments and the budget used, and let them accept, supplement or abandon.\nMonitoring: the distribution of rounds per task, where a p99 hugging 20 means a systematic planning or acceptance problem; rejection counts; the oscillation detection rate; and the share handed to humans at the cap. Look by subtask type: one type repeatedly rejected usually has poor acceptance criteria.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_loop"
+   ]
+  },
+  {
+   "nfr": "失败隔离与重试预算",
+   "focus": [
+    "orch",
+    "wa",
+    "wb",
+    "tools"
+   ],
+   "q": "一个 worker 超时或失败了，怎么隔离、怎么重试，失败信息怎么告诉 planner 又不污染它的上下文？",
+   "zh": "**先定边界：失败属于谁**\n\n每个 worker 就是运行时上的一个 run，**它自己的崩溃恢复、工具超时和重试**由运行时和工具网关处理（上两题的内容）。这一层要回答的是：**一个子任务最终失败了（运行时的重试也用完了），对整个任务意味着什么**。\n\n**隔离的三道墙**\n1. **子任务级超时 + 预算**：每个子任务有自己的硬超时（10 分钟）和 token 份额。一个 worker 跑飞了，最坏损失是它自己的份额，不会吃掉别人的。\n2. **依赖级传播规则**：子任务失败后，orchestrator 按 DAG 判断影响范围：\n   - **下游依赖它的**子任务标 `blocked`，不派发；\n   - **不依赖它的**子任务继续跑（这就是隔离）；\n   - 汇总是否能在缺失它的情况下继续？看这个子任务是 `required` 还是 `optional`（planner 规划时标注）。\n3. **产物隔离**：worker 失败时已写的**半成品**不能被别人当成完整交付读取。产物有状态（`draft / final`），**只有 schema 校验通过、子任务标 done 时才发布为 `final`**；下游只能读 `final`。\n\n**重试预算**\n- 子任务重试 ≤ 2 次，每个任务重试总数 ≤ 10 次；预算耗尽 → 不再重试，交给 planner 决定。\n- **重试要换点东西**，不是原样再来：换一个更强的模型、给更明确的任务说明（把上次失败的原因放进去）、缩小范围（拆成两个更小的子任务）。原样重试对确定性错误没有意义。\n- **哪些失败不该自动重试**：有副作用且结果不确定（unknown，工具网关那题）、权限不足、验收标准本身无法满足（比如要求引用 10 篇但资料里根本没有）。这些**直接上报，转 planner 或人工**。\n- 重试要避开已经失败的资源（同一个坏的工具 / 同一个有问题的下游）。\n\n**失败怎么告诉 planner 又不污染上下文**\n假设：一个检索 worker 失败了，它自己的日志有 200 步、几十万 token。\n- 不好：把它的完整日志交给 planner：planner 的上下文被噪声塞满，而 planner 的上下文是全局最贵的（它要活到任务结束）。\n- 好：交一份**结构化失败报告**（几百 token）：\n  `{subtask_id, 失败类型: timeout|budget|schema_invalid|tool_error|no_result, 已完成的部分产物引用, 最后做了什么（3 句话）, 是否可重试, 建议}`\n  这份报告**由运行时 / 一个小模型根据 worker 的日志生成**，完整日志放 trace，给个链接。\n- planner 看到后只做 3 种决定：**重试**（可能换策略）、**绕过**（这个子任务不要了 / 改成 optional）、**上报人**。\n- 同类失败聚合：5 个检索 worker 里 3 个都因为「某个站点打不开」失败，报告里合并成一条「3 个子任务因 X 失败」，而不是 3 份。\n\n**反例（为什么要隔离）**：假设 5 个并行 worker，一个因为外部网站限流卡了 10 分钟。如果汇总一直等它，整个任务被一个子任务拖死。有了「子任务超时 + required / optional」，到 10 分钟就判失败，如果是 optional，汇总用 4 份先出一个初稿，标注缺失，planner 决定要不要补。\n\n**监控**：子任务失败率（按 worker 类型、按失败类型）、重试成功率（重试有没有用）、`blocked` 子任务的数量与时长、部分结果交付的比例。",
+   "en": "First the boundary: who owns the failure. Each worker is a run on the runtime, so its own crash recovery, tool timeouts and retries are handled by the runtime and the tool gateway, the previous two designs. This layer answers: when a subtask finally fails, with the runtime's retries used up, what does it mean for the whole task?\nThree walls of isolation. Subtask-level timeout and budget: each subtask has its own hard timeout, 10 minutes, and token share, so a runaway worker costs at most its own share and can't eat others'. Dependency propagation: after a subtask fails, the orchestrator uses the DAG to decide the impact: downstream subtasks that depend on it are marked blocked and not dispatched; subtasks that don't depend on it continue, which is the isolation; and whether synthesis can continue without it depends on whether the subtask is required or optional, marked by the planner during planning. Artifact isolation: the half-finished output a failed worker already wrote can't be read by others as a complete deliverable. Artifacts have states, draft and final, and only a deliverable that passes schema validation, with the subtask marked done, is published as final; downstream can only read final.\nRetry budget: at most 2 retries per subtask and 10 per task; when exhausted, stop and let the planner decide. A retry must change something, not repeat verbatim: a stronger model, a clearer task statement that includes why the last attempt failed, or a narrower scope, split into two smaller subtasks. Verbatim retry is pointless for deterministic errors. Failures that shouldn't be retried automatically: side effects with uncertain results, unknown from the tool gateway design; insufficient permission; and acceptance criteria that can't be met, like requiring 10 sources when the material has none. Those are reported directly to the planner or a human. And retries avoid resources that already failed, the same bad tool or downstream.\nHow to tell the planner without polluting its context. Say a retrieval worker fails, with a log of 200 steps and hundreds of thousands of tokens. Handing the full log to the planner fills its context with noise, and the planner's context is the globally most expensive, because it lives until the end of the task. Instead hand over a structured failure report of a few hundred tokens: the subtask ID, failure type, one of timeout, budget, schema invalid, tool error or no result, references to partial artifacts, what it did last in three sentences, whether it's retryable, and a suggestion. The report is generated by the runtime or a small model from the worker's log, and the full log stays in the trace with a link. The planner then makes one of three decisions: retry, possibly with a new strategy; bypass, dropping the subtask or making it optional; or escalate to a human. Failures of the same kind are aggregated: if 3 of 5 retrieval workers failed because a site wouldn't open, the report says 3 subtasks failed because of X, not 3 reports.\nA counter-example for why to isolate: five parallel workers and one is stuck for 10 minutes on an external site's rate limit. If synthesis waits for it forever, one subtask drags down the whole task. With the subtask timeout and required versus optional, at 10 minutes it's declared failed, and if it's optional, synthesis produces a draft from four, marks the gap, and the planner decides whether to fill it.\nMonitoring: subtask failure rate by worker type and failure type, retry success rate, which says whether retries help, the count and duration of blocked subtasks, and the share of partial-result deliveries.",
+   "add": [],
+   "edges": [],
+   "choices": [
+    "c_failure"
+   ]
+  },
+  {
+   "nfr": "模型不确定前提下的正确性",
+   "focus": [
+    "orch",
+    "eval",
+    "art"
+   ],
+   "q": "怎么评测一个多 agent 系统？端到端对不对、每个子 agent 贡献了多少、子任务的交付怎么验收？",
+   "zh": "**评测的三个层次**\n\n**1. 端到端（最重要）：这个任务最终做对了吗**\n- 一个**固定的评测集**：几百个真实任务（脱敏）+ 评分标准。调研报告：事实要点是否覆盖（rubric：应该包含的 N 个要点）、引用是否真实；跨仓库修 bug：**测试是否通过**（客观，最好）。\n- 打分方式：能客观判的用**代码**（测试通过、schema 合规、引用 URL 能打开）；不能的用 **LLM judge**（pairwise 对比 + rubric），judge 要先拿人工标注校准；\n- 指标：**通过率、质量分、总成本、墙钟时间**，四个一起看。只看质量会骗自己（15 倍 token 换来 2% 提升不值）。\n- **必须有对照基线**：同一批任务，**单 agent + 工具**跑一遍。多 agent 只有在「质量 ≥ 基线」且「成本 ≤ 3× 基线 / 时间更短」时才上线。这是回答「真的需要多 agent 吗」的数据依据。\n\n**2. 每个子 agent 的贡献：哪个环节拖了后腿**\n端到端失败了，不知道是谁的问题。要做**归因**：\n- **组件级评测**：给每类 worker 单独的评测集（检索 worker：给定子任务，召回的资料里有没有标准答案的来源；编码 worker：给定补丁任务，测试过不过）。固定上游输入，单独测下游。\n- **消融**：把某个 worker 换成「什么都不做 / 更弱的模型 / 人工金标准」，看端到端掉多少。换成金标准后端到端大幅上升 = 这个环节是瓶颈；移除后没变化 = 这个 agent 没贡献（可以砍掉，省钱）。\n- **失败归因标注**：端到端失败的任务，抽样人工（或 LLM）标注「第一个出错的环节」：规划错 / 检索缺 / 交付 schema 错 / 汇总丢信息 / 评审放过。统计各环节占比，优先修占比最大的。\n\n**3. 交接点的验收：子任务交付对不对**\n- 每个子任务交付要过 **schema 校验**（结构）+ **验收标准检查**（内容，能用代码查的用代码）。\n- 校验失败 → 带精确错误的修复，最多 2 次；还不行，子任务失败走失败流程。\n- 目标：**交付 schema 合规率 ≥ 98%**，按 worker 类型分桶看（平均会骗人：整体 98.5%，但「编码 worker」只有 91%）。\n- **不要相信 worker 的自我报告**：「我完成了」不等于完成。完成由**校验器**判定，不由 worker 自己说。独立的 verifier（代码或另一个 agent，没有写权限）检查。\n\n**线上持续评测**\n- **影子对比 / 抽样回放**：一部分真实任务同时跑多 agent 与单 agent 基线（只展示多 agent 的结果），对比质量和成本，防止悄悄退化；\n- 每次改 planner 提示 / 换 worker 模型 / 改拆分策略，先跑评测集，**回归了不许发布**；\n- 人工接管的子任务回流成新的评测样本（这是最真实的难例）。\n\n**多 agent 评测特有的坑**：\n- **非确定性**：同一个任务跑 3 次结果不同。评测每个任务要跑多次（比如 3–5 次）看分布，不能一次定输赢；\n- **过程不同，结果相同**：不要按「planner 的计划长得像不像金标准」打分 —— 好的计划不唯一，只看结果和成本。\n\n**监控（线上）**：任务通过率（用验收器 / 抽样 judge 的代理指标）、每任务成本和时间的 p50/p99、各环节失败归因的占比趋势、多 / 单对照的差距。",
+   "en": "Three levels of evaluation. One, end to end, the most important: did the task come out right? A fixed eval set of a few hundred real, anonymized tasks with scoring rubrics. For a research report: whether the expected key points are covered, a rubric with N points that should appear, and whether citations are real; for fixing a cross-repository bug: whether tests pass, which is objective and best. Score with code where it can be judged objectively, tests passing, schema compliance, citation URLs that open; otherwise with an LLM judge, pairwise with a rubric, calibrated against human labels first. Look at four metrics together: pass rate, quality score, total cost and wall time; quality alone fools us, since 15 times the tokens for 2 percent improvement isn't worth it. And there must be a baseline: the same tasks done by a single agent with tools. A multi-agent design ships only if quality is at least the baseline and cost is at most 3 times with lower time. That's the data behind do we really need multi-agent.\nTwo, contribution of each sub-agent: which step drags? When end to end fails we don't know whose fault it is, so we do attribution. Component evals: separate eval sets per worker type, like for a retrieval worker, given a subtask, does the retrieved material include the reference answer's source; for a coding worker, given a patch task, do tests pass; hold upstream input fixed and test downstream alone. Ablation: replace a worker with nothing, a weaker model, or a human gold standard and see how much end to end drops; if end to end jumps with the gold standard, that step is the bottleneck; if removing it changes nothing, that agent adds nothing and can be cut to save money. And failure attribution labels: for failed end-to-end tasks, sample and label the first wrong step, by a human or an LLM: wrong plan, missing retrieval, wrong deliverable schema, synthesis lost information, review let it through, then count by share and fix the largest first.\nThree, acceptance at handoffs: is the subtask deliverable right? Each must pass schema validation for structure and acceptance-criteria checks for content, with code wherever possible. On failure, repair with a precise error at most twice, and if that fails the subtask fails into the failure flow. The target is at least 98 percent deliverable schema compliance, bucketed by worker type, because averages lie: 98.5 percent overall can hide 91 percent for coding workers. And don't trust a worker's self-report: I'm done doesn't mean done. A validator decides, and an independent verifier, code or another agent without write permission, checks.\nOnline continuous evaluation. Shadow comparison or sampled replay: some real tasks run both multi-agent and the single-agent baseline, showing only the multi-agent result, comparing quality and cost to catch silent regressions. Every change to planner prompts, worker models or splitting strategy runs the eval set first, and a regression blocks release. And subtasks taken over by humans flow back as new eval samples, the most realistic hard cases.\nPitfalls specific to multi-agent evals. Nondeterminism: the same task run three times gives different results, so run each eval task several times, say 3 to 5, and look at the distribution. And different process, same result: don't score on whether the plan resembles a gold plan, since good plans aren't unique; score the result and cost.\nOnline monitoring: task pass rate via validators or sampled judges as a proxy, p50 and p99 of cost and time per task, the trend of failure attribution shares by step, and the gap between multi and single.",
+   "add": [
+    "eval"
+   ],
+   "edges": [],
+   "choices": [
+    "c_eval",
+    "c_accept"
+   ]
+  },
+  {
+   "nfr": "一致性与可观测",
+   "focus": [
+    "lock",
+    "art",
+    "trace"
+   ],
+   "q": "两个 agent 同时改同一个文件怎么办？一个任务里几十个 agent 的 token 和故障，怎么在一条 trace 里查清？",
+   "zh": "**第一部分：冲突**\n\n假设：跨仓库修 bug。编码 worker A 改 `api/handler.py`，编码 worker B 也改了 `api/handler.py`（不同位置）。\n- 最糟：后写的**静默覆盖**先写的，A 的修改没了，没人知道。\n\n**四种做法，从避免到解决**\n\n1. **分区（最好：从源头避免）**：planner 拆子任务时按**文件 / 模块 / 仓库**切开，保证不同子任务的**写集合不相交**。每个子任务声明 `writes: [paths]`，orchestrator 在派发时检查：**写集合有交集的子任务不并行**，要么串行（加依赖边），要么合并成一个子任务。便宜、可靠，大多数冲突在这一步就消失了。\n\n2. **隔离工作区 + 合并**：每个 worker 在**自己的分支 / worktree** 上改，互不可见；完成后由 **integrator**（orchestrator 里的一段代码，不是 LLM）按顺序合并到主分支，用**三方合并**（git merge）：\n   - 改不同位置 → 自动合并成功；\n   - 改同一位置 → 冲突，才交给 **merge agent**（读双方的任务说明和 diff 解决）或人。合并后**必须重新跑测试**（语义冲突：两边各自正确，合起来不对）。\n\n3. **乐观并发（共享文档 / 非代码产物）**：产物有版本号。写时带 `base_version`，存储做 **CAS**：版本对得上才写，否则拒绝，agent 重新读最新版本再改。适合报告这类「多 agent 往同一份文档加章节」的场景，**按章节切成独立的产物**可以大幅减少冲突。\n\n4. **悲观锁（最后手段）**：对少数不能合并的资源（一个数据库迁移文件、一个配置）加**带租约的锁**：写前申请，超时自动释放（防 agent 崩了锁不放）。锁的粒度要小，持有时间要短，并且要防**死锁**（按固定顺序申请、整体超时）。锁会让并行变成串行，只对必须的资源用。\n\n**我的顺序**：分区 > 隔离工作区 + 三方合并 > 乐观 CAS > 悲观锁。**永远不允许静默覆盖** —— 任何写都带 `base_version`，不匹配就是冲突，必须显式解决。\n\n**第二部分：可观测 —— 跨 agent 的 trace 关联**\n\n一个任务里有 1 个 planner + 6 个 worker，每个 agent run 又有几十个 step，step 里有模型调用和工具调用。出问题时要能回答：**这个任务为什么慢 / 贵 / 错**。\n\n**做法**：\n- **一个任务 = 一条 trace**：`trace_id = task_id`。\n- 层级：`task → plan_version → subtask → agent_run → step → (llm_call | tool_call)`。每一层是一个 span，`parent_span_id` 串起来。**这个关联键必须在派发时就传下去**：orchestrator 派 worker 时把 `trace_id / parent_span_id / subtask_id` 放进 run 的元数据，运行时、模型网关、工具网关都带着它。\n- 每个 span 上的字段：`agent_role, tokens_in/out, cost, latency, outcome, retry_no, artifact_refs`。\n- **归因**：按 `agent_role` 聚合 token → 回答「钱花在谁身上」；按 subtask 看墙钟 → 关键路径（DAG 里最长的那条）才是任务慢的原因；失败看第一个 `outcome != ok` 的 span。\n- **跨 agent 的因果**：worker 读了产物 X（带版本），X 是子任务 S1 写的 —— 在 span 里记 `reads: [artifact@v3]`，这样「汇总写错了」可以追到「它读的是 S1 的哪个版本、S1 是哪次 run 写的」。\n- **关键路径分析**：把子任务 DAG 画成甘特图，标出最长依赖链。优化墙钟时间，只有关键路径上的改进才有用。\n\n**监控**：每个任务的关键路径耗时 vs 总工作量（并行度）、按 agent 角色的成本占比、冲突发生率（按解决方式：自动合并 / merge agent / 人）、静默覆盖次数（**必须为 0**，用审计检查）。",
+   "en": "Part one, conflicts. Say we're fixing a cross-repository bug. Coding worker A edits api handler dot py, and coding worker B also edits api handler dot py, in a different place. The worst case is that the later write silently overwrites the earlier one, A's change vanishes, and nobody knows.\nFour approaches, from avoiding to resolving. One, partitioning, best because it avoids the problem at the source: when the planner splits subtasks, it cuts by file, module or repository so write sets don't intersect. Each subtask declares the paths it writes, and the orchestrator checks at dispatch: subtasks with overlapping write sets don't run in parallel; they're serialized with a dependency edge or merged into one subtask. It's cheap and reliable, and most conflicts vanish here. Two, isolated workspaces plus merge: each worker edits on its own branch or worktree, invisible to others; when done, an integrator, code in the orchestrator and not an LLM, merges into the main branch in order with a three-way merge like git merge. Different locations merge automatically; the same location is a conflict, and only then does a merge agent, reading both task statements and diffs, or a human resolve it. After merging we must rerun the tests, because of semantic conflicts, where both sides are right alone and wrong together. Three, optimistic concurrency, for shared documents and non-code artifacts: artifacts have versions, a write carries the base version, and storage does compare-and-swap, writing only if the version matches and otherwise rejecting so the agent rereads the latest and edits again. It suits many agents adding sections to one report, and splitting by section into independent artifacts cuts conflicts a lot. Four, pessimistic locks, the last resort, for the few resources that can't be merged, like a database migration file or a config: a lock with a lease, requested before writing and auto-released on timeout so a crashed agent doesn't hold it forever; keep granularity small and hold time short, and avoid deadlock with a fixed acquisition order and an overall timeout. Locks turn parallelism into serial work, so use them only where necessary. My order: partition, then isolated workspace with three-way merge, then optimistic CAS, then pessimistic locks. Silent overwrite is never allowed: every write carries a base version, and a mismatch is a conflict that must be resolved explicitly.\nPart two, observability, correlating traces across agents. One task has one planner and six workers, each agent run has dozens of steps, and steps contain model and tool calls. When something goes wrong we must answer why the task was slow, expensive or wrong. Approach: one task is one trace, with trace ID equal to task ID. The hierarchy is task, plan version, subtask, agent run, step, then LLM call or tool call, each a span linked by parent span ID. The correlation key must be passed down at dispatch: when the orchestrator dispatches a worker, it puts the trace ID, parent span ID and subtask ID in the run's metadata, and the runtime, model gateway and tool gateway all carry it. Each span has agent role, tokens, cost, latency, outcome, retry number and artifact references. For attribution: aggregate tokens by agent role to answer who the money went to; look at wall time per subtask, since the critical path, the longest chain in the DAG, is what makes the task slow; and for failures, find the first span whose outcome isn't ok. For cross-agent causality: if a worker read artifact X at a version, and X was written by subtask S1, record the reads in the span so that synthesis wrote something wrong can be traced to which version of S1's output it read and which run wrote it. And critical-path analysis: draw the subtask DAG as a Gantt chart and mark the longest dependency chain; to optimize wall time, only improvements on the critical path matter.\nMonitoring: critical-path time versus total work, which is the degree of parallelism; cost share by agent role; conflict rate by how it was resolved, automatic merge, merge agent or human; and silent overwrites, which must be zero, checked by audit.",
+   "add": [
+    "lock",
+    "trace"
+   ],
+   "edges": [
+    "wb>lock:写前加锁",
+    "lock>art:带版本写入",
+    "wb>trace:span",
+    "eval>trace:回放 / 归因"
+   ],
+   "choices": [
+    "c_conflict",
+    "c_trace"
+   ]
+  }
+ ],
+ "final": {
+  "zh": "**终版**：用户 → 任务入口（202 + SSE）→ Orchestrator（规划和评审才调模型，调度是确定性代码）→ 任务板（Plan 版本 + 子任务状态，真相在这里）→ 专长 worker（每个是运行时上的一个 run，小工具集、窄权限，只拿任务说明 + 产物引用）→ 共享产物存储（版本化、不可变、draft / final）。\n预算从任务总额里切给各 agent，预扣、有机动池；有轮数上限 + 进展 / 振荡检测 + 结构化验收防死循环；写集合分区 + 隔离工作区三方合并 + CAS，永不静默覆盖；子任务级隔离，失败以结构化报告上报；一条 trace 串起所有 agent；转人工带着当前最好的产物。\n`mode=auto` 先问单 agent 够不够，并用对照评测持续验证拆分值得。",
+  "en": "Final design: the user goes through the task entry, 202 plus SSE, to the orchestrator, which calls a model only for planning and review while scheduling is deterministic code. The task board holds plan versions and subtask states, and is the truth. Specialist workers, each a run on the runtime with a small tool set and narrow permissions, receive only a task statement and artifact references, and write to versioned, immutable shared artifact storage with draft and final states. Budget is carved from the task total into per-agent shares with reservation and a contingency pool. Loops are prevented by a round cap, progress and oscillation detection, and structured acceptance. Conflicts are handled by partitioned write sets, isolated workspaces with three-way merge, and CAS, with silent overwrite never allowed. Subtasks are isolated, failures are reported as structured reports, one trace links all agents, and handoff to a human carries the best artifacts so far. With mode auto we first ask whether a single agent is enough, and a comparison eval continuously verifies that splitting is worth it.",
+  "levels": [
+   {
+    "lvl": "Mid",
+    "t": "能把六步走完；画出 planner + worker + 共享存储；知道 worker 并行、最后汇总；说得出要设最大轮数和预算上限。"
+   },
+   {
+    "lvl": "Senior",
+    "t": "讲清中心编排 vs 去中心的取舍并选中心；上下文只传任务说明 + 产物引用，并用数字算出两种传法差 3 倍；预算分层预扣 + 机动池；进展 / 振荡检测 + 结构化验收；写集合分区、隔离工作区合并、CAS 不静默覆盖；失败隔离和结构化失败报告。"
+   },
+   {
+    "lvl": "Staff",
+    "t": "先反问「单 agent 够不够」并给出什么时候才值得拆（真并行 / 上下文隔离 / 权限隔离 / 模型分层）；拿单 agent 当基线做对照评测，3 倍成本上限；组件评测 + 消融 + 失败归因，不信 worker 自报；关键路径视角看 trace；调度用确定性代码而不是 LLM。"
+   }
+  ]
+ },
+ "choices": {
+  "c_topology": {
+   "q": "多个 agent 怎么组织：中心编排，还是去中心？",
+   "bad": {
+    "t": "所有 agent 通过一个聊天室 / 消息总线自由对话，谁想说就说",
+    "why": "没有人知道全局进度和预算；agent 互相回复、互相踢皮球，对话轮数和 token 都没上限；出了问题无法归责，trace 是一张网。"
+   },
+   "good": {
+    "t": "黑板 / 共享状态：agent 各自读写共享的任务状态，自己领活",
+    "why": "松耦合，agent 容易增减，适合开放式探索。但没有中心就没有全局预算和终止条件，要自己在每个 agent 里实现；冲突和重复领活要靠协议。"
+   },
+   "great": {
+    "t": "中心编排（orchestrator-worker）：调度是确定性代码，只有规划 / 评审才调模型；worker 只和任务板和产物存储交互，彼此不直接对话",
+    "why": "一个地方掌握全局进度、预算、轮数，死循环检测和转人工都有落点；失败有 owner；trace 是一棵树。代价是 orchestrator 成为瓶颈，所以让它无状态、调度逻辑不用 LLM。去中心（handoff）留给边界清晰的流水线场景，比如客服转接。"
+   },
+   "pick": "协作系统最缺的是全局视角：预算、轮数、终止都需要一个知道全局的地方。"
+  },
+  "c_context": {
+   "q": "planner 给 worker 派活时，上下文怎么传？",
+   "bad": {
+    "t": "把 planner 的整个对话历史传给每个 worker",
+    "why": "每个 worker 起点就带几万 token，5 个 worker 就是 5 份，假设总量约为单 agent 的 2 倍；无关内容还会让 worker 分心。"
+   },
+   "good": {
+    "t": "planner 写一份详细的任务说明（自然语言）传给 worker",
+    "why": "比全量历史小得多。但依赖的资料要塞进说明里，又变长；信息被「转述」一次就可能走样；worker 拿不到原始资料。"
+   },
+   "great": {
+    "t": "任务说明 + 交付 schema + 验收标准 + 依赖产物的引用；细节通过 read_artifact 按需取；产物不可变、有版本",
+    "why": "假设每个 worker 起点 3k、平均 9k，总量约为单 agent 的 0.67 倍。传的是指针不是内容，避免转述失真；版本号让「它读的是哪一版」可追溯。"
+   },
+   "pick": "传引用，不传历史：agent 之间的接口应该是产物，不是聊天记录。"
+  },
+  "c_fanout": {
+   "q": "并行子任务的扇出和汇总怎么做？",
+   "bad": {
+    "t": "所有子任务严格串行",
+    "why": "安全但慢：单 agent 约 10 分钟的活，拆开串行没有任何收益，只多了交接成本。"
+   },
+   "good": {
+    "t": "无依赖的子任务并行，等全部完成再汇总",
+    "why": "墙钟时间 ≈ 最慢的那个（约 6 分钟）。但一个子任务超时就拖死全局；汇总 agent 要读完所有完整产物，上下文又长。"
+   },
+   "great": {
+    "t": "按 DAG 并行 + required / optional 标注 + 子任务硬超时 + 部分结果汇总 + 每个交付带摘要供分层汇总",
+    "why": "到时间没完成的 optional 子任务直接放弃，汇总用现有的先出初稿并标注缺失，由 planner 决定是否补；汇总先读摘要再按需取全文。"
+   },
+   "pick": "并行省的是墙钟时间，不是 token；汇总和超时处理是并行的真实成本。"
+  },
+  "c_handoff": {
+   "q": "什么时候必须转人工？",
+   "bad": {
+    "t": "让 agent 自己判断「我不确定就找人」",
+    "why": "模型常常不知道自己不确定；也可能为了「完成任务」硬着头皮继续；没有统一的触发条件，各 agent 行为不一致。"
+   },
+   "good": {
+    "t": "只在预算 / 轮数到顶时转人工",
+    "why": "有兜底，不会无限烧。但到顶时已经烧光了预算；高风险动作和冲突在到顶之前就该有人参与。"
+   },
+   "great": {
+    "t": "平台强制的触发条件（预算 / 轮数到顶、无进展、高风险动作、验收反复不过、冲突无法自动合并）+ 结构化交接（目标、Plan 状态、卡点、最近尝试摘要、产物引用、可选操作）+ 人的介入写回任务板，接管的子任务回流成评测样本",
+    "why": "触发由平台规则决定，不由模型自己判断；交接质量决定人工效率；人工接管的数据是最真实的难例。"
+   },
+   "pick": "转人工是设计好的出口，不是失败。要让人能 2 分钟内看懂现状并做决定。"
+  },
+  "c_single": {
+   "q": "这个任务真的需要多 agent 吗？",
+   "bad": {
+    "t": "默认所有任务都拆成 planner + 多个 worker",
+    "why": "串行依赖的任务拆了只多交接；小任务多出规划和汇总的开销；公开经验是多 agent 的 token 往往是单 agent 的数倍，可靠性反而更低。"
+   },
+   "good": {
+    "t": "先试单 agent，不行再拆",
+    "why": "方向对。但没有量化标准，什么叫「不行」全靠感觉，也没有证据证明拆了更好。"
+   },
+   "great": {
+    "t": "mode=auto：先估算能否拆出 ≥ 3 个独立子任务、上下文是否会超限，不满足走单 agent；拆分的理由必须是真并行 / 上下文隔离 / 权限隔离 / 模型分层之一；用同一批任务的对照评测持续验证拆分后质量 ≥ 基线、成本 ≤ 3 倍",
+    "why": "单 agent 更便宜、更可靠、更好调试。多 agent 要靠数据证明自己值得。"
+   },
+   "pick": "多 agent 是有成本的优化，不是默认架构。"
+  },
+  "c_budget_alloc": {
+   "q": "任务总预算怎么分给 planner 和各 worker？",
+   "bad": {
+    "t": "每个 agent 各自设一个固定上限，互相不管",
+    "why": "6 个 agent × 每个 50 万 = 总量可能 300 万，远超任务预算；没有人对总额负责。"
+   },
+   "good": {
+    "t": "任务设一个总预算，用到顶就全部停",
+    "why": "总额有保障。但可能被某一个 worker 吃光，别人还没开始就没预算了；到顶时产物不完整。"
+   },
+   "great": {
+    "t": "总预算 B 切成份额：planner 20%、汇总 10%、机动池 15%、其余按子任务复杂度分给 worker；每个 agent 预扣自己的份额；超支向 orchestrator 申请从机动池拨，机动池空了转人工",
+    "why": "最坏损失 = B，无论多少个 agent；机动池给重试和重新规划留余地；worker 不能自己无限追加。"
+   },
+   "pick": "预算要「切」不要「加」：所有 agent 的份额加起来 ≤ 总额。"
+  },
+  "c_loop": {
+   "q": "planner 和 reviewer 来回打回，怎么保证有限步内结束？",
+   "bad": {
+    "t": "只设一个最大轮数，到了就停",
+    "why": "能终止，但每轮都在做无用功直到 20 轮；到顶时没人知道卡在哪，产物也不一定是最好的那版。"
+   },
+   "good": {
+    "t": "最大轮数 + 同一子任务最多被打回 2 次",
+    "why": "封了顶，也限制了反复打回。但检测不到「换着花样打转」：评审意见每次措辞不同，其实是同一个问题。"
+   },
+   "great": {
+    "t": "硬上限兜底 + 进展检测（状态指纹、同一评审意见重复、产物回到旧状态的振荡）+ 结构化的、可检查的验收标准（只有阻塞项才能打回）+ 唯一 owner 和 handoff 次数限制 + 到顶时保留最好版本转人工",
+    "why": "循环往往是因为「什么算完成」没有定义；验收由代码或独立 verifier 判定，不由下一个 agent 的感觉决定。"
+   },
+   "pick": "计数只能终止，进展检测才能提前终止；而验收标准才是循环的根因。"
+  },
+  "c_failure": {
+   "q": "一个 worker 失败了，怎么处理和上报？",
+   "bad": {
+    "t": "任一 worker 失败，整个任务失败",
+    "why": "5 个并行里 1 个因为外部限流失败，其他 4 个的成果全部作废；用户为一个可选的子任务重跑整个任务。"
+   },
+   "good": {
+    "t": "失败就重试，重试用完再失败",
+    "why": "能恢复偶发故障。但原样重试对确定性错误无用；失败时把 worker 的完整日志交给 planner，污染它最贵的上下文。"
+   },
+   "great": {
+    "t": "子任务级超时和预算 + 按 DAG 传播（下游 blocked、无关的继续）+ required / optional + 草稿 / 最终的产物状态 + 重试要换策略 + 结构化失败报告（类型、部分产物、最后做了什么、可否重试）+ 同类失败聚合",
+    "why": "完整日志放 trace，planner 只看几百 token 的报告，并只做三种决定：重试、绕过、上报。"
+   },
+   "pick": "失败要被圈在子任务里，并以「摘要 + 引用」的方式向上流动。"
+  },
+  "c_eval": {
+   "q": "怎么评测一个多 agent 系统？",
+   "bad": {
+    "t": "人工看几个 demo，觉得不错就上线",
+    "why": "没有基线、没有统计意义；非确定性让一次成功毫无说服力；成本和时间根本没看。"
+   },
+   "good": {
+    "t": "端到端评测集 + LLM judge 打分",
+    "why": "能比较版本。但只看质量会被「花 15 倍 token 换 2% 提升」骗；端到端失败后不知道是哪个环节的问题。"
+   },
+   "great": {
+    "t": "端到端（通过率、质量、成本、墙钟一起看，每个任务跑多次，对照单 agent 基线）+ 组件评测 + 消融 + 失败归因标注 + 线上影子对比 + 回归不许发布 + 人工接管回流成评测样本",
+    "why": "拆分只有在质量 ≥ 基线且成本 ≤ 3 倍时才算值得；归因能指出该先修规划、检索还是汇总。"
+   },
+   "pick": "多 agent 的评测要回答两个问题：对不对，以及值不值。"
+  },
+  "c_accept": {
+   "q": "worker 说「我做完了」，怎么验收它的交付？",
+   "bad": {
+    "t": "相信 worker 的自我报告",
+    "why": "模型会说「已完成」但交付缺项或格式不对；下游拿到坏数据，错误在汇总阶段才暴露，追溯很难。"
+   },
+   "good": {
+    "t": "交付过 schema 校验",
+    "why": "结构对了，下游至少不会因为字段缺失崩。但内容是否满足要求（引用够不够、测试过没过）没检查。"
+   },
+   "great": {
+    "t": "schema 校验 + 验收标准检查（能用代码的用代码）+ 独立 verifier（只读，无写权限）+ 失败带精确错误修复 ≤ 2 次 + 按 worker 类型分桶看合规率；只有通过才发布为 final",
+    "why": "完成由校验器判定，不由 worker 自己说；半成品不能被下游当成交付读到。"
+   },
+   "pick": "信任边界在每个交接点：对方说什么不重要，校验器说什么才重要。"
+  },
+  "c_conflict": {
+   "q": "两个 agent 要改同一个文件，怎么办？",
+   "bad": {
+    "t": "不处理，后写的覆盖先写的",
+    "why": "静默丢失更新：A 的修复被 B 覆盖，没有任何报错，测试可能偶然还过，等到线上才发现。"
+   },
+   "good": {
+    "t": "给文件加锁，同一时间只有一个 agent 能写",
+    "why": "没有覆盖了。但并行变串行；agent 崩了锁不释放会卡死；锁的粒度和死锁都要管理。"
+   },
+   "great": {
+    "t": "先分区（子任务声明写集合，有交集就不并行）> 隔离工作区 + 三方合并（改同一处才交给 merge agent / 人，合并后重跑测试）> 乐观 CAS（带 base_version）> 带租约的悲观锁；任何写都带版本，永不静默覆盖",
+    "why": "大多数冲突在规划阶段就被消除；真正的冲突被显式暴露并解决；语义冲突靠合并后的测试兜底。"
+   },
+   "pick": "最好的冲突处理是让冲突不发生；其次是让它被看见，而不是被吞掉。"
+  },
+  "c_trace": {
+   "q": "一个任务里几十个 agent，怎么在一处看清谁花了多少钱、卡在哪？",
+   "bad": {
+    "t": "每个 agent 各自打日志，出问题时逐个翻",
+    "why": "日志没有关联键，几十个 agent 的日志拼不起来；看不出哪个 agent 烧了钱、哪个在等谁。"
+   },
+   "good": {
+    "t": "每个 agent run 有自己的 trace",
+    "why": "单个 agent 内部看得清。但跨 agent 的关系（谁派的谁、谁读了谁的产物）看不到，任务整体的成本和耗时要手工汇总。"
+   },
+   "great": {
+    "t": "trace_id = task_id，task → subtask → agent_run → step → llm/tool 调用逐层 span；派发时把关联键传给运行时、模型网关、工具网关；span 记 reads: artifact@version；按角色聚合成本；用关键路径分析墙钟时间",
+    "why": "能回答「钱花在谁身上」「卡在哪条依赖链」「汇总错了是读了哪个版本」。"
+   },
+   "pick": "关联键要在派发的那一刻传下去，事后补是补不出来的。"
+  }
+ },
+ "diagram": {
+  "w": 1040,
+  "h": 620,
+  "nodes": [
+   {
+    "id": "user",
+    "label": "用户 / 调用方",
+    "sub": "提交复杂任务",
+    "x": 80,
+    "y": 320,
+    "kind": "actor",
+    "info": "提交 goal 和输入，拿 task_id，订阅 SSE 进度，可取消、可通过 guidance 介入（改方向 / 批准 / 接管）。"
+   },
+   {
+    "id": "api",
+    "label": "任务入口",
+    "sub": "202 · SSE · 幂等",
+    "x": 280,
+    "y": 320,
+    "kind": "svc",
+    "info": "无状态。鉴权、校验、幂等键去重；POST 写 Task 并返回 202；SSE 从事件日志按 seq 补发，支持 Last-Event-ID；mode=auto|single|multi。"
+   },
+   {
+    "id": "orch",
+    "label": "Orchestrator",
+    "sub": "规划 · 调度 · 评审",
+    "x": 490,
+    "y": 320,
+    "kind": "gpu",
+    "info": "核心节点，无状态。只有规划 / 重新规划 / 评审汇总才调模型；调度是确定性代码：读任务板，派发依赖已满足的子任务，检测无进展和振荡，管预算份额，触发转人工。崩了由别人读任务板接手，只重派非 done 的子任务。"
+   },
+   {
+    "id": "board",
+    "label": "任务板",
+    "sub": "Plan · 子任务状态",
+    "x": 490,
+    "y": 90,
+    "kind": "db",
+    "info": "task: id, tenant, goal, budget_total, budget_left, status, plan_version, round\nsubtask: id, task_id, plan_version, spec_ref, schema, deps, required, owner_run, status, budget, attempts, deliverable_ref\n真相在这里。"
+   },
+   {
+    "id": "wa",
+    "label": "Worker · 检索",
+    "sub": "只读 · 小工具集",
+    "x": 730,
+    "y": 200,
+    "kind": "gpu",
+    "info": "运行时上的一个 run。专长提示 + 只有搜索 / 读文档的工具。只拿任务说明、交付 schema、验收标准、依赖产物引用。交付物过 schema 才算 done。种类由平台预先注册。"
+   },
+   {
+    "id": "art",
+    "label": "产物存储",
+    "sub": "版本化 · 不可变",
+    "x": 730,
+    "y": 320,
+    "kind": "db",
+    "info": "artifact: ref, version, kind, producer_run, subtask_id, status(draft|final), summary, content_hash。agent 之间传递的是引用；写入带 base_version 做 CAS；只有 final 能被下游读。"
+   },
+   {
+    "id": "wb",
+    "label": "Worker · 编码",
+    "sub": "隔离工作区",
+    "x": 730,
+    "y": 440,
+    "kind": "gpu",
+    "info": "运行时上的一个 run。只有读写指定仓库和跑测试的工具，在自己的分支 / worktree 里改。完成后由 integrator 三方合并。评审类 worker 是只读的，没有写工具。"
+   },
+   {
+    "id": "tools",
+    "label": "工具网关",
+    "sub": "鉴权 · 幂等 · 审批",
+    "x": 960,
+    "y": 320,
+    "kind": "svc",
+    "info": "所有 worker 的工具调用出口（见工具网关那题）：代表用户的身份、限流、幂等键、超时后按键查询、高风险审批。"
+   },
+   {
+    "id": "lock",
+    "label": "冲突协调",
+    "sub": "写集合 · 锁 · 合并",
+    "x": 960,
+    "y": 440,
+    "kind": "svc",
+    "info": "派发时检查子任务写集合是否相交；integrator 三方合并；CAS 校验 base_version；少数不可合并资源用带租约的锁（固定顺序申请防死锁）。不允许静默覆盖。"
+   },
+   {
+    "id": "budget",
+    "label": "预算账本",
+    "sub": "份额 · 机动池",
+    "x": 490,
+    "y": 540,
+    "kind": "svc",
+    "info": "任务预算 B 切成份额：planner 20%、汇总 10%、机动池 15%、其余分给 worker。各 agent run 预扣自己的份额并异步上报用量；超支经 orchestrator 从机动池拨，空了转人工。最坏损失 = B。"
+   },
+   {
+    "id": "human",
+    "label": "人工",
+    "sub": "接管 · 审批",
+    "x": 80,
+    "y": 540,
+    "kind": "actor",
+    "info": "收到结构化交接：目标、Plan 状态、卡点、最近尝试摘要、产物引用、可选操作。决定补充信息继续 / 改 Plan / 接管子任务 / 终止。接管的结果回流成评测样本。"
+   },
+   {
+    "id": "trace",
+    "label": "跨 agent Trace",
+    "sub": "task 即 trace_id",
+    "x": 960,
+    "y": 580,
+    "kind": "db",
+    "info": "span: trace_id(=task_id), span_id, parent, level(task|subtask|run|step|llm|tool), agent_role, tokens_in/out, cost, latency, outcome, retry_no, reads[artifact@version]。派发时把关联键传给运行时和网关。"
+   },
+   {
+    "id": "eval",
+    "label": "评测 / 回放",
+    "sub": "基线 · 归因",
+    "x": 730,
+    "y": 580,
+    "kind": "svc",
+    "info": "固定评测集 + 单 agent 基线对照 + 组件评测 + 消融 + 失败归因标注 + 线上影子对比。回归不许发布。人工接管的子任务回流为新样本。"
+   }
+  ]
+ },
+ "followups": [
+  {
+   "tag": "原理",
+   "q_zh": "中心编排（orchestrator-worker）和去中心（黑板 / handoff / 群聊）有什么区别？各自适合什么？",
+   "q_en": "What's the difference between central orchestration and decentralized designs like a blackboard, handoffs or group chat, and when does each fit?",
+   "zh": "**中心编排**：有一个 orchestrator 持有全局计划，把子任务派给 worker，worker 只向它汇报，互相不直接对话。Anthropic 在《Building effective agents》里把它列为 orchestrator-workers 模式。\n\n**去中心的三种常见形态**：\n1. **黑板（blackboard）**：一个共享的状态空间，各个 agent 观察黑板，发现自己能贡献的就去读写。这是经典 AI（Hearsay-II）的架构。没人指挥，靠共享状态协调。\n2. **Handoff（接力）**：当前 agent 判断「这个该交给别人」，把控制权连同上下文转给另一个 agent（OpenAI Agents SDK 把 handoff 作为一等概念）。典型是客服分流：问账单转账单 agent。\n3. **群聊 / 消息总线**：所有 agent 在一个对话里轮流发言（AutoGen 的 group chat 一类）。\n\n**对比**：\n| | 中心编排 | 黑板 | Handoff | 群聊 |\n|---|---|---|---|---|\n| 谁掌握全局 | orchestrator | 没有人（状态里有） | 没有人（当前 agent 知道自己那段） | 没有人（对话历史里有） |\n| 预算 / 轮数控制 | 一处管 | 要自己加 | 要自己加 | 很难（轮数靠发言规则） |\n| 死循环 / 踢皮球 | 中心检测 | 难检测 | 容易互相转 | 容易 |\n| 并行 | 天然（DAG） | 天然 | 基本串行 | 基本串行 |\n| 灵活性 | 中 | 高 | 中 | 高 |\n| 可观测 | 一棵树 | 一张网 | 一条链 | 一段对话 |\n\n**适合什么**：\n- **中心编排**：目标明确、能拆成子任务、要控预算和终止的任务（调研报告、跨仓库修 bug）→ 本题的选择；\n- **黑板**：开放式探索、协作者多样、谁能贡献事先不知道（研究型、故障排查）；\n- **Handoff**：**边界清晰的流水线**，每一段谁负责是确定的（客服分流、审批流）；\n- **群聊**：原型和小规模讨论，不太适合生产里要控成本的任务。\n\n**我的选择理由**：协作系统最难的是**终止和成本**，这两个都需要一个有全局视角的地方。去中心把这个责任分散到每个 agent 身上，等于每个 agent 都要实现一遍，而且实现得不一致。\n\n**补一句**：中心 ≠ LLM 当中心。orchestrator 的调度部分写成**确定性代码**，只有规划和评审才调模型，这样中心不会变成又贵又慢又不可靠的瓶颈。",
+   "en": "Central orchestration: an orchestrator holds the global plan and assigns subtasks to workers, who report only to it and don't talk to each other. Anthropic lists it as the orchestrator-workers pattern in Building Effective Agents.\nThree common decentralized forms. A blackboard: a shared state space that agents watch, reading and writing wherever they can contribute; it's the classic AI architecture from Hearsay-II, with no conductor, coordinated through shared state. Handoffs: the current agent decides this should go to someone else and transfers control with context to another agent; the OpenAI Agents SDK makes handoff a first-class concept, and the typical case is customer support routing, billing questions going to the billing agent. And group chat or a message bus: all agents take turns in one conversation, like AutoGen's group chat.\nComparing. Who holds the global view: the orchestrator in central; nobody in the others, though state or history holds it. Budget and round control: one place in central; you must add it yourself in the others, and in group chat it's very hard because rounds depend on speaking rules. Loops and buck-passing: central can detect them; blackboard is hard; handoffs easily bounce between agents; group chat easily too. Parallelism: natural in central, via the DAG, and in a blackboard; mostly serial in handoffs and group chat. Observability: a tree for central, a web for a blackboard, a chain for handoffs, a conversation for group chat.\nWhat fits. Central orchestration fits tasks with a clear goal that split into subtasks and need budget and termination control, like a research report or a cross-repository bug fix, which is my choice here. A blackboard fits open-ended exploration where contributors vary and who can contribute isn't known in advance, like research or incident investigation. Handoffs fit pipelines with clear boundaries where who owns each segment is fixed, like support routing or approval flows. Group chat suits prototypes and small discussions and isn't great for production tasks where cost control matters.\nMy reasoning: the hardest parts of a collaboration system are termination and cost, and both need a place with a global view. Decentralization spreads that responsibility across every agent, meaning each must implement it, inconsistently.\nOne more point: central doesn't mean an LLM at the center. The orchestrator's scheduling is deterministic code, and only planning and review call a model, so the center doesn't become an expensive, slow, unreliable bottleneck."
+  },
+  {
+   "tag": "取舍",
+   "q_zh": "什么时候根本不该用多 agent？你怎么判断一个任务该单 agent 还是多 agent？",
+   "q_en": "When should you not use multiple agents at all, and how do you decide between one agent and several for a given task?",
+   "zh": "**先说立场**：多 agent 不是默认架构，是一个**有明确成本的优化**。默认先做「单 agent + 工具」。\n\n**为什么单 agent 默认更好**：\n- **更便宜**：没有规划、交接、汇总这些「不产出内容」的调用；没有 N 份重复读的上下文；\n- **更可靠**：没有 agent 之间的信息错位（planner 以为说清楚了，worker 理解成另一回事）；每次交接都是一个可能丢信息的点；\n- **更好调试**：一条线，不是一张网。\n- 公开的经验也是这样：Anthropic 的多 agent 研究系统博客里提到，多 agent 系统的 token 用量约是聊天的 15 倍（agent 约 4 倍），所以只有任务价值足够高才划算；Cognition 的文章则主张尽量用单线程 + 上下文压缩，因为多个 agent 各自决策时隐含的假设容易不一致。\n\n**什么情况下才值得拆**（四个理由，至少满足一个）：\n1. **真并行，省墙钟时间**：有 ≥ 3 个**互相独立**的子任务（比如查 5 个竞品）。并行把 10 分钟压到 6 分钟；\n2. **上下文隔离**：单 agent 的上下文会被无关内容撑爆或分心（每个子任务要读大量资料，但只需要把结论传出来）；拆成 worker，每个只带自己那一块，把**结论**（不是过程）交给上面；\n3. **权限 / 工具隔离**：评审者必须没有写权限；不同子任务要不同的凭证（只有这个 worker 能碰生产数据库）；\n4. **模型 / 成本分层**：检索用便宜小模型，规划和汇总用强模型。\n\n**什么情况不该拆**：\n- 子任务是**串行依赖**的：后一步要前一步的完整输出，拆开只多了一次交接；\n- 任务本身不大，单 agent 一次就能做完；\n- 子任务之间**共享大量上下文**：拆开 = 每个 agent 重复读同一份；\n- 子任务要频繁**互相协商**（边写边改设计）：协调成本比干活还高。\n\n**平台怎么判断**（`mode=auto`）：\n1. 规划前先问：能否拆出 ≥ 3 个**写集合不相交 / 互相独立**的子任务？预估单 agent 的上下文会不会超限？都不满足 → 直接单 agent；\n2. 拆分后**持续做对照评测**：同一批任务单 / 多各跑一遍，比较质量、成本、时间；拆分必须满足「质量 ≥ 基线、成本 ≤ 3 倍或时间显著更短」才保留这类任务的多 agent 路径；\n3. 对调用方暴露 `mode`，让它可以强制单 agent。\n\n**一个折中**：**单 agent + 子 agent 当工具**。主 agent 把「做一个大检索」当作一次工具调用，交给一个临时 sub-agent，**只收回结论**。这样保留上下文隔离，又不引入平行的 worker 网络和复杂的协调。很多场景这一档就够了。\n\n**对比**：多 agent 买的是并行和隔离，付的是 token 和交接风险。不是每个任务都需要买。",
+   "en": "My stance: multi-agent isn't a default architecture, it's an optimization with a clear cost. Default to a single agent with tools.\nWhy a single agent is the better default. Cheaper: no planning, handoff or synthesis calls that produce no content, and no N copies of repeated context. More reliable: no information misalignment between agents, where the planner thinks it was clear and the worker understood something else; every handoff is a point where information can be lost. Easier to debug: a line, not a web. Public experience agrees: Anthropic's post on their multi-agent research system says multi-agent systems use about 15 times the tokens of chat, agents about 4 times, so it only pays when the task value is high enough; and Cognition's article argues for a single thread with context compression, since several agents deciding separately carry implicit assumptions that drift apart.\nWhen splitting is worth it, with at least one of four reasons. Real parallelism that saves wall time: at least 3 mutually independent subtasks, like researching five competitors, cutting 10 minutes to 6. Context isolation: a single agent's context would be overwhelmed or distracted by irrelevant material, where each subtask reads lots of material but only passes up a conclusion; with workers, each carries only its own piece and hands up the conclusion, not the process. Permission or tool isolation: a reviewer must have no write access, or different subtasks need different credentials, like only one worker touching the production database. And model or cost tiering: a cheap small model for retrieval and a strong one for planning and synthesis.\nWhen not to split: subtasks are serially dependent, the next step needing the full output of the last, so splitting only adds a handoff; the task is small enough for one agent in one go; subtasks share lots of context, so splitting means every agent rereads the same material; or subtasks need to negotiate constantly, like designing while writing, where coordination costs more than the work.\nHow the platform decides, with mode auto. Before planning, ask whether the task splits into at least 3 independent subtasks with disjoint write sets and whether a single agent's context would exceed its limit; if neither, go single. After splitting, keep running comparison evals, the same tasks done both ways, comparing quality, cost and time; a task class keeps its multi-agent path only if quality is at least the baseline and cost is at most 3 times or time is significantly lower. And expose mode to callers so they can force a single agent.\nA middle path: a single agent with sub-agents as tools. The main agent treats a big retrieval as one tool call, delegates it to a temporary sub-agent, and takes back only the conclusion. That keeps context isolation without a parallel network of workers and complex coordination, and in many cases this tier is enough.\nMulti-agent buys parallelism and isolation and pays in tokens and handoff risk. Not every task needs to buy it."
+  },
+  {
+   "tag": "设计",
+   "q_zh": "agent 之间传上下文，全量历史和「任务说明 + 产物引用」差多少？有什么坑？",
+   "q_en": "How much does passing full history versus a task statement plus artifact references differ, and what are the pitfalls?",
+   "zh": "**两种传法**：\n- **全量历史**：把 planner（或上一个 agent）的整个对话传给下一个。\n- **任务说明 + 产物引用**：只传「要做什么、交付什么 schema、验收标准、依赖产物的引用」，细节按需取。\n\n**走一遍数字**（假设，量级用）：\n- 单 agent 做完整个报告：30 步，上下文随步数涨到约 40k，每一步都要把当前上下文重新读一遍，平均约 40k × 30 ≈ **120 万 input tokens**。\n- 多 agent 传全量：每个 worker 起点就带 30k；12 步平均 36k → 43 万；5 个 → 216 万；加 planner 20 万、汇总 8 万 → 约 **244 万**（单 agent 的 **2 倍**）。\n- 多 agent 传说明 + 引用：每个 worker 起点 3k；12 步平均 9k → 11 万；5 个 → 54 万；加 planner 20 万、汇总 6 万 → 约 **80 万**（单 agent 的 **0.67 倍**）。\n同样的架构，传法决定它比单 agent 贵 2 倍还是便宜三分之一。\n\n**「说明 + 引用」的好处**：\n1. **省 token**：上面的数字；\n2. **上下文隔离**：worker 看不到无关内容，不会被分心，也**更难被注入影响**（别的 worker 读到的恶意网页内容不会顺着历史传进来）；\n3. **产物版本可追溯**：「它读的是 S1 的 v3」；\n4. **权限隔离**：worker 只能读被引用的产物，不是 planner 的全部上下文。\n\n**坑**：\n1. **任务说明写得不够**：planner 以为说清楚了，worker 缺关键背景。症状：worker 反复做出「不是想要的东西」。对策：任务说明有**固定的模板**（目标、背景要点、约束、交付 schema、验收标准、不要做什么）；背景放进一个**共享的任务背景产物**（所有 worker 都能引用，由 planner 在规划时写一次，几百到一两千 token），而不是每个说明里复制。\n2. **信息在传递中失真**：planner 转述用户的需求，丢了关键细节。对策：用户原话 / 原始需求作为一个产物，worker 可以直接引用，不经过转述。\n3. **隐含决定不一致**（Cognition 强调的）：两个 worker 各自做了一个设计决定，互相矛盾（一个用 UTC 一个用本地时间）。对策：把**会影响别人的决定**写成显式的约束放进共享的「决策记录」产物，后续 worker 必读；汇总 / 集成阶段专门做一致性检查。\n4. **引用不可达 / 版本错**：产物被覆盖、读到了 draft。对策：产物不可变 + 版本号 + 只有 final 能被下游读。\n5. **读引用也要 token**：worker 每次 `read_artifact` 都是输入。对策：产物带**摘要**，worker 先读摘要，需要再读全文；大产物支持范围 / 关键词读取。\n\n**什么时候该传多一点**：两个子任务**紧密耦合**（边写边改同一个设计）时，传说明 + 引用不够，信息损失会导致不一致 —— 这种情况回头看：**这两个子任务是不是不该拆开**。\n\n**对比**：传历史是「把整个脑子复制过去」，传说明 + 引用是「给一份工单和附件」。后者更便宜、更干净，但要求工单写得好。",
+   "en": "Two ways to pass. Full history: pass the planner's or the previous agent's whole conversation to the next. Task statement plus artifact references: pass only what to do, the deliverable schema, acceptance criteria and references to dependency artifacts, with details fetched on demand.\nWalking through numbers, assumed, for magnitude. A single agent doing the whole report: 30 steps, context growing to about 40k, rereading the current context each step, about 40k times 30, roughly 1.2 million input tokens. Multi-agent passing full history: each worker starts with 30k; 12 steps averaging 36k is 430 thousand; five workers is 2.16 million; plus the planner's 200 thousand and 80 thousand for synthesis, about 2.44 million, 2 times the single agent. Multi-agent passing statement plus references: each worker starts at 3k; 12 steps averaging 9k is 110 thousand; five workers 540 thousand; plus the planner's 200 thousand and 60 thousand for synthesis, about 800 thousand, 0.67 of the single agent. Same architecture, and the way of passing decides whether it costs twice as much as one agent or a third less.\nBenefits of statement plus references. Fewer tokens, per the numbers. Context isolation: the worker doesn't see irrelevant content, so it isn't distracted and is harder to influence with an injection, since a malicious page another worker read doesn't ride along in history. Traceable versions: it read version 3 of S1's output. And permission isolation: the worker can only read the referenced artifacts, not all of the planner's context.\nPitfalls. One, the statement is under-specified: the planner thinks it was clear but the worker lacks key background, and the symptom is workers repeatedly making the wrong thing. The fix: a fixed template for statements, with goal, background points, constraints, deliverable schema, acceptance criteria and what not to do, and put shared background in one task-background artifact written once by the planner, a few hundred to a thousand or two tokens, that all workers reference, rather than copying it into each statement. Two, information distorts in transit: the planner paraphrases the user's request and drops key details; the fix is to keep the user's original request as an artifact workers reference directly. Three, implicit decisions diverge, which Cognition emphasizes: two workers each make a design decision and they conflict, one using UTC and another local time; the fix is to write decisions that affect others as explicit constraints in a shared decision-log artifact that later workers must read, and to run a consistency check at synthesis. Four, a reference is unreachable or the wrong version: the artifact was overwritten or a draft was read; the fix is immutable artifacts with versions where only final is readable downstream. Five, reading references also costs tokens: each read artifact call is input, so artifacts carry summaries, workers read the summary first and the full text when needed, and big artifacts support range or keyword reads.\nWhen to pass more: when two subtasks are tightly coupled, editing the same design as they write, statement plus references isn't enough and information loss causes inconsistency; in that case reconsider whether those two subtasks should have been split at all.\nPassing history copies the whole brain over; passing a statement and references hands over a work ticket with attachments. The latter is cheaper and cleaner but demands a well-written ticket."
+  },
+  {
+   "tag": "设计",
+   "q_zh": "5 个子任务并行，其中 1 个特别慢或失败了，汇总怎么处理？并行到底省了什么？",
+   "q_en": "Five subtasks run in parallel and one is very slow or fails. How does synthesis cope, and what does parallelism actually save?",
+   "zh": "**并行省的是什么**：**墙钟时间**，不是 token。token 总量基本不变（甚至更多）。\n\n**走一遍**：单 agent 做 5 份调研：5 × 6 步 × 20 秒 = 10 分钟。5 个 worker 并行：每个 6 步 × 20 秒 = 2 分钟；加上规划约 1 分钟、汇总约 2 分钟 → 约 **5 分钟**。关键路径 = 规划 → 最慢的 worker → 汇总，**任务时长由关键路径决定，不是总工作量**。\n\n**并行带来的新问题：长尾**\n假设 5 个 worker 里，4 个 2 分钟做完，1 个因为外部站点限流卡了 10 分钟。汇总一直等它 → 任务 12 分钟，**比单 agent 还慢**。\n\n**对策（从便宜到贵）**：\n1. **子任务硬超时**（比如预估时长的 3 倍，上限 10 分钟）：到时间判失败，进入失败流程。\n2. **required / optional 标注**：planner 规划时标明每个子任务是不是必须。optional 的（比如「再多找几个佐证」）超时就放弃；required 的失败，要么重试（换策略）要么转人工。\n3. **部分结果汇总**：4 份完成 + 1 份缺失，汇总可以**先出一个明确标注缺失的初稿**；同时 planner 决定是否另起一个子任务补上，补完再出终稿。用户先拿到可用的结果，而不是空等。\n4. **推测执行（speculative / hedged）**：对已知容易慢的子任务，同时起两个不同策略的 worker，先完成的算数，另一个取消。用多花 token 换长尾，只对高价值、长尾严重的子任务开，因为成本翻倍。\n5. **预估时长并提前派发**：关键路径上的子任务优先派发、优先分配资源。\n\n**汇总本身是新瓶颈**：\n- 5 份完整产物全塞进汇总 agent 的上下文 → 很长，而且是任务里**最贵的上下文之一**（它要读所有东西）。\n- 对策：**分层汇总** —— 每个 worker 交付时同时产出一份**结构化摘要**（要点、关键数据、来源、置信度），汇总先读摘要；只在需要核对 / 引用时再取全文片段。\n- 汇总前做**一致性检查**（代码 + 一个小模型）：各份产物里对同一件事的说法有没有矛盾（数据口径、日期、结论）。矛盾要么回给对应的 worker 澄清，要么在报告里明确标注。\n- **汇总不要把「没看到」当成「没有」**：缺失的子任务要在报告里明确写出，不能默默略过。\n\n**并发度怎么定**：不是越多越好。并发 worker 数受限于：工具网关的限流（5 个 worker 同时打同一个搜索 API）、任务预算（并行不省 token，但会让「预算到顶」来得更突然）、汇总的承受力。所以 orchestrator 有**并发上限**（比如同一个任务最多 6 个 worker 同时跑），超过的排队。\n\n**对比**：并行省墙钟时间，付出的是长尾、汇总瓶颈和更突然的预算消耗；要靠超时、optional、部分结果、分层汇总把它们兜住。",
+   "en": "What parallelism saves is wall time, not tokens; total tokens stay about the same or go up.\nA walk-through. One agent doing 5 research pieces: 5 times 6 steps times 20 seconds is 10 minutes. Five workers in parallel: each 6 steps times 20 seconds is 2 minutes, plus about 1 minute of planning and 2 minutes of synthesis, about 5 minutes. The critical path is planning, then the slowest worker, then synthesis, and task duration is set by the critical path, not total work.\nParallelism brings a new problem: the long tail. Say 4 of 5 workers finish in 2 minutes and one is stuck for 10 minutes on an external site's rate limit. If synthesis waits for it, the task takes 12 minutes, slower than a single agent.\nCountermeasures, cheapest first. A hard subtask timeout, say 3 times the estimate with a cap of 10 minutes; at the deadline it fails and enters the failure flow. Required versus optional marking: the planner marks whether each subtask is required; an optional one, like find a few more corroborating sources, is abandoned on timeout, and for a required one that fails we retry with a new strategy or hand off to a human. Partial-result synthesis: with 4 done and 1 missing, synthesis can first produce a draft that clearly marks the gap, while the planner decides whether to start a new subtask to fill it and then issue a final; the user gets something usable instead of waiting. Hedged execution: for subtasks known to be slow, start two workers with different strategies, count whichever finishes first and cancel the other; it costs double tokens for the long tail, so use it only for high-value subtasks with a severe tail. And estimate durations and dispatch critical-path subtasks first, with priority for resources.\nSynthesis itself is a new bottleneck. Putting five full artifacts in the synthesis agent's context makes it very long, one of the most expensive contexts in the task, since it reads everything. The fix is layered synthesis: each worker produces a structured summary with its deliverable, key points, key data, sources and confidence, and synthesis reads summaries first and fetches full-text snippets only to verify or quote. Before synthesizing, run a consistency check, code plus a small model, for contradictions among artifacts about the same thing, like data definitions, dates or conclusions; contradictions go back to the relevant worker for clarification or are explicitly flagged in the report. And synthesis must not treat didn't see as doesn't exist: a missing subtask must be stated in the report, not silently skipped.\nConcurrency isn't better the larger it gets. It's limited by the tool gateway's rate limits, five workers hitting the same search API at once; by the task budget, since parallelism doesn't save tokens but makes hitting the budget cap come more suddenly; and by synthesis capacity. So the orchestrator has a concurrency cap, say at most 6 workers at once per task, and queues the rest.\nParallelism saves wall time and pays with a long tail, a synthesis bottleneck and faster budget burn, and timeouts, optional subtasks, partial results and layered synthesis hold those in."
+  },
+  {
+   "tag": "设计",
+   "q_zh": "两个编码 agent 在不同仓库改同一个接口的两端，怎么保证最后合起来是对的？",
+   "q_en": "Two coding agents change the two ends of one interface in different repositories. How do you ensure the merged result is correct?",
+   "zh": "**这是「语义冲突」，比文本冲突更难**：agent A 在服务端仓库把接口 `get_user(id)` 改成 `get_user(id, include_deleted)`；agent B 在客户端仓库还在按旧签名调用。两边的改动**各自测试都通过，合起来崩**。git 的三方合并完全看不出来（它们是两个不同仓库的文件）。\n\n**怎么办：把「接口」变成显式的、被检查的东西**\n\n1. **规划阶段先定接口契约**：planner 拆这个任务时，先产出一个**接口契约产物**（签名、字段、错误码、版本），作为**所有相关子任务的共同输入**；A 和 B 都必须遵守它。契约变更不是某个 agent 私自改，而是**新的契约版本**，影响到的子任务全部重新通知 / 重做。\n2. **子任务声明依赖和写集合**：A 声明「我写 server 仓库的 handler」，B 声明「我读契约、写 client 仓库」。orchestrator 看出它们**共享一个契约**，要么让 B 依赖 A 的契约先确定（串行），要么并行但**都按同一份已冻结的契约**。\n3. **契约测试 / 集成测试作为验收标准**：验收不是「各自的单元测试通过」，而是 **一份集成测试**：用 A 的新服务端 + B 的新客户端跑一遍端到端。这个测试由**一个独立的 verifier**（或 integrator 代码）在**合并后的整体**上运行。\n4. **集成阶段（integrator）**：所有子任务各自在隔离分支完成后，integrator 把各仓库的分支拼在一起（一个临时的集成环境），**跑集成测试**；失败 → 把失败信息（结构化的：哪个测试、期望 vs 实际、涉及哪两个子任务）回给 planner，planner 决定是让 A 还是 B 改，或者两边都改。\n5. **兼容性约束**（工程上的老办法）：要求接口变更**向后兼容**（新增可选参数、有默认值），这样即使 B 还没改，旧调用也不崩；这比让两个 agent 精确同步更稳。\n\n**要防的失败**：\n- 两个 agent **都以为对方会处理** → 谁都没改（踢皮球）。对策：契约里写明**谁负责哪一端**，每个子任务只有一个 owner。\n- 契约被某个 agent 为了让自己的测试通过而偷偷改了。对策：契约产物对 worker **只读**，只有 planner / 人能发新版本。\n\n**为什么不能只靠 agent 之间「沟通」**：让 A 和 B 在聊天里协商接口，会产生一个对话（token、不收敛、可能互相说服出错误结论），而且没有留下可检查的产物。**把协商的结果固化成契约产物 + 用测试验证**，比让 agent「商量」可靠得多。\n\n**对比**：文本冲突靠合并工具；语义冲突靠契约 + 集成测试；最好的办法仍然是规划阶段把共享接口先定下来。",
+   "en": "This is a semantic conflict, which is harder than a text conflict. Agent A changes the server's get user from taking id to taking id and include deleted; agent B in the client repository still calls the old signature. Each side's own tests pass, and together they crash. Git's three-way merge can't see it at all, since they're files in different repositories.\nThe approach is to make the interface an explicit, checked thing. One, define the interface contract in the planning phase: when the planner splits this task, it first produces an interface-contract artifact, with signatures, fields, error codes and version, as a shared input to all related subtasks, and both A and B must follow it; changing the contract isn't something one agent does privately but a new contract version, and all affected subtasks are notified or redone. Two, subtasks declare dependencies and write sets: A says I write the handler in the server repository, B says I read the contract and write the client repository; the orchestrator sees they share a contract and either makes B depend on A's contract being fixed first, serial, or runs them in parallel against the same frozen contract. Three, contract tests or integration tests as acceptance criteria: acceptance isn't each side's unit tests passing but one integration test, running A's new server with B's new client end to end, executed by an independent verifier or integrator code on the merged whole. Four, an integration phase: after each subtask finishes in an isolated branch, an integrator assembles the branches across repositories into a temporary integration environment and runs the integration tests; on failure it returns structured information, which test, expected versus actual, which two subtasks, to the planner, who decides whether A, B or both should change. Five, a compatibility constraint, the old engineering trick: require interface changes to be backward compatible, with new optional parameters and defaults, so even if B hasn't changed, old calls don't crash, which is steadier than synchronizing two agents exactly.\nFailures to prevent. Each agent assumes the other will handle it and nobody changes anything, buck-passing; the fix is to state in the contract who owns which end, with a single owner per subtask. And an agent quietly changing the contract so its own tests pass; the fix is to make the contract artifact read-only for workers, so only the planner or a human can issue a new version.\nWhy not just let agents communicate? Having A and B negotiate the interface in chat creates a conversation that costs tokens, may not converge, may talk each other into wrong conclusions, and leaves no checkable artifact. Solidifying the outcome into a contract artifact and verifying with tests is far more reliable than letting agents discuss.\nText conflicts are handled by merge tools; semantic conflicts by contracts plus integration tests; and the best approach is still to fix the shared interface in the planning phase."
+  },
+  {
+   "tag": "取舍",
+   "q_zh": "每个 agent 都在重复读上下文，prompt cache 能救多少？多 agent 的成本到底怎么降？",
+   "q_en": "Every agent rereads context. How much can prompt caching save, and how do you actually reduce multi-agent cost?",
+   "zh": "**成本降低的杠杆，按效果排序**：\n\n**1. 不拆（最大的杠杆）**：对不满足「真并行 / 上下文隔离 / 权限隔离 / 模型分层」的任务直接用单 agent。`mode=auto` 把这个判断做成平台能力。一个不该拆的任务拆了，多出来的是整套交接成本。\n\n**2. 上下文传引用而不是历史**：前面算过，同一个架构传法不同，差 3 倍（约 244 万 vs 约 80 万 tokens，假设数字）。\n\n**3. 模型分层**：规划、汇总、评审用强模型；检索、格式转换、抽取用小模型。worker 大部分 token 花在 worker 上（假设 55% 预算在 worker），如果 worker 用便宜的模型，总成本显著下降。**但要实测**：换小模型后子任务验收通过率掉了多少，重试变多了反而更贵。\n\n**4. Prompt cache**（供应商提供的前缀缓存）：\n- 原理：如果一次请求的**前缀**和之前的请求完全相同，这部分可以按更低的价格读缓存（具体折扣和有效期以供应商文档为准，我不报具体数字）。\n- **对多 agent 的帮助**：\n  - 同一个 agent 的连续多步，前缀（系统提示 + 工具定义 + 历史）每步只在末尾追加 → 缓存命中率高。**所以上下文要「只追加、不改前面」**；每步重写摘要 / 重排工具列表会把缓存打掉；\n  - 多个同类 worker（5 个检索 worker）共享**相同的系统提示 + 工具定义 + 任务背景产物**，放在前缀里 → 第一个写缓存，后面几个读缓存；\n- **不能救的**：每个 agent 各自增长的那一段上下文（它们的历史不同）；缓存有有效期，等人审批几小时后就失效了；跨 agent 的差异内容放在前缀的**末尾**，共享部分放**最前面**。\n- 所以缓存降低的是**单价**，不减少 token 数；而且要设计得对才命中。别把它当成「不用管成本」的理由。\n\n**5. 控制 worker 的步数和输出**：\n- 每个 worker 有步数上限和 token 份额；交付物有**长度上限**（摘要几百 token，不要几千字的过程描述）；\n- 汇总读摘要不读全文。\n\n**6. 缓存工具结果**：多个 worker 搜同一个关键词，结果可以复用（工具网关层按 (tool, args) 缓存，只读工具）。\n\n**7. 减少「协调调用」**：调度用确定性代码，不用 LLM；评审先过代码检查（schema、测试、引用是否可打开），只有代码判不了的才用 LLM 评审。\n\n**怎么知道降成本没伤质量**：每次改动都跑评测集，看「质量 / 成本 / 时间」三个一起；成本降了质量掉了就不算。\n\n**对比**：最大的杠杆是「该不该拆」，其次是「怎么传」，最后才是「怎么便宜地算」。从后往前优化是本末倒置。",
+   "en": "Cost levers, ordered by effect. One, don't split: use a single agent for tasks that don't meet real parallelism, context isolation, permission isolation or model tiering; mode auto makes this a platform capability. A task that shouldn't have been split pays the full handoff cost. Two, pass references, not history: as computed, the same architecture differs 3 times by how context is passed, about 2.44 million versus about 800 thousand tokens, assumed numbers. Three, model tiering: strong models for planning, synthesis and review, small models for retrieval, format conversion and extraction; most tokens are spent in workers, assumed 55 percent of budget, so cheaper worker models cut total cost noticeably. But measure: how much does subtask acceptance drop with a smaller model, since more retries can make it more expensive.\nFour, prompt caching, the provider's prefix cache. The principle: if a request's prefix is identical to an earlier one, that part can be read from cache at a lower price; specific discounts and lifetimes are in the provider's documentation and I won't quote numbers. How it helps multi-agent: across successive steps of one agent, the prefix of system prompt, tool definitions and history only has appended content at the end, so hit rates are high; therefore context should be append-only and never edit earlier parts, because rewriting a summary or reordering the tool list each step destroys the cache. And multiple workers of the same kind, say 5 retrieval workers, share the same system prompt, tool definitions and background artifact in the prefix, so the first writes the cache and the others read it. What it can't save: each agent's own growing context, since histories differ; caches expire, so hours of waiting for approval invalidates them; and differing content goes at the end of the prefix with shared content at the very front. So caching lowers the unit price, not the token count, and has to be designed right to hit. Don't treat it as a reason to ignore cost.\nFive, bound each worker's steps and output: step limits and token shares, a length cap on deliverables, a summary of a few hundred tokens and not thousands of words of process, and synthesis reads summaries, not full text. Six, cache tool results: several workers searching the same keyword can reuse results, cached in the gateway by tool and arguments for read-only tools. Seven, reduce coordination calls: scheduling is deterministic code, not an LLM, and review first runs code checks, schema, tests, whether citations open, with an LLM only for what code can't judge.\nTo know cost cuts didn't hurt quality, run the eval set on each change and look at quality, cost and time together; a cost drop with a quality drop doesn't count.\nThe biggest lever is whether to split, then how to pass context, and only last how to compute cheaply. Optimizing from the back forward is putting the cart before the horse."
+  },
+  {
+   "tag": "运维",
+   "q_zh": "怎么让一个多 agent 任务可观测？用户问「为什么这个任务花了 40 分钟、4 美元」，你怎么查？",
+   "q_en": "How do you make a multi-agent task observable? A user asks why this task took 40 minutes and 4 dollars. How do you investigate?",
+   "zh": "**核心：一个任务 = 一条 trace，关联键在派发时传下去。**\n\n`trace_id = task_id`。层级：`task → plan_version → subtask → agent_run → step → (llm_call | tool_call)`，每层是一个 span，用 `parent_span_id` 串起来。\n**关联键的传递**是关键：orchestrator 派发 worker 时，把 `trace_id / parent_span_id / subtask_id` 放进该 agent run 的元数据；运行时、模型网关、工具网关全部带着它。事后补不出来。\n\n**每个 span 记什么**：`agent_role, subtask_id, tokens_in, tokens_out, cost, latency, outcome(ok|error|timeout|unknown), retry_no, reads[artifact@version], writes[artifact@version]`。\n\n**查「40 分钟、4 美元」的步骤**：\n\n1. **先看成本分布**：按 `agent_role` 和 `subtask` 聚合 token / 成本。假设结果：planner 占 8%，6 个 worker 占 55%，但其中**一个编码 worker 占了 35%**，汇总占 20%，评审占 17%。→ 钱主要花在编码 worker 和评审上。\n2. **看时间的关键路径**：把子任务 DAG 画成甘特图。假设：规划 2 分钟、并行阶段最慢的 worker 12 分钟、汇总 5 分钟，加上**评审 → 打回 → 重做的 3 轮**共 20 分钟。→ 40 分钟里一半在**评审循环**，而不是干活。\n3. **深入那个异常的环节**：打开那个编码 worker 的 run，看 step 序列：它调了 14 次 `run_tests`，其中 9 次失败原因相同（同一个 traceback）。→ 这个 worker 在原地打转（无进展检测应该触发的，为什么没触发？是阈值设成了 5 次）。\n4. **看评审为什么打回 3 次**：打开评审意见（结构化的），发现同一条意见「缺少边界情况的测试」出现了 3 次，每次写的测试都没通过评审。→ 验收标准写得含糊（没定义什么算「覆盖边界情况」）。\n5. **结论与动作**：把无进展阈值从 5 改成 3；planner 生成验收标准时要有可检查的项（「至少覆盖 3 种边界：空输入、超长输入、非法字符」）；这个任务的损失是约 2 美元和 20 分钟的评审空转。\n\n**跨 agent 因果**：汇总 agent 写出了一条错误结论，追：它读了哪些产物（`reads`）→ 其中产物 S3@v2 的数据有误 → S3 是哪个 run 写的 → 那个 run 里哪一步的工具调用返回了脏数据。**没有 `reads` 这条记录，这个追溯是做不到的**。\n\n**平台级监控**：\n- **每个任务**：总成本 / 单 agent 基线、总墙钟 / 关键路径（并行度）、轮数；\n- **按 agent 角色**：成本占比、失败率、重试率、被打回率；\n- **健康指标**：到顶转人工的比例、无进展检测触发率、冲突发生率（及解决方式）、`blocked` 子任务时长、静默覆盖次数（必须为 0）；\n- **成本异常告警**：任务成本 > 同类任务 p95 的 2 倍，或 > 预算 80% 但进度 < 50% → 提前告警，不等到顶。\n\n**查询性能**：一个任务的 trace 通常几千个 span，按 `trace_id` 分区存储，查询 < 2 秒是容易的；跨任务的聚合分析走离线表。\n\n**对比**：日志告诉你「某个 agent 做了什么」，trace 告诉你「任务为什么这样」。多 agent 里**后者才是你需要的**。",
+   "en": "The core: one task is one trace, with the correlation key passed down at dispatch. Trace ID equals task ID. The hierarchy is task, plan version, subtask, agent run, step, then LLM call or tool call, each a span linked by parent span ID. Passing the correlation key is critical: when the orchestrator dispatches a worker, it puts the trace ID, parent span ID and subtask ID into that agent run's metadata, and the runtime, model gateway and tool gateway all carry it; it can't be reconstructed afterward. Each span records agent role, subtask, tokens in and out, cost, latency, outcome, retry number, and artifacts read and written with versions.\nInvestigating 40 minutes and 4 dollars. First look at the cost distribution, aggregating tokens and cost by agent role and subtask. Say the planner is 8 percent, six workers 55 percent but one coding worker alone is 35 percent, synthesis 20 percent and review 17 percent: the money goes mostly to that coding worker and review. Second, look at the critical path: draw the subtask DAG as a Gantt chart. Say planning is 2 minutes, the slowest worker in the parallel phase is 12, synthesis is 5, and the review, reject and redo loop took 3 rounds totaling 20 minutes: half of the 40 minutes went to the review loop, not work. Third, drill into the odd step: open that coding worker's run and see 14 calls to run tests, 9 failing with the same traceback: it was spinning in place; no-progress detection should have fired, so why didn't it? The threshold was 5. Fourth, see why review rejected three times: the structured comments show the same one, missing boundary-case tests, three times, and each test it wrote failed review: the acceptance criteria were vague, never defining what covers boundary cases. Fifth, conclusion and action: lower the no-progress threshold from 5 to 3; have the planner generate checkable acceptance items, like cover at least 3 boundaries, empty input, oversized input and illegal characters; this task lost about 2 dollars and 20 minutes to review churn.\nCross-agent causality: if synthesis wrote a wrong conclusion, trace which artifacts it read, find that S3 at version 2 had bad data, find which run wrote S3, and find which tool call in that run returned dirty data. Without the reads record, this trace-back is impossible.\nPlatform monitoring. Per task: total cost relative to the single-agent baseline, total wall time against the critical path, which is the degree of parallelism, and round count. Per agent role: cost share, failure rate, retry rate and rejection rate. Health: share handed to humans at the cap, no-progress detection rate, conflict rate and how resolved, blocked subtask duration, and silent overwrites, which must be zero. And cost anomaly alerts: a task over twice the p95 of its class, or over 80 percent of budget with under 50 percent progress, alerts early instead of waiting for the cap.\nQuery performance: a task's trace is typically thousands of spans, partitioned by trace ID, so under 2 seconds is easy; cross-task aggregates go through offline tables.\nLogs tell you what an agent did; traces tell you why the task is the way it is. In multi-agent, the latter is what you need."
+  },
+  {
+   "tag": "痛点",
+   "q_zh": "面试官：「我们的报告任务经常在 writer 和 reviewer 之间来回十几轮，最后烧到预算上限，也没有一份能交付的东西。」你怎么接？",
+   "q_en": "Interviewer: \"Our report tasks often bounce between the writer and the reviewer for a dozen rounds, hit the budget cap, and end with nothing deliverable.\" How do you respond?",
+   "zh": "**原则**：面试官讲痛点，**先给判断顺序和方案，最后再反问**，不要转移话题。\n\n**先给判断顺序**（30 秒）：\n1. **看评审意见是不是在重复**：把十几轮的评审意见归一化，看有没有**同一条意见反复出现**。反复出现 → 修复没有解决它（writer 没理解意见，或意见本身不可执行）。\n2. **看产物有没有在振荡**：每轮产物的 hash，是不是 A → B → A（改了这里、丢了那里）。振荡说明 writer 在拆东墙补西墙，上下文里没有把「已经通过的部分」保护起来。\n3. **看验收标准**：评审意见是主观的（「写得不够深入」「结构可以更好」）还是可检查的（「缺少 2024 年数据」）？主观意见永远改不完，这是最常见的根因：**什么算完成没有定义**。\n4. **看谁有权打回**：reviewer 是不是可以无限提新意见？每一轮都能发现新问题，因为没有「阻塞 vs 非阻塞」的区分。\n5. 最后看**到顶时为什么没有可交付的**：是不是只有「最后一轮」的产物，没保留最好的那一版？\n\n**方案，按成本从低到高**：\n- **立刻止血**：硬上限收紧（最多 3 轮评审）；**到顶时交付「得分最高的那一版」+ 未解决意见清单**，而不是什么都没有 —— 一份 80 分的报告加一张清单，远好过零。\n- **结构化评审**：意见必须是 `{问题, 位置, 是否阻塞, 怎么改的验收方式}`，**只有阻塞项能打回**，非阻塞项记为备注、随报告交付。\n- **客观的验收标准**：planner 规划时生成验收清单（「至少引用 10 个来源；覆盖 A/B/C 三个要点；每个数据有出处」），能用代码检查的用代码查（引用数、URL 可访问、要点关键词覆盖），LLM reviewer 只评代码判不了的部分。\n- **进展检测**：同一意见出现 2 次 → 不再重复同样的指令，升级（让 planner 重新规划这一段、换 writer 策略或模型，或转人工）；A → B → A 的振荡直接停。\n- **增量修改而不是重写**：writer 收到意见后，只修改被点名的段落，通过的段落**锁定**（产物按章节切成独立版本，已通过的章节只读），避免拆东墙补西墙。\n- **评审用别的上下文**：reviewer 只看交付物和验收清单，不看 writer 的对话 —— 否则两者容易互相说服。\n\n**最后两个反问**：\n「这些来回的意见里，有多少是同一条意见重复出现？」\n「现在评审标准是 planner 在规划时就生成的，还是 reviewer 每轮自己决定的？」",
+   "en": "The rule: when the interviewer describes a pain point, I give a diagnostic order and a plan first, and ask questions at the end. I don't change the subject.\nDiagnostic order. First, check whether review comments repeat: normalize the dozen rounds of comments and look for the same comment appearing again and again. If so, the fix didn't resolve it, either because the writer didn't understand it or the comment isn't actionable. Second, check whether artifacts oscillate: the hash of each round's artifact going A to B to A, fixing one place and losing another; that means the writer is robbing Peter to pay Paul, with nothing protecting the already-passed parts. Third, look at the acceptance criteria: are comments subjective, like not deep enough or the structure could be better, or checkable, like missing 2024 data? Subjective comments can never be finished, and this is the most common root cause: what counts as done was never defined. Fourth, who may reject: can the reviewer raise new comments without limit? Every round can find new issues because there's no distinction between blocking and non-blocking. Fifth, why was nothing deliverable at the cap: did we keep only the last round's artifact and not the best version?\nFixes, cheapest first. Stop the bleeding: tighten the hard cap, at most 3 review rounds, and at the cap deliver the highest-scoring version plus a list of unresolved comments instead of nothing; an 80-point report with a checklist is far better than zero. Structured review: comments must be a problem, a location, whether blocking, and how to verify the fix, and only blocking items can reject; non-blocking ones are recorded as notes and delivered with the report. Objective acceptance criteria: the planner generates an acceptance checklist during planning, like cite at least 10 sources, cover points A, B and C, every figure has a source, checked by code where possible, citation count, URLs that open, keyword coverage of the points, with the LLM reviewer judging only what code can't. Progress detection: if the same comment appears twice, stop repeating the same instruction and escalate, having the planner re-plan that section, change the writer's strategy or model, or hand off to a human; A to B to A oscillation stops immediately. Incremental edits instead of rewrites: the writer revises only the named paragraphs and passed sections are locked, with the artifact split into independent per-section versions and passed sections read-only, to avoid robbing Peter to pay Paul. And a separate context for review: the reviewer sees only the deliverable and the checklist, not the writer's conversation, otherwise the two easily talk each other into things.\nThen two questions: among those back-and-forth comments, how many are the same comment repeating? And is the review standard generated by the planner at planning time, or does the reviewer decide each round?"
+  },
+  {
+   "tag": "多问合一",
+   "q_zh": "面试官一口气问：「同时能跑多少个 agent？成本是单 agent 的几倍、怎么压？怎么防止它们互相踢皮球？」",
+   "q_en": "Interviewer, all at once: \"How many agents run concurrently, how many times more expensive than a single agent and how do you reduce it, and how do you stop them from passing the buck?\"",
+   "zh": "**原则**：多问合一的题，**先复述成编号，再逐条答**。\n\n「好，三个问题：一是同时在跑多少个 agent，二是成本是单 agent 的几倍、怎么压，三是怎么防止互相踢皮球。我按顺序说。」\n\n**一、并发 agent 数**（假设都写出来）\n- 每天 2 万个任务；平均每个任务 8 分钟 = 480 秒；到达率 = 20,000 ÷ 86,400 ≈ **0.23 个/秒**。\n- 同时在跑的任务（Little's law）= 0.23 × 480 ≈ **110 个**。\n- 每个任务 1 个 planner + 5 个 worker + 汇总 / 评审，但不是同时都在跑：并行阶段 5–6 个，其他阶段 1–2 个，平均约 4 个 agent run 同时活跃 → **约 440 个**；峰值按 3 倍 ≈ 1,300 个。这些 agent 大部分时间在**等模型和工具**，在运行时上用异步 worker 承载，几十个进程就够（运行时那题的结论）。\n- 真正的瓶颈：**模型 API 的并发 / 限流** 和工具网关的限流。\n\n**二、成本是单 agent 的几倍、怎么压**\n- 用前面的数字（假设）：单 agent 约 120 万 input tokens；多 agent 传全量历史约 244 万（**2 倍**）；传任务说明 + 引用约 80 万（**0.67 倍**）。再加协调调用（规划 / 评审 / 重新规划）和重试，实际会更高，所以我们把上限设成 **3 倍**。\n- 公开经验：多 agent 往往比单 agent 贵得多（Anthropic 博客提到约 15 倍 vs 聊天），所以先问「真的要拆吗」。\n- 压成本，按杠杆：① 不该拆的不拆（mode=auto）② 传引用不传历史 ③ 模型分层（worker 用小模型，实测验收通过率）④ prompt cache（共享前缀放最前面、只追加）⑤ 交付物长度上限 + 汇总读摘要 ⑥ 调度用代码不用 LLM。\n\n**三、防互相踢皮球**\n1. **中心编排**，不让 agent 自由对话；每个子任务**唯一 owner**；\n2. 验收标准**客观、可检查**，由代码或独立 verifier 判定，不是「下一个 agent 觉得行」；\n3. 评审意见结构化，只有阻塞项能打回；\n4. 硬上限（20 轮、每个子任务最多被打回 2 次）+ 进展 / 振荡检测；\n5. 到顶：保留最好版本 + 未解决清单，转人工。\n\n最后补一句：「三个问题里，你最想让我展开哪一个？」",
+   "en": "Restate first: \"Three questions: how many agents run at once, how many times more expensive than a single agent and how to reduce it, and how to stop buck-passing. I'll take them in order.\"\nConcurrent agents, with assumptions stated. 20 thousand tasks a day, 8 minutes or 480 seconds each, arrival rate 20,000 over 86,400, about 0.23 a second. Concurrent tasks by Little's law are 0.23 times 480, about 110. Each task has one planner, about 5 workers, and synthesis and review, but not all at once: 5 or 6 in the parallel phase, 1 or 2 in others, about 4 active agent runs on average, so about 440, and at a 3 times peak about 1,300. Most of the time those agents are waiting on models and tools, hosted on async workers on the runtime, a few dozen processes, per the runtime design. The real bottleneck is model API concurrency and rate limits, and the tool gateway's limits.\nCost relative to a single agent, with the earlier assumed numbers: a single agent is about 1.2 million input tokens; multi-agent with full history about 2.44 million, 2 times; with task statements plus references about 800 thousand, 0.67 times. Coordination calls for planning, review and replanning, plus retries, push it higher in practice, so we set the ceiling at 3 times. Public experience is that multi-agent often costs much more, Anthropic's post mentions about 15 times versus chat, so we first ask do we really need to split. To reduce it, by leverage: don't split what shouldn't be, mode auto; pass references, not history; model tiering with small models for workers, checked against acceptance pass rate; prompt caching with shared prefixes first and append-only; a length cap on deliverables and synthesis reading summaries; and scheduling in code, not an LLM.\nPreventing buck-passing. Central orchestration, so agents don't converse freely, and each subtask has a single owner. Objective, checkable acceptance criteria decided by code or an independent verifier, not whether the next agent feels it's fine. Structured review comments where only blocking items can reject. Hard caps, 20 rounds and at most 2 rejections per subtask, plus progress and oscillation detection. And at the cap, keep the best version plus the unresolved list and hand off to a human.\nThen: \"Which of the three would you like me to go deeper on?\""
+  },
+  {
+   "tag": "设计",
+   "q_zh": "planner 的计划是错的怎么办？什么时候该重新规划，什么时候该继续执行？",
+   "q_en": "What if the planner's plan is wrong? When should it re-plan and when should it keep executing?",
+   "zh": "**为什么计划会错**：planner 在**信息最少**的时候做计划（还没读任何资料就拆了 6 个子任务）；执行中发现新事实（某个数据源不存在、两个子任务其实是同一件事、最关键的结论和预期相反）。一份一次性写死的 Plan 注定要偏。\n\n**两个极端都不好**：\n- 一次规划、到底执行：计划错了，6 个 worker 并行干完才发现，全白费；\n- 每步都重新规划：planner 的上下文越来越长、每次都调大模型、计划来回变，worker 的工作被不断废弃（**规划抖动**），成本和延迟都爆。\n\n**做法：Plan 是有版本的，重新规划由「事件」触发，不由「时间」触发**\n\n**触发重新规划的事件**（orchestrator 用代码检测，不用 LLM 去「感觉」）：\n1. 一个 **required 子任务失败**（重试用完）；\n2. worker 交付里带了结构化的 **`plan_feedback`**：「发现该子任务的前提不成立」「发现了一个需要新增的子任务」「建议与另一个子任务合并」；这是 worker **只能建议、不能自己改计划**；\n3. 验收反复不过（同一个子任务被打回 2 次）；\n4. 关键里程碑检查点：并行阶段结束、汇总之前，planner 看一眼「摘要级」的结果，判断方向是否还对；\n5. 用户通过 `guidance` 改了方向。\n\n**重新规划怎么做才不浪费**：\n- **增量修订**，不是推倒重来：planner 拿到的是「当前 Plan + 已完成产物的摘要 + 触发原因」，输出的是**对 Plan 的 diff**（新增 / 删除 / 修改哪些子任务）；\n- 已经 done 且**不受影响**的子任务保留，不重做；受影响的才作废（产物标 `superseded`，但保留，trace 要用）；\n- 每次修订有**版本号和原因**，写进任务板；\n- **重新规划次数有上限**（比如 3 次），且每次消耗机动池；到顶 → 转人工。否则 planner 会陷入无限修订。\n\n**什么时候继续执行**：小偏差不触发：某个 optional 子任务失败、某个 worker 的结果比预期差一点但过了验收 —— 继续。判断的依据是**验收标准是否满足**，不是 planner 的主观感觉。\n\n**一个实用的做法：先便宜地探路**。planner 在拆 6 个子任务之前，先派一个**小范围的探索子任务**（用便宜模型读一眼主要资料、列出大纲和可用来源），再基于它拆。把「最大的不确定性」前置，计划错的概率大幅降低。\n\n**对比**：一次性规划赌运气；每步重规划抖动；事件触发 + 增量修订 + 上限，在两者之间取一个有界的中间。",
+   "en": "Why plans go wrong: the planner plans when it has the least information, splitting into six subtasks before reading any material, and execution reveals new facts: a data source doesn't exist, two subtasks are really one, the key conclusion is the opposite of what was expected. A plan fixed once is bound to drift.\nBoth extremes are bad. Plan once and execute to the end: if the plan is wrong, six workers finish in parallel before we find out, all wasted. Re-plan at every step: the planner's context keeps growing, a large model is called every time, the plan keeps changing, and workers' output is constantly discarded, plan churn, and cost and latency explode.\nThe approach: a versioned Plan, where replanning is triggered by events, not by time. Events that trigger replanning, detected by the orchestrator in code, not by an LLM's feeling: a required subtask fails with its retries exhausted; a worker's deliverable includes a structured plan feedback, like the premise of this subtask doesn't hold, a new subtask is needed, or suggest merging with another, where workers may only suggest and can't change the plan themselves; repeated acceptance failure, one subtask rejected twice; a milestone checkpoint, at the end of the parallel phase and before synthesis, where the planner looks at summary-level results and judges whether the direction is still right; and the user changing direction through guidance.\nReplanning without waste: incremental revision, not starting over. The planner receives the current Plan, summaries of completed artifacts and the trigger reason, and outputs a diff against the Plan, which subtasks to add, remove or change. Done subtasks that aren't affected are kept and not redone; affected ones are superseded, with artifacts marked superseded but retained since traces need them. Each revision has a version number and a reason, written to the task board. And the number of replans has a cap, say 3, each consuming the contingency pool; at the cap, hand off to a human, otherwise the planner falls into endless revision.\nWhen to just keep executing: small deviations don't trigger it, like an optional subtask failing or a worker's result being a bit worse than expected but passing acceptance. The basis is whether the acceptance criteria are met, not the planner's subjective feeling.\nA practical technique: scout cheaply first. Before splitting into six subtasks, the planner dispatches a small exploratory subtask, a cheaper model skimming the main material and listing an outline and available sources, and then splits based on it. Moving the biggest uncertainty to the front sharply reduces the chance of a wrong plan.\nPlanning once gambles; replanning every step churns; event-triggered, incremental, capped revision sits in between with bounds."
+  }
+ ],
+ "skeleton": "**一句话主线**：只在[[并行省时间]]或[[上下文隔离]]真的划算时拆；拆了就用有界预算、有界轮数、有版本的共享产物，让协作[[可终止、可追溯]]。\n\n**需求**\n- 功能：提交复杂任务拿 [[task_id]] / planner 拆子任务、worker [[并行]]、汇总 / 可取消、可[[转人工]]\n- 非功能：总 token 不超单 agent 的 [[3 倍]] / 最多 [[20]] 轮、[[30 分钟]]、连续 3 轮无进展则介入 / 子任务重试 ≤ [[2]]、硬超时 [[10 分钟]] / 交付 schema 合规 ≥ [[98%]]、质量不低于单 agent [[基线]] / 并发写[[不静默覆盖]]、每 token 可[[归因]]\n\n**实体**：Task · Plan（有[[版本]]）· Subtask · Agent Run · [[Artifact]]（不可变）· Budget\n\n**API**：POST tasks 返回 [[202]]，进度走 [[SSE]]；编排器崩了只重派[[非 done]]的子任务；[[guidance]] 是人工介入入口；mode = [[auto]] / single / multi\n\n**HLD 三条**\n1. 任务入口 → [[Orchestrator]]（只有规划 / 评审调模型，调度是[[确定性代码]]）→ [[任务板]]；选[[中心编排]]不选去中心\n2. worker 只拿[[任务说明 + 产物引用]]；假设单 agent 约 [[120 万]] token，传全量约 [[244 万]]，传引用约 [[80 万]]；按 DAG 并行，required / optional，部分结果汇总\n3. 转人工由平台规则触发：到顶、[[无进展]]、高风险、验收反复不过、冲突；交接带 Plan 状态和产物引用\n\n**深挖五个**\n- 成本：反问[[单 agent 够不够]]；预算切份额（planner 20% / 汇总 10% / 机动池 [[15%]]），最坏损失 = [[B]]\n- 收敛：硬上限兜底 + [[状态指纹]] / [[振荡]]检测 + 结构化验收（只有[[阻塞项]]能打回）+ 唯一 owner\n- 失败：子任务级超时；下游 [[blocked]]、无关的继续；产物 draft / final；失败报告只给[[摘要 + 引用]]\n- 正确性：端到端对照[[单 agent 基线]] + 组件评测 + [[消融]] + 失败归因；不信 worker [[自报]]\n- 一致性 / 可观测：先[[分区]]，再隔离工作区[[三方合并]]，再 [[CAS]]，最后锁；trace_id = [[task_id]]，记 [[reads]]，看[[关键路径]]\n\n**数字**：同时在跑约 [[110]] 个任务、约 [[440]] 个 agent；成本上限 [[3 倍]]；Anthropic 博客：agent 约 [[4×]]、多 agent 约 [[15×]] 聊天的 token",
+ "numbers": [
+  {
+   "k": "本题规模",
+   "v": "2 万任务/天 ≈ 0.23 个/s；每任务 1 planner + 约 5 worker，p50 约 8 分钟",
+   "src": "假设；20,000 ÷ 86,400"
+  },
+  {
+   "k": "同时在跑",
+   "v": "约 110 个任务；约 440 个 agent run（峰值约 3 倍）",
+   "src": "假设：0.23 × 480 s（Little's law）；平均约 4 个 agent 同时活跃"
+  },
+  {
+   "k": "单 agent 基线 token",
+   "v": "约 120 万 input tokens",
+   "src": "假设：30 步、上下文涨到约 40k，平均约 40k × 30"
+  },
+  {
+   "k": "多 agent · 传全量历史",
+   "v": "约 244 万（单 agent 的约 2 倍）",
+   "src": "假设：每 worker 起点 30k、12 步平均 36k，× 5，加 planner 20 万、汇总 8 万"
+  },
+  {
+   "k": "多 agent · 传任务说明 + 引用",
+   "v": "约 80 万（单 agent 的约 0.67 倍）",
+   "src": "假设：每 worker 起点 3k、12 步平均 9k，× 5，加 planner 20 万、汇总 6 万"
+  },
+  {
+   "k": "成本上限",
+   "v": "≤ 同任务单 agent 的 3 倍",
+   "src": "设计取值：超过说明不值得拆"
+  },
+  {
+   "k": "预算切分",
+   "v": "planner 20% / 汇总 10% / 机动池 15% / worker 约 55%",
+   "src": "设计取值（假设）"
+  },
+  {
+   "k": "并行的墙钟收益",
+   "v": "单 agent 约 10 分钟 → 并行约 5–6 分钟",
+   "src": "假设：5 份调研 × 6 步 × 20 s；规划约 1 分钟、汇总约 2 分钟"
+  },
+  {
+   "k": "公开数字：token 倍数",
+   "v": "agent 约为聊天的 4 倍，多 agent 约 15 倍",
+   "src": "Anthropic 工程博客《How we built our multi-agent research system》"
+  },
+  {
+   "k": "收敛上限",
+   "v": "全局 20 轮 / 30 分钟；子任务最多被打回 2 次；重新规划 ≤ 3 次",
+   "src": "设计取值"
+  },
+  {
+   "k": "失败与重试",
+   "v": "子任务重试 ≤ 2、任务总重试 ≤ 10、子任务硬超时 10 分钟",
+   "src": "设计取值"
+  },
+  {
+   "k": "交付合规率",
+   "v": "≥ 98%（含最多 2 次修复），按 worker 类型分桶",
+   "src": "假设的 SLO"
+  },
+  {
+   "k": "Trace 查询",
+   "v": "单任务跨 agent trace < 2 秒",
+   "src": "设计目标；数千个 span 按 trace_id 分区"
+  }
+ ],
+ "defs": [
+  {
+   "term": "Orchestrator-worker",
+   "zh": "一个编排者持有全局计划并派活，worker 只向它汇报，互不直接对话。",
+   "en": "An orchestrator holds the global plan and dispatches; workers report only to it and don't talk to each other."
+  },
+  {
+   "term": "Blackboard",
+   "zh": "各 agent 读写一个共享状态空间来协调，没有中心指挥。",
+   "en": "Agents coordinate by reading and writing shared state, with no central conductor."
+  },
+  {
+   "term": "Handoff",
+   "zh": "当前 agent 把控制权连同上下文转给另一个 agent，适合边界清晰的流水线。",
+   "en": "The current agent transfers control and context to another; fits pipelines with clear boundaries."
+  },
+  {
+   "term": "Plan（DAG）",
+   "zh": "子任务及依赖关系的有向无环图，有版本，可增量修订。",
+   "en": "A versioned DAG of subtasks and dependencies that can be revised incrementally."
+  },
+  {
+   "term": "Artifact（产物）",
+   "zh": "agent 产出的、有版本且不可变的东西，agent 之间传引用而不是聊天记录。",
+   "en": "A versioned, immutable output; agents pass references to it rather than chat history."
+  },
+  {
+   "term": "Fan-out / fan-in",
+   "zh": "把任务扇出给多个并行 worker，再把结果汇总回来。",
+   "en": "Dispatch work to parallel workers, then gather and merge results."
+  },
+  {
+   "term": "关键路径",
+   "zh": "子任务 DAG 里最长的依赖链，决定任务的墙钟时间。",
+   "en": "The longest dependency chain in the subtask DAG, which sets the task's wall time."
+  },
+  {
+   "term": "无进展 / 振荡检测",
+   "zh": "用状态指纹发现多轮没有新产物，或产物回到旧状态。",
+   "en": "Using state fingerprints to detect rounds with no new output or artifacts returning to an old state."
+  },
+  {
+   "term": "CAS（乐观并发）",
+   "zh": "写入时带 base_version，版本对上才写，否则拒绝并让调用方重读再改。",
+   "en": "Write with a base version; accept only if it matches, otherwise reject and make the caller reread."
+  },
+  {
+   "term": "Required / Optional 子任务",
+   "zh": "planner 标注缺了它能不能继续；optional 超时就放弃。",
+   "en": "Planner's marking of whether the task can continue without it; optional ones are dropped on timeout."
+  },
+  {
+   "term": "Ablation（消融）",
+   "zh": "把某个组件去掉或换成金标准，看端到端变化，判断它的贡献。",
+   "en": "Remove a component or swap in gold output to see the end-to-end change and judge its contribution."
+  }
+ ],
+ "asks": [
+  {
+   "zh": "你们现在多 agent 的任务，有拿同一批任务跑过单 agent 基线吗？拆分后质量、成本、耗时各是什么变化？",
+   "en": "Have you run the same tasks through a single-agent baseline? How did quality, cost and latency change after splitting?"
+  },
+  {
+   "zh": "现在 agent 之间来回打回的情况，评审意见是结构化、可检查的，还是自由文本？到轮数上限时能保留最好的那一版吗？",
+   "en": "When agents bounce work back and forth, are review comments structured and checkable or free text, and can you keep the best version when the round cap is hit?"
+  }
+ ]
+}
