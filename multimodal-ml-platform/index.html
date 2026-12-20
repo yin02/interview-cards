@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>多模态平台翻翻卡</title>
+<meta name="claude:search" content="A flashcard deck for practicing one system design interview question: a multimodal ML data platform that ingests video, image and audio, runs team models on GPUs, and delivers results with lineage. Tap a card to flip it, then mark it known or review again; categories cover requirements, design choices, deep dives, follow-up questions and definitions. Bilingual Chinese and English answers, Anki-style practice.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@600&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+  --bg:light-dark(#ffffff,#0b1726); --card:light-dark(#ffffff,#13233a); --ink:light-dark(#10223a,#e8eef6);
+  --mute:light-dark(#566479,#9fb0c6); --line:light-dark(#d9e3ee,#22364f); --chip:light-dark(#eef4fa,#172a44);
+  --sky:#4fb3e8; --accent:light-dark(#1f7fb8,#7cc8f0); --good:light-dark(#10223a,#e8eef6); --again:#ff7a1a;}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);overflow-x:clip;
+  font:16px/1.55 Inter,-apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",sans-serif}
+header{background:var(--sky);color:#10223a;margin-top:calc(-1*env(safe-area-inset-top,0px));
+  padding-top:calc(env(safe-area-inset-top,0px) + 28px);padding-bottom:22px;
+  padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+header div,.wrap{max-width:680px;margin:0 auto}
+.wrap{padding-block:16px calc(28px + env(safe-area-inset-bottom,0px));
+  padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+header h1{font:600 clamp(28px,6vw,40px)/1.08 Outfit,Inter,sans-serif;margin:0 0 8px}
+header p{margin:0;font-size:14px;max-width:60ch}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin:14px 0 10px}
+.chip{border:1px solid var(--line);background:var(--chip);color:var(--ink);border-radius:999px;
+  padding:8px 13px;min-height:40px;font:14px Inter,sans-serif;cursor:pointer}
+.chip[aria-pressed="true"]{background:var(--ink);border-color:var(--ink);color:var(--bg)}
+button:focus-visible,.card:focus-visible,.tools a:focus-visible{outline:3px solid var(--again);outline-offset:2px}
+.bar{display:flex;justify-content:space-between;align-items:center;font-size:13px;color:var(--mute);margin-bottom:8px}
+.prog{height:4px;background:var(--line);border-radius:4px;overflow:hidden;margin-bottom:12px}
+.prog i{display:block;height:100%;background:var(--good);width:0;transition:width .25s}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px 18px;
+  min-height:300px;cursor:pointer;box-shadow:0 1px 2px rgba(0,0,0,.04)}
+.cat{display:inline-block;font-size:12px;color:var(--accent);margin-bottom:10px;letter-spacing:.02em}
+.q{font-size:19px;font-weight:600;margin:0 0 6px}
+.qen{color:var(--mute);font-size:14px;font-style:italic;margin:0}
+.hint{color:var(--mute);font-size:13px;margin-top:22px}
+.ans{display:none;border-top:1px dashed var(--line);margin-top:16px;padding-top:14px}
+.card.flipped .ans{display:block}
+.card.flipped .hint{display:none}
+.ans .zh{margin:0 0 10px;white-space:pre-line}
+.ans .en{margin:0;padding:10px 12px;border-left:3px solid var(--accent);background:var(--chip);
+  border-radius:6px;font-size:15px;white-space:pre-line}
+.ans .en::before{content:"Say: ";font-weight:600;color:var(--accent)}
+.btns{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}
+button.g{border:0;border-radius:12px;padding:14px;font-size:16px;font-weight:600;color:#fff;cursor:pointer}
+button.again{background:var(--again);color:#10223a} button.know{background:var(--good);color:var(--bg)}
+button.g:disabled{opacity:.35;cursor:default}
+.tools{display:flex;gap:14px;justify-content:center;margin-top:16px;font-size:13px}
+.tools a{color:var(--mute);cursor:pointer;text-decoration:underline}
+.done{text-align:center;padding:50px 10px;color:var(--mute)}
+.done b{display:block;color:var(--ink);font-size:20px;margin-bottom:6px}
+kbd{font:12px ui-monospace,Menlo,monospace;border:1px solid var(--line);border-radius:4px;padding:0 4px}
+@media (prefers-reduced-motion:reduce){.prog i{transition:none}}
+</style>
+<header><div>
+  <h1>多模态 ML 数据平台</h1>
+  <p>系统设计题的翻翻卡：视频、图片、音频摄取，GPU 批量推理，幂等交付和血缘。场景和数字都是面试时口头说的假设。先自己说一遍再翻面；点「再来」几张后会再出现，点「会了」这一轮就不再出现。</p>
+</div></header>
+<div class="wrap">
+  <div class="chips" id="chips"></div>
+  <div class="bar"><span id="count"></span><span id="mastery"></span></div>
+  <div class="prog"><i id="progbar"></i></div>
+  <div id="stage"></div>
+  <div class="btns">
+    <button class="g again" id="again" disabled>再来</button>
+    <button class="g know" id="know" disabled>会了</button>
+  </div>
+  <div class="tools">
+    <a id="shuffle">打乱重来</a><a id="reset">清空记录</a>
+    <span style="color:var(--mute)"><kbd>空格</kbd> 翻面 · <kbd>1</kbd> 再来 · <kbd>2</kbd> 会了</span>
+  </div>
+</div>
+<script>
+const CARDS = [
+// ───── 需求 / 实体 / 接口 ─────
+{c:"需求",q:"开场画图之前，先问清哪两件事？你的默认假设是什么？",
+ zh:"① 批处理为主，还是新文件要分钟级出结果？\n② 模型代码是团队自己带，还是平台提供？\n默认：批处理 + 小时级增量；团队用容器带模型，平台管模型以外的一切。",
+ en:"Is this mostly batch, or do new files need results in minutes? And do teams bring their own model code? I'll assume batch plus an hourly incremental path, with teams shipping containerized models."},
+{c:"需求",q:"三条功能需求是什么？",
+ zh:"① 摄取并编目：从文件系统、云桶、数据库发现视频 / 图片 / 音频 / 结构化数据，每个 asset 有稳定身份\n② 转换并推理：团队声明预处理和模型，平台在 snapshot 上跑，支持全量 backfill 和增量\n③ 交付：结果进对象存储、数据湖、数据库，每一行能追到输入、代码和模型版本",
+ en:"Ingest and catalog, transform and infer over a snapshot, and deliver to object storage, a lake table and a database, with lineage on every row."},
+{c:"需求",q:"明确不做什么（out of scope）？",
+ zh:"训练和调参、毫秒级在线服务、标注和人工审核界面、通用 feature store、模型内部结构。\n平台把模型当成一个有输入输出契约的容器。",
+ en:"Training, millisecond online serving, labeling tools, a general feature store, and model internals are out. A model is just a container with an input-output contract."},
+{c:"需求",q:"五条非功能需求（带假设数字）？",
+ zh:"① 正确性：重跑和 backfill 幂等，每个 (asset, 模型版本) 在每个 sink 里恰好一行\n② 吞吐：几亿 asset、每天几千万新增；1 亿个视频的 backfill 约 3 天跑完；GPU 利用率 > 70%\n③ 质量和血缘：坏文件隔离不崩，每个输出可追溯\n④ 成本：同一内容不解码、不推理两次\n⑤ 隔离：一个团队饿不死别人，新团队一天上线",
+ en:"Idempotent reruns, a few hundred million assets with GPUs above 70 percent, quarantine and lineage, never paying twice, and team isolation with one-day onboarding."},
+{c:"需求",q:"整题只做一个估算：是哪个？它改变了什么设计？",
+ zh:"视频解码、音频重采样是 CPU 活，往往比模型本身还慢。放在 GPU worker 里，GPU 干等，还按 GPU 的价钱付 CPU 的活。\n→ CPU 预处理和 GPU 推理拆成两段，各自扩容，中间放缓冲。",
+ en:"Decode is CPU work that can take longer than the model, so CPU preprocessing and GPU inference become separate stages that scale independently."},
+{c:"需求",q:"核心实体有哪些？哪两个最关键？",
+ zh:"Asset、Source、Snapshot、Pipeline spec、Model version、Run、Shard、Result、Lineage edge、Tenant。\n最关键：Snapshot 和 Shard，幂等、重跑、backfill 都靠它们。",
+ en:"Asset, source, snapshot, pipeline spec, model version, run, shard, result, lineage edge and tenant. Snapshot and shard carry the correctness story."},
+{c:"需求",q:"控制面有哪四个接口？StartRun 为什么要带幂等键？",
+ zh:"CreatePipeline（交 spec）、StartRun（snapshot 或时间范围 + idempotency key）、GetRun（进度、隔离数、成本）、GetLineage（一行结果从哪来）。外面包 CLI 和 Python SDK。\n幂等键：重复点击或脚本重试不会起两个 run。",
+ en:"CreatePipeline, StartRun with an idempotency key so a retry never launches two runs, GetRun, and GetLineage, exposed as a CLI and SDK."},
+{c:"需求",q:"团队代码的契约是什么？为什么它比控制面接口更重要？",
+ zh:"容器实现两个函数：setup 每个 worker 加载一次模型；process 收一批解码好的输入，返回符合 schema 的一批行。\n读、解码、分批、重试、写、血缘全归平台，团队代码不直接写 sink → 平台才能统一保证幂等和质检。",
+ en:"Teams implement setup and process. The platform owns reading, decoding, retries, writing and lineage, which is what lets it guarantee idempotency for everyone."},
+{c:"需求",q:"一个新音频文件从落桶到结果可查，怎么走？",
+ zh:"落桶 → 事件进队列 → catalog 用内容哈希记身份 → 起 run 时冻结 snapshot 切 shard → CPU 段解码重采样写缓存 → GPU 段推理写 staging → 质检门 → 原子提交到三个 sink，记血缘，通知团队。",
+ en:"Notification, catalog by content hash, frozen snapshot split into shards, CPU decode to a cache, GPU inference to staging, a quality gate, then an atomic commit with lineage."},
+
+// ───── 架构 ─────
+{c:"架构",q:"摄取的 Bad / Good / Great？",
+ zh:"Bad：每个团队自己写拷贝脚本，没有统一身份。\nGood：定时 list 做 diff，但几亿对象 list 又慢又贵。\nGreat：桶事件通知进 Pub/Sub 做准实时 + 夜间对账扫描补漏；文件系统用扫描器，数据库用 CDC 只读增量。",
+ en:"Bucket notifications through Pub/Sub, a nightly reconciliation scan for misses, scanners for file systems, and CDC for databases."},
+{c:"架构",q:"asset catalog 的 Bad / Good / Great？run 读什么？",
+ zh:"Bad：把原始媒体全拷一份，存储翻倍、多一个真相源。\nGood：按路径引用，但路径会变、文件会被覆盖。\nGreat：原地引用 + 内容哈希做主键。\nrun 只读冻结的 snapshot manifest（Iceberg 这类表格式），不读桶里当前有什么 → 每次运行可复现。",
+ en:"Reference files in place, key them by content hash, and have every run read an immutable snapshot manifest, so runs are reproducible."},
+{c:"架构",q:"编排的 Bad / Good / Great？shard 状态为什么不放在 orchestrator 里？",
+ zh:"Bad：一个团队一个大脚本，失败从头来。\nGood：每个团队手写 Airflow DAG，会各自漂移。\nGreat：控制面拿声明式 spec，从共享模板生成 Airflow / Argo workflow。\nshard 状态放单独的 run state DB：大 backfill 有几十万个 shard，orchestrator 扛不住。",
+ en:"A control plane generates workflows from specs, and per-shard state lives in its own database, because orchestrators aren't built for hundreds of thousands of shards."},
+{c:"架构",q:"CPU 预处理的 Bad / Good / Great？",
+ zh:"Bad：在 GPU worker 里解码。\nGood：Spark 解码、抽帧、统一采样率、join 结构化元数据（Spark SQL 擅长 join）。\nGreat：同样用 Spark，但结果按「内容哈希 + 预处理版本」写进 GCS 缓存。Beam / Dataflow 也是合理替代，尤其是流式。",
+ en:"Spark decodes and joins metadata, and writes preprocessed shards to a cache keyed by content hash and preprocessing version."},
+{c:"架构",q:"GPU 推理的 Bad / Good / Great？",
+ zh:"Bad：每条数据加载一次模型（改成每个 worker 加载一次，吞吐能差一个数量级以上）。\nGood：Spark 带 GPU executor + pandas UDF，但 GPU 扩容被 Spark executor 生命周期绑住。\nGreat：GKE 上独立 GPU 池，从工作队列领 shard，模型从 registry 加载一次，分批推理；按队列深度单独扩容。",
+ en:"A dedicated GPU pool on GKE leases shards from a queue, loads the model once, batches inputs, and scales on queue depth."},
+{c:"架构",q:"新到文件的增量处理：Bad / Good / Great？",
+ zh:"Bad：单独一套流式系统、单独代码，批和增量结果会漂移。\nGood：Dataflow / Structured Streaming 流作业，延迟低，但 checkpoint 和 watermark 的复杂度是小时级目标用不上的。\nGreat：复用批处理，每小时（或攒够一批）冻结一个增量 snapshot 跑普通 run。一条代码路径，新鲜度 = 切 snapshot 的频率。",
+ en:"Reuse the batch path on small delta snapshots every hour: one code path, one set of guarantees."},
+{c:"架构",q:"交付的 Bad / Good / Great？三个 sink 各怎么提交？",
+ zh:"Bad：worker 直接写终表，半截结果可见，重试重复。\nGood：run 结束整分区覆盖，幂等但太粗，数据库不好做。\nGreat：stage → validate → commit。\n湖表：原子快照提交或 MERGE；对象存储：换 manifest 指针；数据库：按键 upsert。",
+ en:"Stage, validate, commit: a MERGE or atomic snapshot in the lake, a manifest pointer swap in the object store, and keyed upserts in the database."},
+{c:"架构",q:"交付的最后一步：怎么让人知道发生了什么？",
+ zh:"每行结果带资产哈希、snapshot ID、预处理版本、模型版本、pipeline 版本；提交时写血缘边 → GetLineage 是一次查询，不是一次调查。\n提交成功后发完成事件（run ID + 行数），下游订阅，不用轮询，也不用猜数据好没好。",
+ en:"Every row carries its versions, the commit writes lineage edges, and a completion event tells downstream teams the data is ready."},
+
+// ───── 深挖 ─────
+{c:"深挖",q:"跨队列、GPU 和三个 sink，要不要追求 exactly-once？怎么做？",
+ zh:"不靠 exactly-once 传递，目标是「至少一次执行 + 幂等效果」。\n起点是确定性的工作单元：shard ID = hash(snapshot ID, 资产范围, pipeline 版本)。重跑得到同样的 ID、同样的 staging 路径；worker 死了只是丢租约，下一个覆盖同一路径，没有地方追加重复行。",
+ en:"At-least-once execution with idempotent effects. Shard IDs are a hash of snapshot, asset range and pipeline version, so retries overwrite the same staging path."},
+{c:"深挖",q:"每个 sink 怎么做到幂等提交？shard 有哪几种状态？",
+ zh:"湖表：按 (资产哈希, 模型版本, pipeline 版本) MERGE，或 Iceberg 快照替换分区。\n数据库：同一个键 upsert + 版本列，旧写不能覆盖新写。\n对象存储：写自己的前缀，最后换 manifest 指针。\nshard 状态：pending → leased → staged → committed，只有提交步骤能标 committed。",
+ en:"MERGE on the result key in the lake, upserts with a version column in the database, a manifest flip in object storage, and only the commit step marks a shard committed."},
+{c:"深挖",q:"backfill 和故障恢复怎么做？",
+ zh:"backfill 就是在旧 snapshot 上跑一个低优先级 run，复用所有保证。起之前先 diff，已提交的 (asset, 模型版本) 跳过 → 天然可续跑。\n故障恢复一条命令：重启 run，只重排没提交的 shard。",
+ en:"A backfill is a lower-priority run over an older snapshot that skips committed pairs, so it's resumable for free, and recovery is just restarting the run."},
+{c:"深挖",q:"怎么让 GPU 利用率保持在 70% 以上？",
+ zh:"核心：GPU 永远不等数据。\n① 预取下一批，IO 和计算重叠\n② batch 按显存定，不按固定条数\n③ 音视频按时长排序，减少 padding\n④ 能用混合精度 / 编译模型就用\n⑤ 限每个进程的解码和数学库线程数，线程超发会悄悄饿死 GPU",
+ en:"The GPU should never wait: prefetch, size batches by memory, sort by duration, use mixed precision, and don't oversubscribe CPU threads."},
+{c:"深挖",q:"GPU worker 按什么扩容？抢占怎么办？看哪四个指标？",
+ zh:"按队列深度和最老 pending shard 的等待时间扩容，不看 CPU。\nbackfill 用 spot GPU：有租约，节点被抢只是 shard 回队列。shard 切到几分钟能跑完，抢占损失小，也没有拖尾。\n四个指标：每卡吞吐、GPU 利用率、队列年龄、领取到提交的时长。",
+ en:"Scale on queue depth and oldest-shard age, run backfills on spot GPUs with few-minute shards, and watch throughput per GPU, utilization, queue age and lease-to-commit time."},
+{c:"深挖",q:"数据质量在哪三个边界检查？最危险的失败是什么？",
+ zh:"摄取：能不能解码、时长分辨率是否合理、采样率对不对。\n质检门：schema、空值率、预测分布和上一次比。\n坏文件进隔离表并带原因，一个坏文件不拖垮整个 shard。\n最危险：采样率错了不会崩，只会悄悄把 embedding 搞坏；模型突然全预测同一类，行行合法也是失败。",
+ en:"Check at ingest, at the gate, and quarantine bad inputs with a reason. A sample-rate mismatch doesn't crash; it silently degrades embeddings."},
+{c:"深挖",q:"对账公式是什么？血缘怎么让事故变便宜？",
+ zh:"snapshot 里的 asset 数 = 已提交的结果数 + 隔离数。对不上就不提交，静默丢数据比大声失败更糟。\n发现某个预处理版本有 bug：一次血缘查询列出它碰过的所有结果（三个 sink），用修好的版本定点重跑，提交键保证不重复。没有血缘，安全做法只能全量重跑。",
+ en:"Assets in the snapshot must equal committed plus quarantined, or the run doesn't commit. Lineage turns a bad version into a targeted rerun."},
+{c:"深挖",q:"「同一内容不付两次钱」具体靠哪几招？",
+ zh:"① 内容哈希做 asset 键：同一文件拷到三个桶，只解码推理一次\n② 缓存键 = 哈希 + 预处理版本：换模型不用重新解码\n③ planner 跳过已提交的：重跑只付失败的部分\n再加：backfill 用 spot GPU、缓存生命周期规则、每个资源打团队标签算成本",
+ en:"Content hashing, a versioned preprocessing cache, skipping committed pairs, spot GPUs, cache expiry, and per-team cost labels."},
+{c:"深挖",q:"多团队隔离怎么做？",
+ zh:"每个团队独立 Kubernetes namespace、service account、桶权限。\nGPU 用 Kueue 这类排队层：每个团队保底配额，别人空闲时可以借。\n增量 run 的优先级高于 backfill。\n每个容器设资源 limit：内存泄漏只杀掉自己 namespace 里的 pod，不拖垮整个节点。",
+ en:"Namespaces and service accounts per team, Kueue quotas with borrowing, incremental runs above backfills, and limits on every container."},
+{c:"深挖",q:"怎么做到新团队一天上线？",
+ zh:"一条 CLI 命令从模板生成 spec 和容器。\n真跑之前在小样本 snapshot 上 dry run，报吞吐、输出 schema、隔离原因和全量成本估算，团队看报告，不用排我的日程。\n每条报错都指向 runbook；同一个问题被问三次，就该改工具。",
+ en:"One CLI command scaffolds a spec, a dry run on a sample reports throughput, schema, quarantine reasons and cost, and every error links to a runbook."},
+{c:"深挖",q:"最终设计一口气说完",
+ zh:"来源 → 扫描器 / CDC / Pub/Sub → 内容寻址的 catalog，run 读冻结的 snapshot。控制面从 spec 生成 workflow，shard 状态单独存。Spark 做 CPU 解码写哈希缓存，GKE GPU 池领 shard 推理。staging → 质检门 → 幂等提交到对象存储、湖、数据库，带血缘和完成事件。Kueue 配额和 namespace 做隔离，内容哈希防重复花钱。",
+ en:"A content-addressed catalog with frozen snapshots, a spec-driven control plane, Spark decode, a GKE GPU pool, and stage-validate-commit into three sinks with lineage."},
+{c:"深挖",q:"中级和高级候选人的差距在哪？",
+ zh:"中级：把三条功能需求串成合理管线，知道模型只加载一次、输出分区、加重试。\n高级：主导范围；因为解码成本拆开 CPU 和 GPU；把幂等设计进 shard ID 和提交键；对账、血缘、隔离当一等公民；想到按团队算成本和自助上线；没被问就先讲取舍。",
+ en:"Senior candidates separate CPU from GPU, design idempotency into shard IDs and commit keys, and treat reconciliation, lineage and onboarding as first-class."},
+
+// ───── 追问 ─────
+{c:"追问",q:"大 backfill 期间，服务数据库变慢，读它的团队受影响。怎么改？",
+ qen:"During a big backfill, the serving database starts slowing down.",
+ zh:"① 止血：单独给数据库 sink 的提交步骤降并发、按租户限速；GPU 照跑，积压留在 staging\n② 改写法：逐行 upsert 最坏，backfill 改成批量加载到旁表、建好索引再分批合并，或切视图\n③ 反问：backfill 本来就不该进服务库。默认只写湖和对象存储，数据库从已提交的湖表限速派生\n丢分点：一上来说给数据库扩容。",
+ en:"Throttle the database commit step, switch backfills to a bulk side-table load, and default backfills to the lake, deriving the database from it."},
+{c:"追问",q:"追问：怎么保证湖和数据库对同一个结果永远不打架？",
+ qen:"How do you make sure the lake and the database never disagree?",
+ zh:"不承诺每一刻一致，承诺最终收敛 + 不一致能被发现。\n湖是真源，数据库只从已提交的湖快照派生；每行带 run ID 和 pipeline 版本；对账作业按分区比行数和校验和，不一致就重跑派生加载（带版本列的 upsert，重跑安全）。GetRun 显示每个 sink 最后对账到哪个 run。",
+ en:"I'd promise convergence and detectability: the lake is the source of truth, the database is derived from it, and a reconciliation job compares counts and checksums."},
+{c:"追问",q:"团队把抽帧从每秒 1 帧改成只取关键帧，什么要重跑？怎么决定？",
+ qen:"A team changes frame sampling to keyframes only.",
+ zh:"改的是预处理 → 预处理版本变 → 缓存键和结果键都跟着变，旧结果在旧版本下依然有效，不会被误覆盖。\n重不重跑是成本和价值的决策，和团队一起定：先在分层样本上 dry run，看全量成本和输出差多少，再决定全量还是只跑活跃数据集。跑完前消费者继续读旧版本，最后切默认视图。",
+ en:"The version is the key everything hangs off. Mechanically everything needs reprocessing; whether to do it is a cost call I'd make with the team after a sample dry run."},
+{c:"追问",q:"追问：团队忘了改版本号，直接发了新容器怎么办？",
+ qen:"What if the team forgets to bump the version?",
+ zh:"版本号不能靠人填。控制面用「镜像 digest + spec 内容」自动算 pipeline 版本，同一个 tag 推新镜像 digest 也会变。\ndry run 再拿几条输出和上次已提交的结果比：输出变了但 spec 说没变，就拦下并给清楚的报错。",
+ en:"Derive the pipeline version from the image digest plus the spec, and block runs whose outputs changed while the spec claims nothing did."},
+{c:"追问",q:"数据所有者要求删除一批录音及所有派生物，设计怎么支持？",
+ qen:"Delete a set of recordings and everything derived from them.",
+ zh:"① 把请求解析成内容哈希，catalog 能找出同一内容的所有副本\n② 血缘找出所有派生物：缓存、湖表、对象存储、数据库\n③ 删除也当一个 run：清单 + dry run 报告 → 按 sink 幂等删除；湖表还要过期旧快照\n易丢分：已导出到平台外的数据删不到，要点名下游；catalog 里留 tombstone，防止同一内容再被摄取。",
+ en:"Resolve the request to content hashes, use lineage to find every derivative, run an idempotent deletion job, and leave a tombstone so the content isn't re-ingested."},
+{c:"追问",q:"追问：怎么向请求方证明删干净了？",
+ qen:"How would you prove the deletion is complete?",
+ zh:"给证据不给保证：删完后对清单里每个哈希查每个 sink，期望 0 条，包括对湖表旧快照的 time-travel 查询。报告列出每个哈希、每个 sink、结果，和请求 ID 一起存。下一轮快照过期和缓存生命周期之后再验一次（有些存储是异步删的），还有残留就重开。",
+ en:"Evidence, not a statement: query every sink for every hash, including time travel, store the report, and verify again after snapshot expiry."},
+{c:"追问",q:"GPU 节点在一个 shard 跑到一半时被抢占，具体发生什么？",
+ qen:"A GPU node is preempted halfway through a shard.",
+ zh:"worker 不再续租 → 租约（一两分钟）到期 → run state DB 把 shard 从 leased 改回 pending，次数 +1 → 别的 worker 接手。和 crash、OOMKill 是同一条路，天天被用的恢复机制更可靠。\n半截输出写在按 (shard, attempt) 区分的 staging 路径，提交只读完成的那次，残留由生命周期规则清掉。\n毒 shard：次数封顶后二分重试，几轮隔离出坏文件进隔离表。",
+ en:"The lease expires, the shard goes back to pending, and another worker takes it. Partial output sits in an attempt-specific staging path, and poison shards get split until the bad asset is isolated."},
+{c:"追问",q:"追问：指标里怎么区分抢占和真正的失败？",
+ qen:"How do you tell a preemption from a real failure?",
+ zh:"每次 attempt 当场记原因，不事后推断：租约过期时查 Kubernetes API，节点被抢 / 删除标成基础设施；pod 报错退出或 137（OOMKill）标成负载失败。分开画图：spot 抢占是预期成本，只在拖慢完成时间时报警；负载失败集中在某个版本或来源，交给对应团队。",
+ en:"Record the reason on every attempt from the Kubernetes API and chart infrastructure preemptions separately from workload failures."},
+{c:"追问",q:"要改所有团队共用的提交逻辑，怎么测试和发布才不搞坏任何人？",
+ qen:"You want to change the shared commit logic.",
+ zh:"当成模型发布对待：\n① 回放金样本：冻结的 snapshot（干净运行、有隔离、半途失败后重跑、和已有结果重叠的 backfill），行数和键必须完全一致，重跑行数不变\n② 真实数据上 shadow：写临时 sink，和现有结果 diff 行数、键集合、分区校验和\n③ 按租户灰度：自己的测试管线 → 自愿先上的团队 → 所有人；回滚就是改版本 pin",
+ en:"A replay suite of frozen snapshots, a shadow run on real data diffed against current results, then a tenant-by-tenant rollout where rollback is a version pin."},
+{c:"追问",q:"追问：有团队不肯从旧平台版本迁走怎么办？",
+ qen:"A team refuses to move off the old platform version.",
+ zh:"先问为什么：是我的改动搞坏了他们依赖的东西（那是我的 bug，修或加兼容路径），还是不信任（拿他们自己数据上的 shadow diff 给他们看）。旧版本公布支持窗口，写进 changelog；快到期时主动在分支上替他们迁，交回去 review。永远 pin 着等于维护两套平台。",
+ en:"Find out why: fix a real incompatibility, show them the shadow diff on their own data, publish a support window, and offer to do the migration for them."},
+{c:"追问",q:"语料里有 2 小时的视频，大多数只有 30 秒，设计怎么应对？",
+ qen:"Some videos are two hours long and most are thirty seconds.",
+ zh:"① 按时长打包 shard，不按条数（catalog 里本来就有时长），否则被最长的 shard 拖死\n② 超长视频按关键帧对齐切成约 10 分钟片段，片段 ID = 资产哈希 + 时间范围，并行跑完再聚合\n细节：边界重叠再去重；显存还和分辨率有关，batch 按显存定。",
+ en:"Pack shards by total duration, split long videos into keyframe-aligned segments that run in parallel, overlap boundaries, and size batches by GPU memory."},
+{c:"追问",q:"追问：怎么验证分段结果和整段一次跑的结果一致？",
+ qen:"How would you verify segmented results match a single pass?",
+ zh:"放进上线 dry run：抽一批长视频，整段跑一次、分段跑一次，逐帧 / 逐窗口比。逐帧模型应只差浮点噪声（小容差）；有时序上下文的模型量边界附近差多远，决定重叠窗口要多大；差异超出重叠范围，说明这个模型需要整段上下文，就用更长片段或整段跑。",
+ en:"Run a sample both ways in the dry run and compare per frame; boundary differences tell you how much overlap you need."},
+{c:"追问",q:"团队想上新模型版本，切换前先和当前版本对比，平台怎么支持？",
+ qen:"Compare a new model version before switching consumers.",
+ zh:"结果按 (资产哈希, 模型版本) 做键，新旧天然并存。在分层的对比 snapshot（来源、媒体类型、时长桶 + 已知难例）上只跑新模型，旧结果已经有了。平台出对比表：分类看一致率和混淆，embedding 看相似度和近邻是否还一样。平台管机制，好坏由团队判断。切换和回退都只是改默认版本指针。",
+ en:"Results keyed by model version let both coexist. Run the new model on a stratified snapshot, publish a comparison table, and switch by flipping a default pointer."},
+{c:"追问",q:"追问：整体更好，但某个切片变差了，你建议怎么办？",
+ qen:"Better overall but worse on one slice.",
+ zh:"由团队决定，但要让决定有依据：先确认切片够大不是噪声、旧模型在那里是真对。真退化且切片重要，选项有：该切片继续走旧版本、修好再发、或接受并写明理由。不能让平均数把它藏起来，对比报告把切片退化放在最上面。",
+ en:"Check the slice is real, then route it to the old version, hold the release, or accept it with a reason. Never let the average hide it."},
+{c:"追问",q:"团队很小，你一个人负责一个季度，先做什么？",
+ qen:"If you were the only engineer for a quarter, what would you build first?",
+ zh:"先防静默错数，再提速：\n① 内容哈希 catalog + snapshot，stage → 质检 → 提交这条路，拉一个真实团队端到端跑通\n② shard 租约、对账、隔离表、dry run 和 runbook，第二个团队能自己上线才算平台\n③ GPU 池、配额、spot、缓存放最后，由测量驱动\n主动跟经理说清楚推迟了什么。丢分点：一上来讲 GPU 优化。",
+ en:"Build what prevents silent wrong data first, wire one real team end to end, then reconciliation and self-service onboarding, and leave GPU optimization for measurements."},
+{c:"追问",q:"追问：季度末怎么知道做成了没有？",
+ qen:"How would you know at the end of the quarter whether it worked?",
+ zh:"开头就和经理定好指标：上线团队数和每次上线耗时（趋向一天、不用我）；重复 / 丢数据引起的事故数（趋向 0）；每次故障的人工恢复步骤数；GPU 利用率和每千个 asset 的成本（先量出基线）。上线还每次都要我，说明下一步该修的是工具。",
+ en:"Agree on measures up front: teams onboarded and onboarding time, data incidents, manual recovery steps, and a baseline for GPU utilization and cost."},
+
+// ───── 定义 ─────
+{c:"定义",q:"内容寻址（content-addressed）是什么？在这里有什么用？",
+ zh:"用文件内容的哈希当身份，而不是路径。同一内容拷到哪里都是同一个 asset；路径改了、文件被覆盖，身份都不会错。去重、缓存和删除传播都靠它。",
+ en:"Identifying data by a hash of its content rather than its path, so copies dedupe and identity survives renames."},
+{c:"定义",q:"snapshot manifest 是什么？为什么 run 只读它？",
+ zh:"某一时刻冻结的、不可变的 asset ID + 哈希清单（存在 Iceberg 这类表格式里）。run 只读它而不读桶里当前内容，所以每次运行都能复现，重跑结果一样。",
+ en:"An immutable list of asset IDs and hashes at a point in time; reading it makes every run reproducible."},
+{c:"定义",q:"租约（lease）是什么？",
+ zh:"worker 领一个 shard 时拿到的、有超时的占用权，要定期续租。worker 死了或节点被抢就停止续租，超时后 shard 自动回到队列，不需要任何人通知。",
+ en:"A time-limited claim on a shard that the worker keeps renewing; when renewal stops, the shard returns to the queue."},
+{c:"定义",q:"隔离表（quarantine）和毒 shard（poison shard）分别是什么？",
+ zh:"隔离表：坏输入（解码失败、采样率不对等）连同原因放进去，不让一个坏文件拖垮整个 shard。\n毒 shard：因为里面某个坏文件而反复失败的 shard。次数封顶后二分重试，把坏文件隔离出去。",
+ en:"Quarantine holds bad inputs with a reason; a poison shard keeps failing because of one bad asset and gets split until it's isolated."},
+{c:"定义",q:"Kueue 是什么？",
+ zh:"Kubernetes 上的作业排队层：给每个团队保底 GPU 配额，别人空闲时可以借用，并按优先级决定谁先跑。",
+ en:"A Kubernetes job-queueing layer that gives teams guaranteed quotas, lets them borrow idle capacity, and orders work by priority."},
+{c:"定义",q:"tombstone（墓碑）是什么？",
+ zh:"删除后在 catalog 里留下的标记：这个内容哈希已被要求删除。同样的内容再出现在来源里时，摄取直接跳过，不会悄悄重新处理。",
+ en:"A catalog marker that a content hash was deleted, so ingestion skips it if it reappears."}
+]
+
+const LS = "mmplat_cards_v1";
+let store = {}; // id -> {k:knownCount,a:againCount}
+try { store = JSON.parse(localStorage.getItem(LS) || "{}") || {}; } catch(e) { store = {}; }
+CARDS.forEach((c,i)=>c.id="c"+i);
+const cats = ["全部", ...new Set(CARDS.map(c=>c.c))];
+let cat = "全部", queue = [], done = 0, total = 0, flipped = false;
+
+function save(){ try { localStorage.setItem(LS, JSON.stringify(store)); } catch(e) {} }
+function shuffle(a){ for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];} return a; }
+function esc(s){ return s.replace(/[&<>]/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[m])); }
+
+function start(){
+  const pool = CARDS.filter(c=>cat==="全部"||c.c===cat);
+  // 没会过的、错得多的排前面，同档内打乱
+  queue = shuffle(pool.slice()).sort((x,y)=>{
+    const sx=store[x.id]||{k:0,a:0}, sy=store[y.id]||{k:0,a:0};
+    return (sx.k - sx.a) - (sy.k - sy.a);
+  });
+  done = 0; total = queue.length; render();
+}
+
+function renderChips(){
+  const el = document.getElementById("chips"); el.innerHTML = "";
+  cats.forEach(name=>{
+    const n = name==="全部"?CARDS.length:CARDS.filter(c=>c.c===name).length;
+    const b = document.createElement("button");
+    b.className="chip"; b.textContent=`${name} ${n}`;
+    b.setAttribute("aria-pressed", String(name===cat));
+    b.onclick=()=>{cat=name; renderChips(); start();};
+    el.appendChild(b);
+  });
+}
+
+function render(){
+  flipped = false;
+  const stage = document.getElementById("stage");
+  const mastered = CARDS.filter(c=>(store[c.id]||{}).k>0).length;
+  document.getElementById("mastery").textContent = `累计会过 ${mastered}/${CARDS.length}`;
+  document.getElementById("count").textContent = queue.length ? `本轮剩 ${queue.length} 张` : "";
+  document.getElementById("progbar").style.width = total ? (done/total*100)+"%" : "0";
+  const again = document.getElementById("again"), know = document.getElementById("know");
+  again.disabled = know.disabled = true;
+  if(!queue.length){
+    stage.innerHTML = `<div class="card done"><b>这一轮过完了</b>点「打乱重来」再刷一遍，或换个分类。</div>`;
+    return;
+  }
+  const c = queue[0];
+  stage.innerHTML = `<div class="card" id="card" role="button" tabindex="0">
+      <span class="cat">${esc(c.c)}</span>
+      <p class="q">${esc(c.q)}</p>${c.qen?`<p class="qen">${esc(c.qen)}</p>`:""}
+      <div class="hint">先自己说一遍，再点开看答案</div>
+      <div class="ans"><p class="zh">${esc(c.zh)}</p><p class="en">${esc(c.en)}</p></div>
+    </div>`;
+  document.getElementById("card").onclick = flip;
+}
+
+function flip(){
+  const card = document.getElementById("card"); if(!card) return;
+  flipped = !flipped; card.classList.toggle("flipped", flipped);
+  document.getElementById("again").disabled = document.getElementById("know").disabled = !flipped;
+}
+
+function grade(ok){
+  if(!queue.length || !flipped) return;
+  const c = queue.shift(); const s = store[c.id] || {k:0,a:0};
+  if(ok){ s.k++; done++; }
+  else { s.a++; queue.splice(Math.min(3, queue.length), 0, c); }
+  store[c.id] = s; save(); render();
+}
+
+document.getElementById("again").onclick=()=>grade(false);
+document.getElementById("know").onclick=()=>grade(true);
+document.getElementById("shuffle").onclick=start;
+document.getElementById("reset").onclick=()=>{ store={}; save(); start(); };
+document.addEventListener("keydown",e=>{
+  if(e.key===" "||e.key==="Enter"){ e.preventDefault(); flip(); }
+  else if(e.key==="1") grade(false);
+  else if(e.key==="2") grade(true);
+});
+renderChips(); start();
+</script>
+
+</html>
