@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>CRM 特征翻翻卡</title>
+<meta name="claude:search" content="A flashcard deck for practicing one system design interview question: a real-time feature pipeline for CRM activity events built on Kafka and Apache Beam. Tap a card to flip it, then mark it as known or to review again; cards cover capacity estimates, requirements, design choices, deep dives, follow-up questions and definitions. Bilingual Chinese and English answers, like Anki-style spaced practice.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@600&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+  --bg:light-dark(#ffffff,#0b1726); --card:light-dark(#ffffff,#13233a); --ink:light-dark(#10223a,#e8eef6);
+  --mute:light-dark(#566479,#9fb0c6); --line:light-dark(#d9e3ee,#22364f); --chip:light-dark(#eef4fa,#172a44);
+  --sky:#4fb3e8; --accent:light-dark(#1f7fb8,#7cc8f0); --good:light-dark(#10223a,#e8eef6); --again:#ff7a1a;}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);overflow-x:clip;
+  font:16px/1.55 Inter,-apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",sans-serif}
+header{background:var(--sky);color:#10223a;margin-top:calc(-1*env(safe-area-inset-top,0px));
+  padding-top:calc(env(safe-area-inset-top,0px) + 28px);padding-bottom:22px;
+  padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+header div,.wrap{max-width:680px;margin:0 auto}
+.wrap{padding-block:16px calc(28px + env(safe-area-inset-bottom,0px));
+  padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+header h1{font:600 clamp(28px,6vw,40px)/1.08 Outfit,Inter,sans-serif;margin:0 0 8px}
+header p{margin:0;font-size:14px;max-width:60ch}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin:14px 0 10px}
+.chip{border:1px solid var(--line);background:var(--chip);color:var(--ink);border-radius:999px;
+  padding:8px 13px;min-height:40px;font:14px Inter,sans-serif;cursor:pointer}
+.chip[aria-pressed="true"]{background:var(--ink);border-color:var(--ink);color:var(--bg)}
+button:focus-visible,.card:focus-visible,.tools a:focus-visible{outline:3px solid var(--again);outline-offset:2px}
+.bar{display:flex;justify-content:space-between;align-items:center;font-size:13px;color:var(--mute);margin-bottom:8px}
+.prog{height:4px;background:var(--line);border-radius:4px;overflow:hidden;margin-bottom:12px}
+.prog i{display:block;height:100%;background:var(--good);width:0;transition:width .25s}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px 18px;
+  min-height:300px;cursor:pointer;box-shadow:0 1px 2px rgba(0,0,0,.04)}
+.cat{display:inline-block;font-size:12px;color:var(--accent);margin-bottom:10px;letter-spacing:.02em}
+.q{font-size:19px;font-weight:600;margin:0 0 6px}
+.qen{color:var(--mute);font-size:14px;font-style:italic;margin:0}
+.hint{color:var(--mute);font-size:13px;margin-top:22px}
+.ans{display:none;border-top:1px dashed var(--line);margin-top:16px;padding-top:14px}
+.card.flipped .ans{display:block}
+.card.flipped .hint{display:none}
+.ans .zh{margin:0 0 10px;white-space:pre-line}
+.ans .en{margin:0;padding:10px 12px;border-left:3px solid var(--accent);background:var(--chip);
+  border-radius:6px;font-size:15px;white-space:pre-line}
+.ans .en::before{content:"Say: ";font-weight:600;color:var(--accent)}
+.btns{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}
+button.g{border:0;border-radius:12px;padding:14px;font-size:16px;font-weight:600;color:#fff;cursor:pointer}
+button.again{background:var(--again);color:#10223a} button.know{background:var(--good);color:var(--bg)}
+button.g:disabled{opacity:.35;cursor:default}
+.tools{display:flex;gap:14px;justify-content:center;margin-top:16px;font-size:13px}
+.tools a{color:var(--mute);cursor:pointer;text-decoration:underline}
+.done{text-align:center;padding:50px 10px;color:var(--mute)}
+.done b{display:block;color:var(--ink);font-size:20px;margin-bottom:6px}
+kbd{font:12px ui-monospace,Menlo,monospace;border:1px solid var(--line);border-radius:4px;padding:0 4px}
+@media (prefers-reduced-motion:reduce){.prog i{transition:none}}
+</style>
+<header><div>
+  <h1>每天 200 GB 的 CRM 实时特征流水线</h1>
+  <p>系统设计题的翻翻卡，场景是假设的，数字也都是面试时口头说的假设。先自己说一遍再翻面；点「再来」几张后会再出现，点「会了」这一轮就不再出现。</p>
+</div></header>
+<div class="wrap">
+  <div class="chips" id="chips"></div>
+  <div class="bar"><span id="count"></span><span id="mastery"></span></div>
+  <div class="prog"><i id="progbar"></i></div>
+  <div id="stage"></div>
+  <div class="btns">
+    <button class="g again" id="again" disabled>再来</button>
+    <button class="g know" id="know" disabled>会了</button>
+  </div>
+  <div class="tools">
+    <a id="shuffle">打乱重来</a><a id="reset">清空记录</a>
+    <span style="color:var(--mute)"><kbd>空格</kbd> 翻面 · <kbd>1</kbd> 再来 · <kbd>2</kbd> 会了</span>
+  </div>
+</div>
+<script>
+const CARDS = [
+// ───── 估算 ─────
+{c:"估算",q:"每天 200 GB、每条约 2 KB：一天多少条事件？平均每秒多少？",
+ zh:"200 GB ÷ 2 KB = 1 亿条/天。\n1 亿 ÷ 86,400 秒 ≈ 1,157 条/秒，约 2.3 MB/秒。",
+ en:"That's about 100 million events a day, roughly 1,200 events per second on average."},
+{c:"估算",q:"峰值怎么估？是多少？说明了什么？",
+ zh:"假设峰值是平均的 5 倍：约 5,800 条/秒，约 12 MB/秒。\n这个量 Kafka 很轻松，所以难点不在吞吐，而在只算一次、倾斜和补算。",
+ en:"Assuming peak is 5x average, about 5,800 events per second, or 12 MB per second. That's modest for Kafka, so throughput isn't the hard part."},
+{c:"估算",q:"20 TB 历史数据等于多少天？存成 Parquet 大概多大？",
+ zh:"20 TB ÷ 200 GB/天 = 100 天。\n按 4–5 倍压缩假设，Parquet 约 4–5 TB。",
+ en:"Twenty terabytes is about 100 days of raw data, and roughly 4 to 5 terabytes as Parquet."},
+{c:"估算",q:"补算一周：多大？按 500 MB/秒要多久？",
+ zh:"7 × 200 GB = 1.4 TB。\n1.4 TB ÷ 500 MB/秒 ≈ 2,800 秒 ≈ 47 分钟。",
+ en:"One week is 1.4 terabytes. At 500 megabytes per second, that's about 47 minutes."},
+{c:"估算",q:"补算一天、一个月、全量各要多久？（500 MB/秒）",
+ zh:"1 天 0.2 TB ≈ 7 分钟\n30 天 6 TB ≈ 3.3 小时\n全量 20 TB ≈ 11 小时",
+ en:"A day is about 7 minutes, a month about 3.3 hours, and a full 20-terabyte backfill about 11 hours."},
+{c:"估算",q:"500 MB/秒的补算吞吐需要多少 worker？",
+ zh:"假设每个 worker 约 25 MB/秒 → 约 20 个。\n1 GB/秒就约 40 个。",
+ en:"If each worker handles about 25 megabytes per second, that's around 20 workers."},
+{c:"估算",q:"理论耗时漏算了哪些东西？口头怎么说？",
+ zh:"漏了 shuffle、倾斜、worker 启动、写库、重试。\n说「理论值约 47 分钟，实际我会按 1.5–2 倍预留」。",
+ en:"In theory about 47 minutes, but with shuffle, skew, worker startup and retries, I'd budget 1.5 to 2 times that."},
+{c:"估算",q:"Kafka 分区数怎么定？为什么是 48？",
+ zh:"峰值 5,800 ÷ 每个消费线程约 1,000 条/秒 ≈ 6 个就够峰值。\n要留追积压和增长的余量，而且分区以后不好加（一加 key 落的分区就变了）→ 起步 48，约 8 倍余量，也好均分。",
+ en:"Six partitions would cover peak, but partitions are hard to add later, so I'd start with 48 for catch-up and growth headroom."},
+{c:"估算",q:"Kafka 保留 7 天占多少空间？为什么保留 7 天？",
+ zh:"7 × 200 GB = 1.4 TB，三副本约 4.2 TB（未压缩）。\n保留 7 天是为了作业出 bug 时能重放一周。",
+ en:"Seven days is 1.4 terabytes, about 4 terabytes with three replicas, so we can replay a week if the job has a bug."},
+{c:"估算",q:"线上特征库大概多大？",
+ zh:"假设 5,000 万活跃联系人 × 每人约 500 字节 ≈ 25 GB，很小。",
+ en:"About 50 million contacts at 500 bytes each, so roughly 25 gigabytes."},
+{c:"估算",q:"线上 QPS 和 Kafka 写入事件数是一回事吗？",
+ zh:"不是。QPS 是推荐服务读特征的请求数；事件数是写进 Kafka 的活动事件。两个数分开说，别混。",
+ en:"No. Serving QPS is feature reads; ingestion is events written to Kafka. They're different numbers."},
+
+// ───── 需求 / 实体 / 接口 ─────
+{c:"需求",q:"三条功能需求是什么？",
+ zh:"① 从多个生产者摄取事件，落一份去重后的干净数据\n② 持续计算每个联系人的特征，低延迟提供最新值\n③ 对任意历史时间段补算，并产出按时间点正确的训练数据",
+ en:"Ingest and deduplicate events, compute and serve fresh per-contact features, and backfill any date range with point-in-time-correct training data."},
+{c:"需求",q:"明确不做什么（out of scope）？",
+ zh:"推荐模型和训练本身、上游业务库、界面、全公司通用的 feature store。只管 activity 这一类特征。",
+ en:"The model and training, the producers' databases, the UI, and a company-wide feature store are out of scope."},
+{c:"需求",q:"五条非功能需求？",
+ zh:"① 新鲜度：p95 两分钟内\n② 正确性：每条事件只算一次\n③ 规模：200 GB/天，约 20 TB 历史\n④ 补算：一周约一小时，不影响实时\n⑤ 一致性：线上线下特征一致",
+ en:"Two-minute p95 freshness, exactly-once counting, 200 GB a day with 20 TB of history, one-hour weekly backfills, and online-offline consistency."},
+{c:"需求",q:"核心实体有哪些？（只报名字）",
+ zh:"Activity event、Contact、Tenant、Feature definition（带版本）、Feature value、Backfill run。",
+ en:"Activity event, contact, tenant, feature definition, feature value, and backfill run."},
+{c:"需求",q:"生产者契约里每条事件必须带什么？哪个字段最关键？",
+ zh:"event_id、tenant_id、contact_id、event_type、event_time、payload，schema 登记在 schema registry。\n最关键是 event_id，靠它去重。",
+ en:"Every event carries an event ID, tenant, contact, type, event time and payload. The event ID is what makes dedup possible."},
+{c:"需求",q:"对外有哪几个接口？",
+ zh:"GetFeatures：线上按 tenant + contacts 查最新值和计算时间。\nGetTrainingFeatures：按每条标签的时间点返回当时的特征。\nStartBackfill / GetBackfill：带特征版本、时间范围、幂等键。",
+ en:"GetFeatures for serving, GetTrainingFeatures for point-in-time training data, and StartBackfill with an idempotency key."},
+{c:"需求",q:"一条「打开邮件」事件从头到尾怎么走？",
+ zh:"邮件服务按 contact_id 发到 Kafka → Beam 流作业校验 schema、按 event_id 去重、补租户配置 → 更新该联系人的窗口聚合 → 写线上特征库。\n同时另一路存成 GCS 上按日期分区的 Parquet，供训练和补算。",
+ en:"Kafka, then a streaming Beam job that validates, dedups and enriches, updates the contact's windowed aggregates, and writes the online store, while another path archives Parquet to GCS."},
+
+// ───── 架构选择 ─────
+{c:"架构",q:"摄取的 Bad / Good / Great？",
+ zh:"Bad：生产者直接写库，没法重放。\nGood：Kafka 做缓冲。\nGreat：Kafka + schema registry + 强制 event_id + 保留 7 天可重放。",
+ en:"Great is Kafka with a schema registry, a required event ID, and seven days of retention for replay."},
+{c:"架构",q:"Kafka 为什么按 contact_id 分区，而不是 tenant_id？",
+ zh:"租户大小差太多，一个大客户会压垮一个分区和它的消费者。\n特征是按联系人算的，按 contact_id 分既保住同一联系人的顺序，负载又均匀。",
+ en:"Tenant sizes are very uneven, so one big tenant becomes a hot partition. Contact ID keeps the ordering we need and spreads load."},
+{c:"架构",q:"特征计算的 Bad / Good / Great？",
+ zh:"Bad：每晚批量，特征晚一天。\nGood：每来一条从头重算该联系人，对但读太多历史。\nGreat：增量——按联系人维护状态 + 事件时间滑动窗口 + combine 只传部分聚合，只更新受影响的联系人。",
+ en:"Great is incremental: per-contact state, event-time sliding windows, and combiners, so each event touches only one contact."},
+{c:"架构",q:"线上特征存哪？怎么写？",
+ zh:"低延迟 KV：Bigtable 或 Redis，key = tenant + contact。\n写法是 upsert，写两次结果一样。",
+ en:"A low-latency key-value store like Bigtable or Redis, keyed by tenant and contact, written with upserts."},
+{c:"架构",q:"历史数据怎么存？BigQuery 用原生表还是外部表？",
+ zh:"GCS 上 Parquet，按 event_date 分区、按 tenant 排序。\n偶尔查用外部表 / BigLake；常查导成原生表，按日期分区、按 tenant + contact 聚簇；看板再加物化视图。",
+ en:"Parquet in GCS partitioned by date. External tables for occasional queries; native tables partitioned and clustered for repeated ones."},
+{c:"架构",q:"补算为什么复用同一套 Beam 代码？",
+ zh:"流模式读 Kafka、批模式读 GCS，变换是同一份。线上线下特征一致就靠这个。",
+ en:"Streaming and batch share the same transforms, and that one codebase keeps online and offline features consistent."},
+
+// ───── 深挖 ─────
+{c:"深挖",q:"重复事件从哪来？怎么做到每条只算一次？",
+ zh:"来源：生产者重试、我们自己的作业重启。\n① event_id 去重，状态 24 小时过期\n② Dataflow 把状态和 Kafka offset 一起做检查点\n③ 写库用 upsert，写两次也一样（幂等）",
+ en:"Dedup on event ID with 24-hour state, checkpoint state together with offsets, and make sink writes idempotent upserts."},
+{c:"深挖",q:"要保证两分钟新鲜度，分开量哪三件事？",
+ zh:"① Kafka 消费延迟\n② watermark 落后多少（事件时间新鲜度）\n③ 线上库写入延迟\n分开量，因为各自对应不同的瓶颈。",
+ en:"I'd measure consumer lag, watermark age, and online-store write latency separately, because each points to a different bottleneck."},
+{c:"深挖",q:"迟到事件（比如手机离线后补传）怎么处理？",
+ zh:"事件时间窗口 + 约 1 小时的 allowed lateness。\n更晚的照样进 GCS，由夜间修正作业补，不为了等迟到的拖慢新鲜度。",
+ en:"Event-time windows with about an hour of allowed lateness; anything later is archived and fixed by the nightly correction job."},
+{c:"深挖",q:"倾斜是什么症状？四个对策？",
+ zh:"少数联系人（机器人、共享邮箱）事件量是正常的几千倍 → 一个 worker 累死，其他闲着，最后 10% 比前 90% 还慢。\n① 尽早过滤机器人\n② combine 开 hot key fanout\n③ 限制单个联系人的状态大小\n④ 批量补算靠动态再平衡，大文件切开",
+ en:"A few hot contacts make one worker grind. Filter bots, use hot-key fanout, cap per-key state, and rely on dynamic rebalancing."},
+{c:"深挖",q:"补算是三问合一：哪三问？怎么答？",
+ zh:"先复述：多大、多久、下游怎么知道。\n多大：只补受影响的日期分区，一周 1.4 TB。\n多久：500 MB/秒约 47 分钟。\n下游：校验后切换版本指针并通知。",
+ en:"Let me restate: how big, how long, and how downstream finds out. Then answer each one in order."},
+{c:"深挖",q:"补算怎么做到不影响线上？怎么回滚？",
+ zh:"单独批作业、单独配额，写进新版本的特征表，不碰线上表。\n核对条数和特征分布后再切版本指针；校验不过就不切，回滚零成本。",
+ en:"A separate batch job writes a new feature version; we only flip the pointer after validation, so rollback is free."},
+{c:"深挖",q:"线上线下一致怎么保证？",
+ zh:"① 流批共用一套变换\n② 训练数据按时间点 join，只取标签时刻之前的特征\n③ 抽样记录线上实际返回值，每天和线下重算比对，不一致率做成监控指标",
+ en:"One shared codebase, point-in-time joins, and daily comparison of sampled served values against offline recomputation."},
+{c:"深挖",q:"中级、高级、staff 分别要讲到哪？",
+ zh:"中级：整体形状对。\n高级：去重、迟到数据、倾斜、安全补算。\nstaff：再加特征版本发布、一致性监控、成本。",
+ en:"Mid-level gets the shape right; senior covers dedup, late data, skew and backfills; staff adds versioned rollout, monitoring and cost."},
+
+// ───── 追问 ─────
+{c:"追问",q:"补算时 Dataflow worker 被 OOM kill，怎么办？",
+ qen:"Your Dataflow workers get OOM-killed during a backfill.",
+ zh:"先看是什么占内存：\n大 side input → 改 join\n热点 key 状态太大 → fanout 或设上限\n减少每个 worker 的线程数，或换高内存机型\n大对象分批处理",
+ en:"First check what's big: switch large side inputs to joins, fan out hot keys, reduce threads per worker or use high-memory machines."},
+{c:"追问",q:"90% 用了 5 小时，最后 10% 又跑了 10 小时，只剩一两个 worker 在跑。为什么？怎么修？",
+ qen:"The last 10% takes longer than the first 90%.",
+ zh:"倾斜导致的拖尾。\n可切分输入靠动态再平衡；热点 key 用 fanout 或加盐再合并；大文件切开；读完加一步 Reshuffle 打散。",
+ en:"That's a straggler from skew. Use dynamic rebalancing, fan out or salt hot keys, split big files, and add a Reshuffle."},
+{c:"追问",q:"新文件怎么被存档 / 补算作业发现？",
+ qen:"How do new files get picked up?",
+ zh:"不靠 glob 扫桶。存档作业每个分区写完打成功标记，登记到 manifest 表；补算按 manifest 读，并记下完成了哪些分区，重跑自动跳过。",
+ en:"Not a glob. Each partition gets a success marker and a manifest entry, and backfills record finished partitions so reruns skip them."},
+{c:"追问",q:"为什么用 Parquet？",
+ qen:"Why Parquet?",
+ zh:"列式：只读需要的列；同列放一起压缩好；自带 schema 和列统计，能跳过整块数据。",
+ en:"It's columnar, compresses well, and stores schema and column statistics so engines can skip row groups."},
+{c:"追问",q:"一个 bug 让某个特征过去 30 天都偏大，怎么修？",
+ qen:"A bug inflated a feature for the last 30 days.",
+ zh:"先复述三问。修代码 → 只补这 30 天（约 6 TB，约 3.3 小时）写成新版本 → 校验条数和分布 → 切换版本指针 → 限速刷新线上最新值 → 通知模型方哪些训练集受影响。",
+ en:"Fix the logic, backfill just those 30 days into a new version, validate, flip the pointer, refresh online values at a limited rate, and notify model owners."},
+
+// ───── 定义 ─────
+{c:"定义",q:"feature（特征）一句话定义 + 例子",
+ zh:"从原始数据算出来、喂给模型的可量化输入。\n例：截至时间 T，该联系人近 7 天打开邮件的次数。",
+ en:"A measurable model input computed from raw data, like emails opened in the last seven days as of time T."},
+{c:"定义",q:"幂等（idempotent）一句话定义",
+ zh:"同一步跑两次，结果和跑一次一样。例：按 tenant + contact + feature 做 upsert。",
+ en:"Running the same step twice leaves the same result as running it once."},
+{c:"定义",q:"exactly-once 在这个设计里具体靠什么？",
+ zh:"三层合起来：event_id 去重 + 状态和 offset 一起做检查点 + 幂等写。单靠一层不够。",
+ en:"Dedup on event ID, checkpointed state and offsets, and idempotent writes together."},
+{c:"定义",q:"watermark 是什么？",
+ zh:"流处理系统对「事件时间已经推进到哪了」的估计。watermark 过了窗口末尾，窗口就可以出结果；它落后多少就是事件时间新鲜度。",
+ en:"The system's estimate of how far event time has progressed; when it passes a window's end, the window can fire."},
+{c:"定义",q:"point-in-time join 是什么？为什么要？",
+ zh:"给每条时间点为 T 的标签，只取 T 之前的特征值。不这样做，模型会学到「未来」的信息，线下指标虚高。",
+ en:"For each label at time T, use feature values as of T, never after, so the model doesn't learn from the future."},
+{c:"定义",q:"hot key fanout 是什么？",
+ zh:"热点 key 的聚合先拆给多个 worker 各算一部分，最后再合并，不让一个 worker 扛整个热点。",
+ en:"Spreading a hot key's partial aggregation across several workers before a final merge."}
+];
+
+const LS = "crmfeat_cards_v1";
+let store = {}; // id -> {k:knownCount,a:againCount}
+try { store = JSON.parse(localStorage.getItem(LS) || "{}") || {}; } catch(e) { store = {}; }
+CARDS.forEach((c,i)=>c.id="c"+i);
+const cats = ["全部", ...new Set(CARDS.map(c=>c.c))];
+let cat = "全部", queue = [], done = 0, total = 0, flipped = false;
+
+function save(){ try { localStorage.setItem(LS, JSON.stringify(store)); } catch(e) {} }
+function shuffle(a){ for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];} return a; }
+function esc(s){ return s.replace(/[&<>]/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[m])); }
+
+function start(){
+  const pool = CARDS.filter(c=>cat==="全部"||c.c===cat);
+  // 没会过的、错得多的排前面，同档内打乱
+  queue = shuffle(pool.slice()).sort((x,y)=>{
+    const sx=store[x.id]||{k:0,a:0}, sy=store[y.id]||{k:0,a:0};
+    return (sx.k - sx.a) - (sy.k - sy.a);
+  });
+  done = 0; total = queue.length; render();
+}
+
+function renderChips(){
+  const el = document.getElementById("chips"); el.innerHTML = "";
+  cats.forEach(name=>{
+    const n = name==="全部"?CARDS.length:CARDS.filter(c=>c.c===name).length;
+    const b = document.createElement("button");
+    b.className="chip"; b.textContent=`${name} ${n}`;
+    b.setAttribute("aria-pressed", String(name===cat));
+    b.onclick=()=>{cat=name; renderChips(); start();};
+    el.appendChild(b);
+  });
+}
+
+function render(){
+  flipped = false;
+  const stage = document.getElementById("stage");
+  const mastered = CARDS.filter(c=>(store[c.id]||{}).k>0).length;
+  document.getElementById("mastery").textContent = `累计会过 ${mastered}/${CARDS.length}`;
+  document.getElementById("count").textContent = queue.length ? `本轮剩 ${queue.length} 张` : "";
+  document.getElementById("progbar").style.width = total ? (done/total*100)+"%" : "0";
+  const again = document.getElementById("again"), know = document.getElementById("know");
+  again.disabled = know.disabled = true;
+  if(!queue.length){
+    stage.innerHTML = `<div class="card done"><b>这一轮过完了</b>点「打乱重来」再刷一遍，或换个分类。</div>`;
+    return;
+  }
+  const c = queue[0];
+  stage.innerHTML = `<div class="card" id="card" role="button" tabindex="0">
+      <span class="cat">${esc(c.c)}</span>
+      <p class="q">${esc(c.q)}</p>${c.qen?`<p class="qen">${esc(c.qen)}</p>`:""}
+      <div class="hint">先自己说一遍，再点开看答案</div>
+      <div class="ans"><p class="zh">${esc(c.zh)}</p><p class="en">${esc(c.en)}</p></div>
+    </div>`;
+  document.getElementById("card").onclick = flip;
+}
+
+function flip(){
+  const card = document.getElementById("card"); if(!card) return;
+  flipped = !flipped; card.classList.toggle("flipped", flipped);
+  document.getElementById("again").disabled = document.getElementById("know").disabled = !flipped;
+}
+
+function grade(ok){
+  if(!queue.length || !flipped) return;
+  const c = queue.shift(); const s = store[c.id] || {k:0,a:0};
+  if(ok){ s.k++; done++; }
+  else { s.a++; queue.splice(Math.min(3, queue.length), 0, c); }
+  store[c.id] = s; save(); render();
+}
+
+document.getElementById("again").onclick=()=>grade(false);
+document.getElementById("know").onclick=()=>grade(true);
+document.getElementById("shuffle").onclick=start;
+document.getElementById("reset").onclick=()=>{ store={}; save(); start(); };
+document.addEventListener("keydown",e=>{
+  if(e.key===" "||e.key==="Enter"){ e.preventDefault(); flip(); }
+  else if(e.key==="1") grade(false);
+  else if(e.key==="2") grade(true);
+});
+renderChips(); start();
+</script>
+
+</html>
