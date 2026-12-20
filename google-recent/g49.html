@@ -1,0 +1,535 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 49 题 · 航班预订统计（差分数组）</title>
+<meta name="claude:search" content="一个讲解 Corporate Flight Bookings（LC 1109，航班预订统计）的交互动画页，Google Senior FDE fast track coding 轮原帖题。动画跑真实代码：每条预订只在 diff[first − 1] 加、在 diff[last] 减，数组开 n + 1 格给 last = n 当哨兵，最后一遍前缀和还原每个航班的座位数。追问场景用树状数组存差分，支持预订、取消、查询交替来。页面有暴力 / 差分 / 树状数组的时空对比、规模滑块、操作代价表、不变量证明、易错实跑和 UML。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=ZCOOL+KuaiLe&family=Noto+Sans+SC:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0e1020);--ink:light-dark(#14142b,#f1f1fa);--mute:light-dark(#5b5b78,#a9a9c4);
+--sky:light-dark(#2b6fff,#4d86ff);--skyp:light-dark(#e8efff,#161c3a);--coral:light-dark(#ff4f6d,#ff6b85);--sun:#ffc93c;
+--card:light-dark(#f6f7fb,#171a30);--line:light-dark(#dcdff0,#2a2e4c);--good:light-dark(#0f9d6b,#34d399);--code:light-dark(#0f1226,#0a0c1a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Noto Sans SC",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"ZCOOL KuaiLe","Noto Sans SC",sans-serif;font-weight:400;line-height:1.1;margin:0 0 .4em}
+h1{font-size:clamp(32px,5vw,50px)}h2{font-size:clamp(26px,3.4vw,38px)}h3{font-size:22px}
+p{margin:.3em 0 .8em;max-width:70ch}
+.band{padding-block:clamp(28px,4vw,60px);padding-inline:max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.hero{background:var(--sky);color:#fff}
+.hero p{color:#eaf0ff;font-size:17px}
+.hero b{color:var(--sun)}
+pre,.scroll{overflow-x:auto}
+code,pre{font-family:"JetBrains Mono",ui-monospace,monospace}
+nav.scroll{display:flex;gap:8px;flex-wrap:nowrap;margin-top:14px}
+nav.scroll a{flex:none;color:#fff;background:rgba(255,255,255,.16);padding:8px 14px;border-radius:999px;text-decoration:none;font-size:14px}
+/* stage */
+.stage{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.25fr) minmax(0,1.15fr);gap:14px;margin-top:18px}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.codep{grid-column:1/-1}}
+@media(max-width:640px){.stage{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.panel h3{font-size:19px;margin-bottom:8px}
+.tree div{display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:8px;font-size:14px;transition:background .25s}
+.tree .sz{margin-left:auto;font:600 13px "JetBrains Mono",monospace;padding:1px 7px;border-radius:999px;background:var(--card)}
+.tree .cur{background:var(--sun);color:#14142b}
+.tree .inheap .sz{background:var(--sky);color:#fff}
+.tree .gone{opacity:.45;text-decoration:line-through}
+.tree .queued{outline:2px dashed var(--sky)}
+.q{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;min-height:30px}
+.q span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:2px 8px}
+.qlab{font-size:13px;color:var(--mute);margin-top:10px}
+svg text{font-family:"JetBrains Mono",monospace}
+#heap{width:100%;height:300px;display:block}
+.incoming{display:flex;align-items:center;gap:10px;min-height:46px;font-size:15px}
+.chip{font:600 14px "JetBrains Mono",monospace;padding:6px 12px;border-radius:12px;background:var(--coral);color:#fff}
+.chip.ok{background:var(--good)}.chip.no{background:var(--mute)}
+.codep pre{margin:0;background:var(--code);color:#dfe3ff;border-radius:12px;padding:10px 0;font-size:12.5px;line-height:1.55;max-height:430px}
+.codep .ln{display:block;padding:0 12px;white-space:pre}
+.codep .ln.hl{background:rgba(255,201,60,.28);box-shadow:inset 4px 0 0 var(--sun)}
+.codep .cm{color:#8f97c9}
+.say{grid-column:1/-1;display:grid;grid-template-columns:auto minmax(0,1fr);gap:14px;align-items:center}
+.bubble{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px 18px;font-size:17px;position:relative;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.bubble:before{content:"";position:absolute;left:-12px;top:22px;border:8px solid transparent;border-right:12px solid var(--bg)}
+.ctl{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button,select{font:600 16px "Noto Sans SC",sans-serif;min-height:44px;padding:0 18px;border-radius:12px;border:0;background:#fff;color:#14142b;cursor:pointer}
+button.main{background:var(--sun)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--sun);outline-offset:2px}
+.stats{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}
+.stats span{background:rgba(255,255,255,.16);padding:6px 12px;border-radius:10px;font-size:14px}
+.stats b{font:600 16px "JetBrains Mono",monospace;color:var(--sun)}
+.prog{flex:1 1 160px;height:8px;background:rgba(255,255,255,.25);border-radius:9px;overflow:hidden}
+.prog i{display:block;height:100%;background:var(--sun);width:0}
+/* sections */
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}
+@media(max-width:760px){.two{grid-template-columns:minmax(0,1fr)}}
+.box{background:var(--card);border-radius:18px;padding:18px}
+.box.win{box-shadow:inset 0 0 0 3px var(--good)}
+.box.lose{box-shadow:inset 0 0 0 3px var(--coral)}
+.tag{display:inline-block;font-size:13px;font-weight:800;padding:2px 10px;border-radius:999px;color:#fff;background:var(--good);margin-bottom:8px}
+.box.lose .tag{background:var(--coral)}
+ol,ul{padding-left:1.3em;margin:.3em 0}li{margin:.25em 0}
+.bars .row{display:grid;grid-template-columns:7.5em minmax(0,1fr) 9em;gap:10px;align-items:center;margin:8px 0;font-size:15px}
+.bars .bar{height:22px;border-radius:7px;background:var(--sky);transition:width .3s}
+.bars .bar.c{background:var(--coral)}.bars .bar.g{background:var(--good)}
+.bars .v{font:13px "JetBrains Mono",monospace;color:var(--mute);text-align:right}
+.sl{display:grid;grid-template-columns:7.5em minmax(0,1fr) 6em;gap:10px;align-items:center;margin:10px 0}
+input[type=range]{width:100%;accent-color:var(--sky);height:32px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:800}
+td code{font-size:13px;background:var(--card);padding:1px 6px;border-radius:6px}
+.big{font:600 15px "JetBrains Mono",monospace;color:var(--sky)}
+.mermaid{background:var(--card);border-radius:18px;padding:14px;overflow-x:auto}
+.full pre{background:var(--code);color:#dfe3ff;border-radius:14px;padding:16px;font-size:13px;line-height:1.55;max-height:640px}
+.copy{float:right;margin-bottom:8px}
+.note{font-size:13px;color:var(--mute)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:800}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* Python 高亮配色（深色代码底，两种主题都用同一套） */
+pre .kw{color:#c792ea}pre .bi{color:#82aaff}pre .fn{color:#ffcb6b;font-weight:600}pre .ca{color:#89ddff}
+pre .st{color:#c3e88d}pre .nu{color:#f78c6c}pre .dc{color:#f07178}pre .cm{color:#8f97c9;font-style:italic}
+pre .red{display:block;background:rgba(255,80,80,.16);box-shadow:inset 3px 0 #ff5a5a}
+code,pre{font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0}
+.copyrow{display:flex;gap:8px;margin:0 0 10px}
+
+/* ---- 通用视图 ---- */
+.stage{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr)}}
+.views{display:grid;gap:14px;align-content:start}
+.views.two-col{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+@media(max-width:640px){.views.two-col{grid-template-columns:minmax(0,1fr)}}
+.panel.wide{grid-column:1/-1}
+.panel .note{margin-top:6px}
+.vw svg{width:100%;display:block}
+.arr{display:flex;flex-wrap:wrap;gap:6px 4px}
+.arr .c{display:flex;flex-direction:column;align-items:center;min-width:42px}
+.arr .v{min-width:42px;min-height:40px;padding:0 8px;display:grid;place-items:center;border-radius:10px;background:var(--card);border:2px solid var(--line);font:600 15px "JetBrains Mono",monospace;transition:background .2s}
+.arr .i{font:11px "JetBrains Mono",monospace;color:var(--mute)}
+.arr .p{font:600 11px "Noto Sans SC",sans-serif;color:var(--coral);min-height:15px;text-align:center;line-height:1.2}
+.grid{border-collapse:separate;border-spacing:4px;width:auto}
+.grid td,.grid th{padding:0;border:0;text-align:center;font:600 14px "JetBrains Mono",monospace}
+.grid td>div{min-width:38px;height:38px;padding:0 4px;display:grid;place-items:center;border-radius:9px;background:var(--card);border:2px solid var(--line);transition:background .2s}
+.grid th{font:11px "JetBrains Mono",monospace;color:var(--mute);font-weight:400;padding:0 4px}
+.kv{width:100%;font-size:14px}
+.kv td,.kv th{padding:6px 8px}
+.kv td:first-child{font:600 13px "JetBrains Mono",monospace}
+.kv tr.cur td{background:var(--sun);color:#14142b}
+.kv tr.ok td{background:color-mix(in srgb,var(--good) 22%,transparent)}
+.kv tr.bad td{background:color-mix(in srgb,var(--coral) 22%,transparent)}
+.kv tr.dim td{opacity:.45}
+.lst{display:flex;flex-wrap:wrap;gap:6px;min-height:30px}
+.lst span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:3px 9px;border:2px solid transparent}
+.lst.vert{flex-direction:column;align-items:stretch}
+.ivs .row{display:grid;grid-template-columns:6.5em minmax(0,1fr);gap:8px;align-items:center;margin:5px 0;font-size:13px}
+.ivs .lane{position:relative;height:24px;background:var(--card);border-radius:7px}
+.ivs .b{position:absolute;top:2px;bottom:2px;border-radius:6px;background:var(--sky);color:#fff;font:600 11px "JetBrains Mono",monospace;display:grid;place-items:center;overflow:hidden;white-space:nowrap}
+.ivs .cursor{position:absolute;top:-4px;bottom:-4px;width:3px;background:var(--coral);border-radius:2px}
+.ivs .axis{display:flex;justify-content:space-between;font:11px "JetBrains Mono",monospace;color:var(--mute);margin-left:calc(6.5em + 8px)}
+.txt{font-size:15px}
+/* 标记颜色 */
+.cur{--mk:var(--sun)}.ok{--mk:var(--good)}.bad{--mk:var(--coral)}.done{--mk:var(--sky)}.sel{--mk:#a78bfa}
+.arr .cur .v,.arr .ok .v,.arr .bad .v,.arr .done .v,.arr .sel .v,.grid td>div.cur,.grid td>div.ok,.grid td>div.bad,.grid td>div.done,.grid td>div.sel,.lst span.cur,.lst span.ok,.lst span.bad,.lst span.done,.lst span.sel{background:var(--mk);border-color:var(--mk);color:#14142b}
+.arr .done .v,.grid td>div.done,.lst span.done,.ivs .b.done{color:#fff}
+.arr .hi .v,.grid td>div.hi,.lst span.hi{border-color:var(--coral);box-shadow:0 0 0 3px color-mix(in srgb,var(--coral) 35%,transparent)}
+.arr .dim,.grid td>div.dim,.lst span.dim{opacity:.4}
+.ivs .b.ok{background:var(--good)}.ivs .b.bad{background:var(--coral)}.ivs .b.cur{background:var(--sun);color:#14142b}.ivs .b.dim{opacity:.35}.ivs .b.sel{background:#a78bfa}
+.scenes{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.scenes button{background:rgba(255,255,255,.16);color:#fff}
+.scenes button[aria-pressed=true]{background:#fff;color:#14142b}
+.fnname{font:600 12px "JetBrains Mono",monospace;color:var(--mute);margin:-4px 0 6px}
+.extra{max-width:900px}
+.codep pre{position:relative}
+.und{background:var(--bg);color:var(--ink);border-radius:22px;padding:18px 20px;margin:16px 0 18px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.und h2{margin:0 0 8px;font-size:22px}.und h3{margin:16px 0 8px;font-size:17px}
+.und p,.und li{color:var(--ink);font-size:15.5px;line-height:1.7}.und p{margin:4px 0}
+.und .io{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:12px;align-items:center;margin:8px 0}
+.und .io .side{background:var(--card);border-radius:14px;padding:10px 12px;min-width:0}
+.und .io .side h4{margin:0 0 6px;font-size:13px;color:var(--mute);letter-spacing:.04em}
+.und .io .arrow{font-size:28px;font-weight:700;color:var(--sky)}
+.und .io .lab{font-size:12.5px;color:var(--mute);margin:6px 0 2px}
+.und .why{background:color-mix(in srgb,var(--sun) 22%,transparent);border-radius:12px;padding:8px 12px;margin:6px 0 4px}
+.und table.rules{width:100%;border-collapse:collapse;font-size:14.5px}.und table.rules td{border-top:1px solid var(--line);padding:7px 6px;vertical-align:top}
+.und table.rules td:first-child{width:46%;font-weight:600}
+@media(max-width:640px){.und .io{grid-template-columns:minmax(0,1fr)}.und .io .arrow{transform:rotate(90deg);justify-self:center}.und table.rules td{display:block;width:auto!important}}
+.codep .card{background:var(--bg);color:var(--ink);border-radius:12px;padding:12px 14px;font-size:14px;line-height:1.7;max-height:430px;overflow:auto}
+.codep .card p{margin:4px 0;color:var(--ink)}
+.und b,.codep .card b{color:var(--ink);background:color-mix(in srgb,var(--sun) 45%,transparent);padding:0 3px;border-radius:4px}
+td code{overflow-wrap:anywhere;word-break:break-all}
+.kv tr.sel td{background:color-mix(in srgb,#a78bfa 30%,transparent)}
+.kv tr.done td{background:color-mix(in srgb,var(--sky) 25%,transparent)}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<section class="band hero" id="top">
+<div class="wrap">
+<h1 id="h1">第 49 题 · 航班预订统计（差分数组）</h1>
+<p id="lead"></p>
+<div class="und" id="und" hidden></div>
+<nav class="scroll" id="nav"></nav>
+<div class="scenes" id="scenes"></div>
+<div class="stage" id="stage">
+  <div class="views" id="views"></div>
+  <div class="panel codep">
+    <h3 id="codeT">正在执行哪一行</h3>
+    <div class="fnname" id="fn"></div>
+    <pre id="code"></pre>
+    <div class="card" id="card" hidden></div>
+  </div>
+  <div class="say">
+    <svg width="74" height="84" viewBox="0 0 74 84" aria-hidden="true">
+      <ellipse cx="37" cy="80" rx="22" ry="4" fill="rgba(0,0,0,.18)"/>
+      <path d="M14 70 Q37 46 60 70 Z" fill="#ff4f6d"/>
+      <circle cx="37" cy="36" r="24" fill="#ffe1cf"/>
+      <path d="M13 34 Q14 10 37 9 Q61 10 61 34 Q52 22 37 24 Q22 22 13 34Z" fill="#2a2350"/>
+      <path d="M24 8 L30 0 L37 7 L44 0 L50 8 Z" fill="#ffc93c"/>
+      <circle cx="28" cy="38" r="4.5" fill="#2a2350"/><circle cx="46" cy="38" r="4.5" fill="#2a2350"/>
+      <circle cx="29.5" cy="36.5" r="1.6" fill="#fff"/><circle cx="47.5" cy="36.5" r="1.6" fill="#fff"/>
+      <ellipse cx="22" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/><ellipse cx="52" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/>
+      <path d="M32 48 Q37 52 42 48" stroke="#2a2350" stroke-width="2" fill="none" stroke-linecap="round"/>
+    </svg>
+    <div class="bubble" id="say">点「下一步」开始。</div>
+  </div>
+  <div class="ctl">
+    <button id="prev">上一步</button>
+    <button id="next" class="main">下一步</button>
+    <button id="play">自动播放</button>
+    <select id="speed" aria-label="播放速度"><option value="1700">慢</option><option value="1050" selected>中</option><option value="550">快</option></select>
+    <button id="reset">重来</button>
+    <div class="prog" aria-hidden="true"><i id="bar"></i></div>
+    <div class="stats" id="stats"></div>
+  </div>
+</div>
+</div>
+</section>
+
+<section class="band" id="why">
+<div class="wrap">
+<h2 id="whyT"></h2>
+<div id="whyI"></div>
+<div class="two" id="whyB"></div>
+</div>
+</section>
+
+<section class="band" id="scale">
+<div class="wrap">
+<h2 id="scT"></h2>
+<div id="scI"></div>
+<div id="scS"></div>
+<div id="scB"></div>
+<p class="note" id="scN"></p>
+</div>
+</section>
+
+<section class="band" id="ops" style="background:var(--skyp)">
+<div class="wrap">
+<h2 id="opT"></h2>
+<div id="opI"></div>
+<table class="stack"><thead id="opH"></thead><tbody id="opR"></tbody></table>
+</div>
+</section>
+
+<section class="band" id="cmp">
+<div class="wrap">
+<h2>各解法的优势和劣势</h2>
+<p>下表直接取自题解文件里的「解法对比」注释，和代码同一处维护。</p>
+<table class="stack">
+<thead><tr><th>做法</th><th>时间</th><th>空间</th><th>优势</th><th>劣势</th><th>什么时候选</th></tr></thead>
+<tbody id="cmpR"></tbody>
+</table>
+<p class="note" id="cmpN"></p>
+</div>
+</section>
+
+<div id="extra"></div>
+
+<section class="band" id="uml" style="background:var(--card)">
+<div class="wrap">
+<h2>UML 与流程图</h2>
+<div class="two" id="umlB"></div>
+</div>
+</section>
+
+<section class="band full" id="code-all">
+<div class="wrap">
+<h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
+<div class="copyrow"><button class="copy" id="copy">复制代码</button><button class="copy" id="copymd">复制 Markdown</button></div>
+<pre id="full"></pre>
+</div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<script>
+{
+/* 12-14 用户要求「我要高亮的」：Python 语法高亮。整段源码一次切 token（三引号字符串可跨行），再按行拆，
+   这样逐行渲染的代码框和完整代码共用同一套。返回每行一段 HTML。🔴 所在行整行加红底。 */
+function pyHL(src) {
+  const KW = 'False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case';
+  const BI = 'abs all any bool dict enumerate filter float frozenset getattr hasattr heapq int isinstance len list map max min next object print range repr reversed round self set sorted str sum super tuple type zip deque defaultdict Counter bisect_left bisect_right heappush heappop heapify heappushpop heapreplace cls';
+  const kw = new Set(KW.split(' ')), bi = new Set(BI.split(' '));
+  const re = /(#[^\n]*)|([rRbBuUfF]{0,2}(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'))|(@[\w.]+)|\b(\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)\b|([A-Za-z_]\w*)/g;
+  const out = []; let last = 0, m, prevWord = '';
+  const push = (cls, t) => out.push([cls, t]);
+  while ((m = re.exec(src))) {
+    if (m.index > last) push('', src.slice(last, m.index));
+    if (m[1]) push('cm', m[1]);
+    else if (m[2]) push('st', m[2]);
+    else if (m[3]) push('dc', m[3]);
+    else if (m[4]) push('nu', m[4]);
+    else {
+      const w = m[5];
+      if (prevWord === 'def' || prevWord === 'class') push('fn', w);
+      else if (kw.has(w)) push('kw', w);
+      else if (bi.has(w)) push('bi', w);
+      else if (src[re.lastIndex] === '(') push('ca', w);
+      else push('', w);
+      prevWord = w;
+      last = re.lastIndex; continue;
+    }
+    prevWord = '';
+    last = re.lastIndex;
+  }
+  if (last < src.length) push('', src.slice(last));
+  const e = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const lines = [''];
+  for (const [cls, t] of out) {
+    t.split('\n').forEach((piece, i) => {
+      if (i > 0) lines.push('');
+      if (piece) lines[lines.length - 1] += cls ? '<span class="' + cls + '">' + e(piece) + '</span>' : e(piece);
+    });
+  }
+  return lines;
+}
+
+const D = {"sol": "p_flight_bookings", "title": "第 49 题 · 航班预订统计（差分数组）", "search": "一个讲解 Corporate Flight Bookings（LC 1109，航班预订统计）的交互动画页，Google Senior FDE fast track coding 轮原帖题。动画跑真实代码：每条预订只在 diff[first − 1] 加、在 diff[last] 减，数组开 n + 1 格给 last = n 当哨兵，最后一遍前缀和还原每个航班的座位数。追问场景用树状数组存差分，支持预订、取消、查询交替来。页面有暴力 / 差分 / 树状数组的时空对比、规模滑块、操作代价表、不变量证明、易错实跑和 UML。", "lead": "骨架一句话：<b>差分数组：区间加只在起点 +seats、终点后一位 −seats，最后一遍前缀和还原<\/b>；1-based 的 last 正好是 0-based 的「下一位」，所以写 diff[last]，数组开 n + 1。下面的动画跑的是 Codex 写的真实代码，每一步都是执行时记录下来的。", "scenes": [{"name": "读题：手算样例 1", "kind": "read", "intro": "先不看代码，像人一样把样例 1 手算两遍：先一格格加，再只看「哪里变」。点「下一步」开始。", "panels": [{"id": "fl", "type": "array", "title": "航班 1..5 的座位数（绿 = 这一步加了的，红 = 这一步减了的）", "wide": true, "note": "格子上面的小字是航班号。"}, {"id": "bars", "type": "intervals", "title": "三条预订画成区间（横轴 0..5，每个航班占一格）", "wide": true, "note": "黄 = 正在看的预订，蓝 = 已经加过的，淡色 = 还没轮到。"}], "frames": [{"line": 0, "say": "先看清楚题目给了什么：<b>5 个航班<\/b>，编号 1..5；三条预订。每条 [first, last, seats] 的意思是：从航班 first 到 last（<b>两头都含<\/b>），<b>每个<\/b>航班都多订 seats 个座。问：每个航班一共订了多少座？", "stats": {"航班数 n": 5}, "views": {"fl": {"type": "array", "items": ["0", "0", "0", "0", "0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["航班1", "航班2", "航班3", "航班4", "航班5"]}, "bars": {"type": "intervals", "bars": [{"s": 0, "e": 2, "label": "预订 1", "text": "航班 1..2 每个 +10", "cls": "dim"}, {"s": 1, "e": 3, "label": "预订 2", "text": "航班 2..3 每个 +20", "cls": "dim"}, {"s": 1, "e": 5, "label": "预订 3", "text": "航班 2..5 每个 +25", "cls": "dim"}], "lo": 0, "hi_x": 5, "cursor": null}}}, {"line": 0, "say": "先摆 5 个空格子，航班 1..5 都是 0。注意题目的航班从 <b>1<\/b> 编号，答案数组从 <b>0<\/b> 开始：answer[0] 是航班 1。", "stats": {"航班数 n": 5}, "views": {"fl": {"type": "array", "items": ["0", "0", "0", "0", "0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["航班1", "航班2", "航班3", "航班4", "航班5"]}, "bars": {"type": "intervals", "bars": [{"s": 0, "e": 2, "label": "预订 1", "text": "航班 1..2 每个 +10", "cls": "dim"}, {"s": 1, "e": 3, "label": "预订 2", "text": "航班 2..3 每个 +20", "cls": "dim"}, {"s": 1, "e": 5, "label": "预订 3", "text": "航班 2..5 每个 +25", "cls": "dim"}], "lo": 0, "hi_x": 5, "cursor": null}}}, {"line": 0, "say": "预订 1：[1, 2, 10]。航班 1、2 各加 10。", "stats": {"已处理预订": 1}, "views": {"fl": {"type": "array", "items": ["10", "10", "0", "0", "0"], "hi": [], "marks": {"0": "ok", "1": "ok"}, "ptrs": {}, "labels": ["航班1", "航班2", "航班3", "航班4", "航班5"]}, "bars": {"type": "intervals", "bars": [{"s": 0, "e": 2, "label": "预订 1", "text": "航班 1..2 每个 +10", "cls": "cur"}, {"s": 1, "e": 3, "label": "预订 2", "text": "航班 2..3 每个 +20", "cls": "dim"}, {"s": 1, "e": 5, "label": "预订 3", "text": "航班 2..5 每个 +25", "cls": "dim"}], "lo": 0, "hi_x": 5, "cursor": null}}}, {"line": 0, "say": "预订 2：[2, 3, 20]。航班 2、3 各加 20。航班 3 也要加：<b>闭区间<\/b>，last 本身算在内。", "stats": {"已处理预订": 2}, "views": {"fl": {"type": "array", "items": ["10", "30", "20", "0", "0"], "hi": [], "marks": {"1": "ok", "2": "ok"}, "ptrs": {}, "labels": ["航班1", "航班2", "航班3", "航班4", "航班5"]}, "bars": {"type": "intervals", "bars": [{"s": 0, "e": 2, "label": "预订 1", "text": "航班 1..2 每个 +10", "cls": "done"}, {"s": 1, "e": 3, "label": "预订 2", "text": "航班 2..3 每个 +20", "cls": "cur"}, {"s": 1, "e": 5, "label": "预订 3", "text": "航班 2..5 每个 +25", "cls": "dim"}], "lo": 0, "hi_x": 5, "cursor": null}}}, {"line": 0, "say": "预订 3：[2, 5, 25]。航班 2、3、4、5 各加 25。last = 5 就是最后一个航班。", "stats": {"已处理预订": 3}, "views": {"fl": {"type": "array", "items": ["10", "55", "45", "25", "25"], "hi": [], "marks": {"1": "ok", "2": "ok", "3": "ok", "4": "ok"}, "ptrs": {}, "labels": ["航班1", "航班2", "航班3", "航班4", "航班5"]}, "bars": {"type": "intervals", "bars": [{"s": 0, "e": 2, "label": "预订 1", "text": "航班 1..2 每个 +10", "cls": "done"}, {"s": 1, "e": 3, "label": "预订 2", "text": "航班 2..3 每个 +20", "cls": "done"}, {"s": 1, "e": 5, "label": "预订 3", "text": "航班 2..5 每个 +25", "cls": "cur"}], "lo": 0, "hi_x": 5, "cursor": null}}}, {"line": 0, "say": "核对：航班 2 被三条都盖住，10 + 20 + 25 = <b>55<\/b>；航班 3 被后两条盖住，20 + 25 = <b>45<\/b>；航班 4、5 只有最后一条，<b>25<\/b>。答案 [10, 55, 45, 25, 25]。", "stats": {"答案": "[10,55,45,25,25]"}, "views": {"fl": {"type": "array", "items": ["10", "55", "45", "25", "25"], "hi": [], "marks": {"1": "ok", "2": "ok"}, "ptrs": {}, "labels": ["航班1", "航班2", "航班3", "航班4", "航班5"]}, "bars": {"type": "intervals", "bars": [{"s": 0, "e": 2, "label": "预订 1", "text": "航班 1..2 每个 +10", "cls": "done"}, {"s": 1, "e": 3, "label": "预订 2", "text": "航班 2..3 每个 +20", "cls": "done"}, {"s": 1, "e": 5, "label": "预订 3", "text": "航班 2..5 每个 +25", "cls": "done"}], "lo": 0, "hi_x": 5, "cursor": null}}}, {"line": 0, "say": "可这样一格格加，一条整段预订就要改 n 个格子；n 和预订数都到 2e4 时，最坏 4e8 次。<b>换个角度再算一遍<\/b>：从左往右走，只看座位数在哪里<b>变<\/b>。", "stats": {"暴力要改的格子": 8}, "views": {"fl": {"type": "array", "items": ["0", "0", "0", "0", "0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["航班1", "航班2", "航班3", "航班4", "航班5"]}, "bars": {"type": "intervals", "bars": [{"s": 0, "e": 2, "label": "预订 1", "text": "航班 1..2 每个 +10", "cls": "done"}, {"s": 1, "e": 3, "label": "预订 2", "text": "航班 2..3 每个 +20", "cls": "done"}, {"s": 1, "e": 5, "label": "预订 3", "text": "航班 2..5 每个 +25", "cls": "done"}], "lo": 0, "hi_x": 5, "cursor": null}}}, {"line": 0, "say": "走到航班 1：预订 1 从这里<b>开始<\/b>，+10 -> 10。", "stats": {"走到": "航班 1"}, "views": {"fl": {"type": "array", "items": ["10", "0", "0", "0", "0"], "hi": [], "marks": {"0": "ok"}, "ptrs": {}, "labels": ["航班1", "航班2", "航班3", "航班4", "航班5"]}, "bars": {"type": "intervals", "bars": [{"s": 0, "e": 2, "label": "预订 1", "text": "航班 1..2 每个 +10", "cls": "cur"}, {"s": 1, "e": 3, "label": "预订 2", "text": "航班 2..3 每个 +20", "cls": "done"}, {"s": 1, "e": 5, "label": "预订 3", "text": "航班 2..5 每个 +25", "cls": "done"}], "lo": 0, "hi_x": 5, "cursor": 0.5}}}, {"line": 0, "say": "走到航班 2：预订 2、3 都从这里开始，+20 +25 -> 55。", "stats": {"走到": "航班 2"}, "views": {"fl": {"type": "array", "items": ["10", "55", "0", "0", "0"], "hi": [], "marks": {"1": "ok"}, "ptrs": {}, "labels": ["航班1", "航班2", "航班3", "航班4", "航班5"]}, "bars": {"type": "intervals", "bars": [{"s": 0, "e": 2, "label": "预订 1", "text": "航班 1..2 每个 +10", "cls": "done"}, {"s": 1, "e": 3, "label": "预订 2", "text": "航班 2..3 每个 +20", "cls": "done"}, {"s": 1, "e": 5, "label": "预订 3", "text": "航班 2..5 每个 +25", "cls": "done"}], "lo": 0, "hi_x": 5, "cursor": 1.5}}}, {"line": 0, "say": "走到航班 3：预订 1 在航班 2 就<b>结束<\/b>了，这里 −10 -> 45。注意：减法发生在「结束航班的<b>下一个<\/b>」。", "stats": {"走到": "航班 3"}, "views": {"fl": {"type": "array", "items": ["10", "55", "45", "0", "0"], "hi": [], "marks": {"2": "bad"}, "ptrs": {}, "labels": ["航班1", "航班2", "航班3", "航班4", "航班5"]}, "bars": {"type": "intervals", "bars": [{"s": 0, "e": 2, "label": "预订 1", "text": "航班 1..2 每个 +10", "cls": "cur"}, {"s": 1, "e": 3, "label": "预订 2", "text": "航班 2..3 每个 +20", "cls": "done"}, {"s": 1, "e": 5, "label": "预订 3", "text": "航班 2..5 每个 +25", "cls": "done"}], "lo": 0, "hi_x": 5, "cursor": 2.5}}}, {"line": 0, "say": "走到航班 4：预订 2 在航班 3 结束，−20 -> 25。", "stats": {"走到": "航班 4"}, "views": {"fl": {"type": "array", "items": ["10", "55", "45", "25", "0"], "hi": [], "marks": {"3": "bad"}, "ptrs": {}, "labels": ["航班1", "航班2", "航班3", "航班4", "航班5"]}, "bars": {"type": "intervals", "bars": [{"s": 0, "e": 2, "label": "预订 1", "text": "航班 1..2 每个 +10", "cls": "done"}, {"s": 1, "e": 3, "label": "预订 2", "text": "航班 2..3 每个 +20", "cls": "cur"}, {"s": 1, "e": 5, "label": "预订 3", "text": "航班 2..5 每个 +25", "cls": "done"}], "lo": 0, "hi_x": 5, "cursor": 3.5}}}, {"line": 0, "say": "走到航班 5：没有开始也没有结束，还是 25。预订 3 的结束在航班 5 <b>之后<\/b>，没有航班了，不用管。", "stats": {"走到": "航班 5"}, "views": {"fl": {"type": "array", "items": ["10", "55", "45", "25", "25"], "hi": [], "marks": {"4": "ok"}, "ptrs": {}, "labels": ["航班1", "航班2", "航班3", "航班4", "航班5"]}, "bars": {"type": "intervals", "bars": [{"s": 0, "e": 2, "label": "预订 1", "text": "航班 1..2 每个 +10", "cls": "done"}, {"s": 1, "e": 3, "label": "预订 2", "text": "航班 2..3 每个 +20", "cls": "done"}, {"s": 1, "e": 5, "label": "预订 3", "text": "航班 2..5 每个 +25", "cls": "done"}], "lo": 0, "hi_x": 5, "cursor": 4.5}}}, {"line": 0, "say": "答案还是 <b>[10, 55, 45, 25, 25]<\/b>。手算的套路：每条预订只在两个地方记一笔（开始处 +，结束的下一个 −），最后从左往右累加。这就是<b>差分 + 前缀和<\/b>，每条预订 O(1)。后面的动画看代码怎么把这两笔落到 0-based 的数组上。", "stats": {"答案": "[10,55,45,25,25]"}, "views": {"fl": {"type": "array", "items": ["10", "55", "45", "25", "25"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok", "4": "ok"}, "ptrs": {}, "labels": ["航班1", "航班2", "航班3", "航班4", "航班5"]}, "bars": {"type": "intervals", "bars": [{"s": 0, "e": 2, "label": "预订 1", "text": "航班 1..2 每个 +10", "cls": "done"}, {"s": 1, "e": 3, "label": "预订 2", "text": "航班 2..3 每个 +20", "cls": "done"}, {"s": 1, "e": 5, "label": "预订 3", "text": "航班 2..5 每个 +25", "cls": "done"}], "lo": 0, "hi_x": 5, "cursor": null}}}]}, {"name": "主解：差分 + 前缀和", "intro": "样例 1：bookings = [[1,2,10],[2,3,20],[2,5,25]]，n = 5，答案 [10, 55, 45, 25, 25]。点「下一步」开始。", "panels": [{"id": "bk", "type": "kv", "title": "bookings（每条只改 diff 的两格）", "wide": true, "note": "黄 = 正在处理的预订，蓝 = 已经记进 diff。"}, {"id": "diff", "type": "array", "title": "diff（n + 1 = 6 格，上面小字 = 对应航班，最后一格是哨兵）", "wide": true, "note": "绿 = 刚加的起点，红 = 刚减的终点后一位，红框 = 这条预订的起点，蓝 = 已经扫过，黄 = 正在扫，灰 = 哨兵（扫描从不读）。"}, {"id": "ans", "type": "array", "title": "answer（前缀和，扫到哪填到哪）", "wide": true, "note": "绿 = 刚填的那个航班。"}], "frames": [{"line": 41, "say": "开差分数组 <b>diff = [0] * (n + 1)<\/b>，n = 5，所以有 <b>6 格<\/b>。前 5 格对应航班 1..5（下标 = 航班号 − 1），最后一格 diff[5] 是<b>哨兵<\/b>（灰）：专门接「在航班 5 之后退出」的那笔减法，扫描时从来不读它。", "stats": {"写 diff 的次数": 0, "扫描的格数": 0, "current_seats": "-"}, "views": {"bk": {"type": "kv", "rows": [["预订 1", "[1, 2, 10]", "航班 1..2 每个 +10", "diff[0] += 10，diff[2] -= 10"], ["预订 2", "[2, 3, 20]", "航班 2..3 每个 +20", "diff[1] += 20，diff[3] -= 20"], ["预订 3", "[2, 5, 25]", "航班 2..5 每个 +25", "diff[1] += 25，diff[5] -= 25"]], "hi": [], "marks": {}, "cols": ["第几条", "first, last, seats", "意思", "只改两格"]}, "diff": {"type": "array", "items": ["0", "0", "0", "0", "0", "0"], "hi": [], "marks": {"5": "dim"}, "ptrs": {}, "labels": ["航班1", "航班2", "航班3", "航班4", "航班5", "哨兵"]}, "ans": {"type": "text", "html": "answer = []（还没开始扫）"}}}, {"line": 42, "say": "预订 1：[1, 2, 10]，航班 1..2 每个加 10。不去一格格加，只在<b>起点记一笔<\/b>：航班 1 的下标是 1 − 1 = <b>0<\/b>，diff[0] += 10 -> 10。意思是「从这里开始，往右每个航班都多 10」。", "stats": {"写 diff 的次数": 1, "扫描的格数": 0, "current_seats": "-"}, "views": {"bk": {"type": "kv", "rows": [["预订 1", "[1, 2, 10]", "航班 1..2 每个 +10", "diff[0] += 10，diff[2] -= 10"], ["预订 2", "[2, 3, 20]", "航班 2..3 每个 +20", "diff[1] += 20，diff[3] -= 20"], ["预订 3", "[2, 5, 25]", "航班 2..5 每个 +25", "diff[1] += 25，diff[5] -= 25"]], "hi": [], "marks": {"预订 1": "cur"}, "cols": ["第几条", "first, last, seats", "意思", "只改两格"]}, "diff": {"type": "array", "items": ["10", "0", "0", "0", "0", "0"], "hi": [], "marks": {"5": "dim", "0": "ok"}, "ptrs": {}, "labels": ["航班1", "航班2", "航班3", "航班4", "航班5", "哨兵"]}, "ans": {"type": "text", "html": "answer = []（还没开始扫）"}}}, {"line": 43, "say": "<b>在终点后一位撤销<\/b>：diff[2] −= 10 -> -10，「从这里开始，不再多 10」。航班 2 是最后一个要加的，下一个航班 3 的下标正好是 <b>2<\/b>（1-based 的 last = 0-based 的「下一位」），所以写 diff[last]，不是 diff[last + 1]。 这条预订只花了 <b>2 次 O(1) 写<\/b>，和段长 2 无关。", "stats": {"写 diff 的次数": 2, "扫描的格数": 0, "current_seats": "-"}, "views": {"bk": {"type": "kv", "rows": [["预订 1", "[1, 2, 10]", "航班 1..2 每个 +10", "diff[0] += 10，diff[2] -= 10"], ["预订 2", "[2, 3, 20]", "航班 2..3 每个 +20", "diff[1] += 20，diff[3] -= 20"], ["预订 3", "[2, 5, 25]", "航班 2..5 每个 +25", "diff[1] += 25，diff[5] -= 25"]], "hi": [], "marks": {"预订 1": "cur"}, "cols": ["第几条", "first, last, seats", "意思", "只改两格"]}, "diff": {"type": "array", "items": ["10", "0", "-10", "0", "0", "0"], "hi": [0], "marks": {"5": "dim", "2": "bad"}, "ptrs": {}, "labels": ["航班1", "航班2", "航班3", "航班4", "航班5", "哨兵"]}, "ans": {"type": "text", "html": "answer = []（还没开始扫）"}}}, {"line": 42, "say": "预订 2：[2, 3, 20]，航班 2..3 每个加 20。不去一格格加，只在<b>起点记一笔<\/b>：航班 2 的下标是 2 − 1 = <b>1<\/b>，diff[1] += 20 -> 20。意思是「从这里开始，往右每个航班都多 20」。", "stats": {"写 diff 的次数": 3, "扫描的格数": 0, "current_seats": "-"}, "views": {"bk": {"type": "kv", "rows": [["预订 1", "[1, 2, 10]", "航班 1..2 每个 +10", "diff[0] += 10，diff[2] -= 10"], ["预订 2", "[2, 3, 20]", "航班 2..3 每个 +20", "diff[1] += 20，diff[3] -= 20"], ["预订 3", "[2, 5, 25]", "航班 2..5 每个 +25", "diff[1] += 25，diff[5] -= 25"]], "hi": [], "marks": {"预订 1": "done", "预订 2": "cur"}, "cols": ["第几条", "first, last, seats", "意思", "只改两格"]}, "diff": {"type": "array", "items": ["10", "20", "-10", "0", "0", "0"], "hi": [], "marks": {"5": "dim", "1": "ok"}, "ptrs": {}, "labels": ["航班1", "航班2", "航班3", "航班4", "航班5", "哨兵"]}, "ans": {"type": "text", "html": "answer = []（还没开始扫）"}}}, {"line": 43, "say": "<b>在终点后一位撤销<\/b>：diff[3] −= 20 -> -20，「从这里开始，不再多 20」。航班 3 是最后一个要加的，下一个航班 4 的下标正好是 <b>3<\/b>（1-based 的 last = 0-based 的「下一位」），所以写 diff[last]，不是 diff[last + 1]。 这条预订只花了 <b>2 次 O(1) 写<\/b>，和段长 2 无关。", "stats": {"写 diff 的次数": 4, "扫描的格数": 0, "current_seats": "-"}, "views": {"bk": {"type": "kv", "rows": [["预订 1", "[1, 2, 10]", "航班 1..2 每个 +10", "diff[0] += 10，diff[2] -= 10"], ["预订 2", "[2, 3, 20]", "航班 2..3 每个 +20", "diff[1] += 20，diff[3] -= 20"], ["预订 3", "[2, 5, 25]", "航班 2..5 每个 +25", "diff[1] += 25，diff[5] -= 25"]], "hi": [], "marks": {"预订 1": "done", "预订 2": "cur"}, "cols": ["第几条", "first, last, seats", "意思", "只改两格"]}, "diff": {"type": "array", "items": ["10", "20", "-10", "-20", "0", "0"], "hi": [1], "marks": {"5": "dim", "3": "bad"}, "ptrs": {}, "labels": ["航班1", "航班2", "航班3", "航班4", "航班5", "哨兵"]}, "ans": {"type": "text", "html": "answer = []（还没开始扫）"}}}, {"line": 42, "say": "预订 3：[2, 5, 25]，航班 2..5 每个加 25。不去一格格加，只在<b>起点记一笔<\/b>：航班 2 的下标是 2 − 1 = <b>1<\/b>，diff[1] += 25 -> 45。意思是「从这里开始，往右每个航班都多 25」。", "stats": {"写 diff 的次数": 5, "扫描的格数": 0, "current_seats": "-"}, "views": {"bk": {"type": "kv", "rows": [["预订 1", "[1, 2, 10]", "航班 1..2 每个 +10", "diff[0] += 10，diff[2] -= 10"], ["预订 2", "[2, 3, 20]", "航班 2..3 每个 +20", "diff[1] += 20，diff[3] -= 20"], ["预订 3", "[2, 5, 25]", "航班 2..5 每个 +25", "diff[1] += 25，diff[5] -= 25"]], "hi": [], "marks": {"预订 1": "done", "预订 2": "done", "预订 3": "cur"}, "cols": ["第几条", "first, last, seats", "意思", "只改两格"]}, "diff": {"type": "array", "items": ["10", "45", "-10", "-20", "0", "0"], "hi": [], "marks": {"5": "dim", "1": "ok"}, "ptrs": {}, "labels": ["航班1", "航班2", "航班3", "航班4", "航班5", "哨兵"]}, "ans": {"type": "text", "html": "answer = []（还没开始扫）"}}}, {"line": 43, "say": "<b>在终点后一位撤销<\/b>：diff[5] −= 25 -> -25，「从这里开始，不再多 25」。last = 5 = n，要写 <b>diff[5]<\/b>：这就是为什么开 n + 1 格。只开 n 格这里直接 IndexError。航班 5 后面没有航班了，这笔 −25 写进哨兵，扫描不会读到它。 这条预订只花了 <b>2 次 O(1) 写<\/b>，和段长 4 无关。", "stats": {"写 diff 的次数": 6, "扫描的格数": 0, "current_seats": "-"}, "views": {"bk": {"type": "kv", "rows": [["预订 1", "[1, 2, 10]", "航班 1..2 每个 +10", "diff[0] += 10，diff[2] -= 10"], ["预订 2", "[2, 3, 20]", "航班 2..3 每个 +20", "diff[1] += 20，diff[3] -= 20"], ["预订 3", "[2, 5, 25]", "航班 2..5 每个 +25", "diff[1] += 25，diff[5] -= 25"]], "hi": [], "marks": {"预订 1": "done", "预订 2": "done", "预订 3": "cur"}, "cols": ["第几条", "first, last, seats", "意思", "只改两格"]}, "diff": {"type": "array", "items": ["10", "45", "-10", "-20", "0", "-25"], "hi": [1], "marks": {"5": "bad"}, "ptrs": {}, "labels": ["航班1", "航班2", "航班3", "航班4", "航班5", "哨兵"]}, "ans": {"type": "text", "html": "answer = []（还没开始扫）"}}}, {"line": 44, "say": "三条预订记完了：diff = [10, 45, -10, -20, 0, -25]。一共只写了 <b>6 次<\/b>，暴力要改 2 + 2 + 4 = 8 个格子；段越长差得越多。现在从左往右做<b>前缀和<\/b>：走到哪，累计值就是哪个航班的座位数。", "stats": {"写 diff 的次数": 6, "扫描的格数": 0, "current_seats": "-"}, "views": {"bk": {"type": "kv", "rows": [["预订 1", "[1, 2, 10]", "航班 1..2 每个 +10", "diff[0] += 10，diff[2] -= 10"], ["预订 2", "[2, 3, 20]", "航班 2..3 每个 +20", "diff[1] += 20，diff[3] -= 20"], ["预订 3", "[2, 5, 25]", "航班 2..5 每个 +25", "diff[1] += 25，diff[5] -= 25"]], "hi": [], "marks": {"预订 1": "done", "预订 2": "done", "预订 3": "done"}, "cols": ["第几条", "first, last, seats", "意思", "只改两格"]}, "diff": {"type": "array", "items": ["10", "45", "-10", "-20", "0", "-25"], "hi": [], "marks": {"5": "dim"}, "ptrs": {}, "labels": ["航班1", "航班2", "航班3", "航班4", "航班5", "哨兵"]}, "ans": {"type": "text", "html": "answer = []（还没开始扫）"}}}, {"line": 47, "say": "flight_index = 0（航班 1）：current_seats = 0 + diff[0] (10) = <b>10<\/b>。预订 1 在这里开始（+10）。", "stats": {"写 diff 的次数": 6, "扫描的格数": 1, "current_seats": 10}, "views": {"bk": {"type": "kv", "rows": [["预订 1", "[1, 2, 10]", "航班 1..2 每个 +10", "diff[0] += 10，diff[2] -= 10"], ["预订 2", "[2, 3, 20]", "航班 2..3 每个 +20", "diff[1] += 20，diff[3] -= 20"], ["预订 3", "[2, 5, 25]", "航班 2..5 每个 +25", "diff[1] += 25，diff[5] -= 25"]], "hi": [], "marks": {"预订 1": "done", "预订 2": "done", "预订 3": "done"}, "cols": ["第几条", "first, last, seats", "意思", "只改两格"]}, "diff": {"type": "array", "items": ["10", "45", "-10", "-20", "0", "-25"], "hi": [], "marks": {"5": "dim", "0": "cur"}, "ptrs": {"i": 0}, "labels": ["航班1", "航班2", "航班3", "航班4", "航班5", "哨兵"]}, "ans": {"type": "text", "html": "answer = []（还没开始扫）"}}}, {"line": 48, "say": "answer.append(10)：航班 1 一共订了 <b>10<\/b> 座。", "stats": {"写 diff 的次数": 6, "扫描的格数": 1, "current_seats": 10}, "views": {"bk": {"type": "kv", "rows": [["预订 1", "[1, 2, 10]", "航班 1..2 每个 +10", "diff[0] += 10，diff[2] -= 10"], ["预订 2", "[2, 3, 20]", "航班 2..3 每个 +20", "diff[1] += 20，diff[3] -= 20"], ["预订 3", "[2, 5, 25]", "航班 2..5 每个 +25", "diff[1] += 25，diff[5] -= 25"]], "hi": [], "marks": {"预订 1": "done", "预订 2": "done", "预订 3": "done"}, "cols": ["第几条", "first, last, seats", "意思", "只改两格"]}, "diff": {"type": "array", "items": ["10", "45", "-10", "-20", "0", "-25"], "hi": [], "marks": {"5": "dim", "0": "done"}, "ptrs": {}, "labels": ["航班1", "航班2", "航班3", "航班4", "航班5", "哨兵"]}, "ans": {"type": "array", "items": ["10"], "hi": [], "marks": {"0": "ok"}, "ptrs": {}, "labels": ["航班1"]}}}, {"line": 47, "say": "flight_index = 1（航班 2）：current_seats = 10 + diff[1] (45) = <b>55<\/b>。预订 2、3 都在这里开始（+20 +25）。 不变量：<b>扫到下标 i 时，累计值 = 所有盖住航班 i+1 的预订之和<\/b>。开始的加进来、退出的减出去，剩下的就是盖住这一格的。", "stats": {"写 diff 的次数": 6, "扫描的格数": 2, "current_seats": 55}, "views": {"bk": {"type": "kv", "rows": [["预订 1", "[1, 2, 10]", "航班 1..2 每个 +10", "diff[0] += 10，diff[2] -= 10"], ["预订 2", "[2, 3, 20]", "航班 2..3 每个 +20", "diff[1] += 20，diff[3] -= 20"], ["预订 3", "[2, 5, 25]", "航班 2..5 每个 +25", "diff[1] += 25，diff[5] -= 25"]], "hi": [], "marks": {"预订 1": "done", "预订 2": "done", "预订 3": "done"}, "cols": ["第几条", "first, last, seats", "意思", "只改两格"]}, "diff": {"type": "array", "items": ["10", "45", "-10", "-20", "0", "-25"], "hi": [], "marks": {"5": "dim", "0": "done", "1": "cur"}, "ptrs": {"i": 1}, "labels": ["航班1", "航班2", "航班3", "航班4", "航班5", "哨兵"]}, "ans": {"type": "array", "items": ["10"], "hi": [], "marks": {"0": "done"}, "ptrs": {}, "labels": ["航班1"]}}}, {"line": 48, "say": "answer.append(55)：航班 2 一共订了 <b>55<\/b> 座。", "stats": {"写 diff 的次数": 6, "扫描的格数": 2, "current_seats": 55}, "views": {"bk": {"type": "kv", "rows": [["预订 1", "[1, 2, 10]", "航班 1..2 每个 +10", "diff[0] += 10，diff[2] -= 10"], ["预订 2", "[2, 3, 20]", "航班 2..3 每个 +20", "diff[1] += 20，diff[3] -= 20"], ["预订 3", "[2, 5, 25]", "航班 2..5 每个 +25", "diff[1] += 25，diff[5] -= 25"]], "hi": [], "marks": {"预订 1": "done", "预订 2": "done", "预订 3": "done"}, "cols": ["第几条", "first, last, seats", "意思", "只改两格"]}, "diff": {"type": "array", "items": ["10", "45", "-10", "-20", "0", "-25"], "hi": [], "marks": {"5": "dim", "0": "done", "1": "done"}, "ptrs": {}, "labels": ["航班1", "航班2", "航班3", "航班4", "航班5", "哨兵"]}, "ans": {"type": "array", "items": ["10", "55"], "hi": [], "marks": {"0": "done", "1": "ok"}, "ptrs": {}, "labels": ["航班1", "航班2"]}}}, {"line": 47, "say": "flight_index = 2（航班 3）：current_seats = 55 + diff[2] (-10) = <b>45<\/b>。预订 1 在航班 2 之后退出（−10）。", "stats": {"写 diff 的次数": 6, "扫描的格数": 3, "current_seats": 45}, "views": {"bk": {"type": "kv", "rows": [["预订 1", "[1, 2, 10]", "航班 1..2 每个 +10", "diff[0] += 10，diff[2] -= 10"], ["预订 2", "[2, 3, 20]", "航班 2..3 每个 +20", "diff[1] += 20，diff[3] -= 20"], ["预订 3", "[2, 5, 25]", "航班 2..5 每个 +25", "diff[1] += 25，diff[5] -= 25"]], "hi": [], "marks": {"预订 1": "done", "预订 2": "done", "预订 3": "done"}, "cols": ["第几条", "first, last, seats", "意思", "只改两格"]}, "diff": {"type": "array", "items": ["10", "45", "-10", "-20", "0", "-25"], "hi": [], "marks": {"5": "dim", "0": "done", "1": "done", "2": "cur"}, "ptrs": {"i": 2}, "labels": ["航班1", "航班2", "航班3", "航班4", "航班5", "哨兵"]}, "ans": {"type": "array", "items": ["10", "55"], "hi": [], "marks": {"0": "done", "1": "done"}, "ptrs": {}, "labels": ["航班1", "航班2"]}}}, {"line": 48, "say": "answer.append(45)：航班 3 一共订了 <b>45<\/b> 座。", "stats": {"写 diff 的次数": 6, "扫描的格数": 3, "current_seats": 45}, "views": {"bk": {"type": "kv", "rows": [["预订 1", "[1, 2, 10]", "航班 1..2 每个 +10", "diff[0] += 10，diff[2] -= 10"], ["预订 2", "[2, 3, 20]", "航班 2..3 每个 +20", "diff[1] += 20，diff[3] -= 20"], ["预订 3", "[2, 5, 25]", "航班 2..5 每个 +25", "diff[1] += 25，diff[5] -= 25"]], "hi": [], "marks": {"预订 1": "done", "预订 2": "done", "预订 3": "done"}, "cols": ["第几条", "first, last, seats", "意思", "只改两格"]}, "diff": {"type": "array", "items": ["10", "45", "-10", "-20", "0", "-25"], "hi": [], "marks": {"5": "dim", "0": "done", "1": "done", "2": "done"}, "ptrs": {}, "labels": ["航班1", "航班2", "航班3", "航班4", "航班5", "哨兵"]}, "ans": {"type": "array", "items": ["10", "55", "45"], "hi": [], "marks": {"0": "done", "1": "done", "2": "ok"}, "ptrs": {}, "labels": ["航班1", "航班2", "航班3"]}}}, {"line": 47, "say": "flight_index = 3（航班 4）：current_seats = 45 + diff[3] (-20) = <b>25<\/b>。预订 2 在航班 3 之后退出（−20）。", "stats": {"写 diff 的次数": 6, "扫描的格数": 4, "current_seats": 25}, "views": {"bk": {"type": "kv", "rows": [["预订 1", "[1, 2, 10]", "航班 1..2 每个 +10", "diff[0] += 10，diff[2] -= 10"], ["预订 2", "[2, 3, 20]", "航班 2..3 每个 +20", "diff[1] += 20，diff[3] -= 20"], ["预订 3", "[2, 5, 25]", "航班 2..5 每个 +25", "diff[1] += 25，diff[5] -= 25"]], "hi": [], "marks": {"预订 1": "done", "预订 2": "done", "预订 3": "done"}, "cols": ["第几条", "first, last, seats", "意思", "只改两格"]}, "diff": {"type": "array", "items": ["10", "45", "-10", "-20", "0", "-25"], "hi": [], "marks": {"5": "dim", "0": "done", "1": "done", "2": "done", "3": "cur"}, "ptrs": {"i": 3}, "labels": ["航班1", "航班2", "航班3", "航班4", "航班5", "哨兵"]}, "ans": {"type": "array", "items": ["10", "55", "45"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done"}, "ptrs": {}, "labels": ["航班1", "航班2", "航班3"]}}}, {"line": 48, "say": "answer.append(25)：航班 4 一共订了 <b>25<\/b> 座。", "stats": {"写 diff 的次数": 6, "扫描的格数": 4, "current_seats": 25}, "views": {"bk": {"type": "kv", "rows": [["预订 1", "[1, 2, 10]", "航班 1..2 每个 +10", "diff[0] += 10，diff[2] -= 10"], ["预订 2", "[2, 3, 20]", "航班 2..3 每个 +20", "diff[1] += 20，diff[3] -= 20"], ["预订 3", "[2, 5, 25]", "航班 2..5 每个 +25", "diff[1] += 25，diff[5] -= 25"]], "hi": [], "marks": {"预订 1": "done", "预订 2": "done", "预订 3": "done"}, "cols": ["第几条", "first, last, seats", "意思", "只改两格"]}, "diff": {"type": "array", "items": ["10", "45", "-10", "-20", "0", "-25"], "hi": [], "marks": {"5": "dim", "0": "done", "1": "done", "2": "done", "3": "done"}, "ptrs": {}, "labels": ["航班1", "航班2", "航班3", "航班4", "航班5", "哨兵"]}, "ans": {"type": "array", "items": ["10", "55", "45", "25"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "ok"}, "ptrs": {}, "labels": ["航班1", "航班2", "航班3", "航班4"]}}}, {"line": 47, "say": "flight_index = 4（航班 5）：current_seats = 25 + diff[4] (0) = <b>25<\/b>。没有预订开始也没有退出。", "stats": {"写 diff 的次数": 6, "扫描的格数": 5, "current_seats": 25}, "views": {"bk": {"type": "kv", "rows": [["预订 1", "[1, 2, 10]", "航班 1..2 每个 +10", "diff[0] += 10，diff[2] -= 10"], ["预订 2", "[2, 3, 20]", "航班 2..3 每个 +20", "diff[1] += 20，diff[3] -= 20"], ["预订 3", "[2, 5, 25]", "航班 2..5 每个 +25", "diff[1] += 25，diff[5] -= 25"]], "hi": [], "marks": {"预订 1": "done", "预订 2": "done", "预订 3": "done"}, "cols": ["第几条", "first, last, seats", "意思", "只改两格"]}, "diff": {"type": "array", "items": ["10", "45", "-10", "-20", "0", "-25"], "hi": [], "marks": {"5": "dim", "0": "done", "1": "done", "2": "done", "3": "done", "4": "cur"}, "ptrs": {"i": 4}, "labels": ["航班1", "航班2", "航班3", "航班4", "航班5", "哨兵"]}, "ans": {"type": "array", "items": ["10", "55", "45", "25"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done"}, "ptrs": {}, "labels": ["航班1", "航班2", "航班3", "航班4"]}}}, {"line": 48, "say": "answer.append(25)：航班 5 一共订了 <b>25<\/b> 座。 循环只走 range(n) = 0..4，<b>diff[5] = -25 从来没被读<\/b>：写进哨兵的减法本来就该「没人看」。", "stats": {"写 diff 的次数": 6, "扫描的格数": 5, "current_seats": 25}, "views": {"bk": {"type": "kv", "rows": [["预订 1", "[1, 2, 10]", "航班 1..2 每个 +10", "diff[0] += 10，diff[2] -= 10"], ["预订 2", "[2, 3, 20]", "航班 2..3 每个 +20", "diff[1] += 20，diff[3] -= 20"], ["预订 3", "[2, 5, 25]", "航班 2..5 每个 +25", "diff[1] += 25，diff[5] -= 25"]], "hi": [], "marks": {"预订 1": "done", "预订 2": "done", "预订 3": "done"}, "cols": ["第几条", "first, last, seats", "意思", "只改两格"]}, "diff": {"type": "array", "items": ["10", "45", "-10", "-20", "0", "-25"], "hi": [], "marks": {"5": "dim", "0": "done", "1": "done", "2": "done", "3": "done", "4": "done"}, "ptrs": {}, "labels": ["航班1", "航班2", "航班3", "航班4", "航班5", "哨兵"]}, "ans": {"type": "array", "items": ["10", "55", "45", "25", "25"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "ok"}, "ptrs": {}, "labels": ["航班1", "航班2", "航班3", "航班4", "航班5"]}}}, {"line": 49, "say": "返回 <b>[10, 55, 45, 25, 25]<\/b>，和暴力一样。复杂度：开数组 O(N)，每条预订 2 次写共 O(M)，扫 N 格 O(N)，合起来 <b>O(N + M)<\/b>，和每段多长无关；空间 diff + answer 是 O(N)。暴力每条预订走一整段，最坏 O(N·M)：2e4 条整段预订实跑 8.17 秒，差分 0.0012 秒。", "stats": {"写 diff 的次数": 6, "扫描的格数": 5, "current_seats": 25}, "views": {"bk": {"type": "kv", "rows": [["预订 1", "[1, 2, 10]", "航班 1..2 每个 +10", "diff[0] += 10，diff[2] -= 10"], ["预订 2", "[2, 3, 20]", "航班 2..3 每个 +20", "diff[1] += 20，diff[3] -= 20"], ["预订 3", "[2, 5, 25]", "航班 2..5 每个 +25", "diff[1] += 25，diff[5] -= 25"]], "hi": [], "marks": {"预订 1": "done", "预订 2": "done", "预订 3": "done"}, "cols": ["第几条", "first, last, seats", "意思", "只改两格"]}, "diff": {"type": "array", "items": ["10", "45", "-10", "-20", "0", "-25"], "hi": [], "marks": {"5": "dim", "0": "done", "1": "done", "2": "done", "3": "done", "4": "done"}, "ptrs": {}, "labels": ["航班1", "航班2", "航班3", "航班4", "航班5", "哨兵"]}, "ans": {"type": "array", "items": ["10", "55", "45", "25", "25"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done"}, "ptrs": {}, "labels": ["航班1", "航班2", "航班3", "航班4", "航班5"]}}}]}, {"name": "追问 1：在线版，树状数组存差分", "intro": "同一个样例，三次 book 后 query(3)，再 book(2, 5, −25) 取消，再 query(3)。看 _add 往上跳、query 往下跳。", "panels": [{"id": "d", "type": "array", "title": "差分 d[1..5]（tree 表示的就是它；只画给你看，代码里不存）", "wide": true, "note": "黄 = 这次 _add 改的那个差分位置。"}, {"id": "tree", "type": "array", "title": "self.tree[1..5]（上面小字 = 这个格子管 d 的哪一段）", "wide": true, "note": "_add 时：黄 = 正在改（指针 index），蓝 = 这次已经改过的。query 时：绿 = 正在加（指针 i），紫 = 已经加过的。"}, {"id": "log", "type": "kv", "title": "操作记录", "wide": true, "note": "黄 = 正在执行的操作。"}], "frames": [{"line": 60, "say": "OnlineBookings(5)：开 <b>tree = [0] * (n + 1)<\/b>，tree[0] 不用（树状数组是 <b>1-based<\/b>）。tree 里存的是<b>差分<\/b> d 的「分段和」：tree[k] 管 d 的一段，段长 = k 的最低位 1（lowbit）。比如 tree[4] 管 d[1..4]，tree[3] 只管 d[3]。主解是一次性算完；这里 book 和 query 交替来，所以要一个<b>有状态的类<\/b>（改动 1）把 tree 留住。", "stats": {"_add 改的格子数": 0, "query 访问的格子数": 0}, "views": {"d": {"type": "array", "items": ["0", "0", "0", "0", "0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["d[1]", "d[2]", "d[3]", "d[4]", "d[5]"]}, "tree": {"type": "array", "items": ["0", "0", "0", "0", "0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["[1] 1..1", "[2] 1..2", "[3] 3..3", "[4] 1..4", "[5] 5..5"]}, "log": {"type": "kv", "rows": [["-", "还没有操作"]], "hi": [], "marks": {}, "cols": ["操作", "返回"]}}}, {"line": 70, "say": "book(1, 2, 10)：和主解一样只记两笔差分：d[1] += 10，d[3] −= 10。起点<b>直接用 first = 1<\/b>，不减 1（改动 3）：树状数组从 1 开始，tree[0] 不用；写成 first − 1，first = 1 时 index = 0，0 &amp; −0 = 0，index 永远不动，<b>死循环<\/b>（实跑）。", "stats": {"_add 改的格子数": 0, "query 访问的格子数": 0}, "views": {"d": {"type": "array", "items": ["0", "0", "0", "0", "0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["d[1]", "d[2]", "d[3]", "d[4]", "d[5]"]}, "tree": {"type": "array", "items": ["0", "0", "0", "0", "0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["[1] 1..1", "[2] 1..2", "[3] 3..3", "[4] 1..4", "[5] 5..5"]}, "log": {"type": "kv", "rows": [["book(1, 2, 10)", "..."]], "hi": [], "marks": {"book(1, 2, 10)": "cur"}, "cols": ["操作", "返回"]}}}, {"line": 65, "say": "_add：tree[1] += 10 -> <b>10<\/b>（tree[1] 管 1..1，d[1] 在它管的段里）。下一个：index + lowbit = 1 + 1 = <b>2<\/b>。 改动 2：单点改了 d，就要把<b>所有管着这个点的格子<\/b>都同步；每跳一步 lowbit 至少翻倍，所以最多 log N 步。", "stats": {"_add 改的格子数": 1, "query 访问的格子数": 0}, "views": {"d": {"type": "array", "items": ["10", "0", "0", "0", "0"], "hi": [], "marks": {"0": "cur"}, "ptrs": {}, "labels": ["d[1]", "d[2]", "d[3]", "d[4]", "d[5]"]}, "tree": {"type": "array", "items": ["10", "0", "0", "0", "0"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"index": 0}, "labels": ["[1] 1..1", "[2] 1..2", "[3] 3..3", "[4] 1..4", "[5] 5..5"]}, "log": {"type": "kv", "rows": [["book(1, 2, 10)", "..."]], "hi": [], "marks": {"book(1, 2, 10)": "cur"}, "cols": ["操作", "返回"]}}}, {"line": 65, "say": "_add：tree[2] += 10 -> <b>10<\/b>（tree[2] 管 1..2，d[1] 在它管的段里）。下一个：index + lowbit = 2 + 2 = <b>4<\/b>。", "stats": {"_add 改的格子数": 2, "query 访问的格子数": 0}, "views": {"d": {"type": "array", "items": ["10", "0", "0", "0", "0"], "hi": [], "marks": {"0": "cur"}, "ptrs": {}, "labels": ["d[1]", "d[2]", "d[3]", "d[4]", "d[5]"]}, "tree": {"type": "array", "items": ["10", "10", "0", "0", "0"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {"index": 1}, "labels": ["[1] 1..1", "[2] 1..2", "[3] 3..3", "[4] 1..4", "[5] 5..5"]}, "log": {"type": "kv", "rows": [["book(1, 2, 10)", "..."]], "hi": [], "marks": {"book(1, 2, 10)": "cur"}, "cols": ["操作", "返回"]}}}, {"line": 65, "say": "_add：tree[4] += 10 -> <b>10<\/b>（tree[4] 管 1..4，d[1] 在它管的段里）。下一个：index + lowbit = 4 + 4 = <b>8<\/b>，超过 n 停。", "stats": {"_add 改的格子数": 3, "query 访问的格子数": 0}, "views": {"d": {"type": "array", "items": ["10", "0", "0", "0", "0"], "hi": [], "marks": {"0": "cur"}, "ptrs": {}, "labels": ["d[1]", "d[2]", "d[3]", "d[4]", "d[5]"]}, "tree": {"type": "array", "items": ["10", "10", "0", "10", "0"], "hi": [], "marks": {"0": "done", "1": "done", "3": "cur"}, "ptrs": {"index": 3}, "labels": ["[1] 1..1", "[2] 1..2", "[3] 3..3", "[4] 1..4", "[5] 5..5"]}, "log": {"type": "kv", "rows": [["book(1, 2, 10)", "..."]], "hi": [], "marks": {"book(1, 2, 10)": "cur"}, "cols": ["操作", "返回"]}}}, {"line": 72, "say": "闭区间在 <b>last + 1 = 3<\/b> 撤销（改动 4）。注意这里是 last + 1，主解是 diff[last]：主解 0-based，这里 1-based，正好错开一位。照抄主解写 _add(last, …)，样例实跑得 [10, 45, 25, 25, 25]。", "stats": {"_add 改的格子数": 3, "query 访问的格子数": 0}, "views": {"d": {"type": "array", "items": ["10", "0", "0", "0", "0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["d[1]", "d[2]", "d[3]", "d[4]", "d[5]"]}, "tree": {"type": "array", "items": ["10", "10", "0", "10", "0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["[1] 1..1", "[2] 1..2", "[3] 3..3", "[4] 1..4", "[5] 5..5"]}, "log": {"type": "kv", "rows": [["book(1, 2, 10)", "..."]], "hi": [], "marks": {"book(1, 2, 10)": "cur"}, "cols": ["操作", "返回"]}}}, {"line": 65, "say": "_add：tree[3] += -10 -> <b>-10<\/b>（tree[3] 管 3..3，d[3] 在它管的段里）。下一个：index + lowbit = 3 + 1 = <b>4<\/b>。", "stats": {"_add 改的格子数": 4, "query 访问的格子数": 0}, "views": {"d": {"type": "array", "items": ["10", "0", "-10", "0", "0"], "hi": [], "marks": {"2": "cur"}, "ptrs": {}, "labels": ["d[1]", "d[2]", "d[3]", "d[4]", "d[5]"]}, "tree": {"type": "array", "items": ["10", "10", "-10", "10", "0"], "hi": [], "marks": {"2": "cur"}, "ptrs": {"index": 2}, "labels": ["[1] 1..1", "[2] 1..2", "[3] 3..3", "[4] 1..4", "[5] 5..5"]}, "log": {"type": "kv", "rows": [["book(1, 2, 10)", "..."]], "hi": [], "marks": {"book(1, 2, 10)": "cur"}, "cols": ["操作", "返回"]}}}, {"line": 65, "say": "_add：tree[4] += -10 -> <b>0<\/b>（tree[4] 管 1..4，d[3] 在它管的段里）。下一个：index + lowbit = 4 + 4 = <b>8<\/b>，超过 n 停。", "stats": {"_add 改的格子数": 5, "query 访问的格子数": 0}, "views": {"d": {"type": "array", "items": ["10", "0", "-10", "0", "0"], "hi": [], "marks": {"2": "cur"}, "ptrs": {}, "labels": ["d[1]", "d[2]", "d[3]", "d[4]", "d[5]"]}, "tree": {"type": "array", "items": ["10", "10", "-10", "0", "0"], "hi": [], "marks": {"2": "done", "3": "cur"}, "ptrs": {"index": 3}, "labels": ["[1] 1..1", "[2] 1..2", "[3] 3..3", "[4] 1..4", "[5] 5..5"]}, "log": {"type": "kv", "rows": [["book(1, 2, 10)", "..."]], "hi": [], "marks": {"book(1, 2, 10)": "cur"}, "cols": ["操作", "返回"]}}}, {"line": 70, "say": "book(2, 3, 20)：和主解一样只记两笔差分：d[2] += 20，d[4] −= 20。起点照样直接用 first = 2（改动 3）。", "stats": {"_add 改的格子数": 5, "query 访问的格子数": 0}, "views": {"d": {"type": "array", "items": ["10", "0", "-10", "0", "0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["d[1]", "d[2]", "d[3]", "d[4]", "d[5]"]}, "tree": {"type": "array", "items": ["10", "10", "-10", "0", "0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["[1] 1..1", "[2] 1..2", "[3] 3..3", "[4] 1..4", "[5] 5..5"]}, "log": {"type": "kv", "rows": [["book(1, 2, 10)", "-"], ["book(2, 3, 20)", "..."]], "hi": [], "marks": {"book(2, 3, 20)": "cur"}, "cols": ["操作", "返回"]}}}, {"line": 65, "say": "_add：tree[2] += 20 -> <b>30<\/b>（tree[2] 管 1..2，d[2] 在它管的段里）。下一个：index + lowbit = 2 + 2 = <b>4<\/b>。", "stats": {"_add 改的格子数": 6, "query 访问的格子数": 0}, "views": {"d": {"type": "array", "items": ["10", "20", "-10", "0", "0"], "hi": [], "marks": {"1": "cur"}, "ptrs": {}, "labels": ["d[1]", "d[2]", "d[3]", "d[4]", "d[5]"]}, "tree": {"type": "array", "items": ["10", "30", "-10", "0", "0"], "hi": [], "marks": {"1": "cur"}, "ptrs": {"index": 1}, "labels": ["[1] 1..1", "[2] 1..2", "[3] 3..3", "[4] 1..4", "[5] 5..5"]}, "log": {"type": "kv", "rows": [["book(1, 2, 10)", "-"], ["book(2, 3, 20)", "..."]], "hi": [], "marks": {"book(2, 3, 20)": "cur"}, "cols": ["操作", "返回"]}}}, {"line": 65, "say": "_add：tree[4] += 20 -> <b>20<\/b>（tree[4] 管 1..4，d[2] 在它管的段里）。下一个：index + lowbit = 4 + 4 = <b>8<\/b>，超过 n 停。", "stats": {"_add 改的格子数": 7, "query 访问的格子数": 0}, "views": {"d": {"type": "array", "items": ["10", "20", "-10", "0", "0"], "hi": [], "marks": {"1": "cur"}, "ptrs": {}, "labels": ["d[1]", "d[2]", "d[3]", "d[4]", "d[5]"]}, "tree": {"type": "array", "items": ["10", "30", "-10", "20", "0"], "hi": [], "marks": {"1": "done", "3": "cur"}, "ptrs": {"index": 3}, "labels": ["[1] 1..1", "[2] 1..2", "[3] 3..3", "[4] 1..4", "[5] 5..5"]}, "log": {"type": "kv", "rows": [["book(1, 2, 10)", "-"], ["book(2, 3, 20)", "..."]], "hi": [], "marks": {"book(2, 3, 20)": "cur"}, "cols": ["操作", "返回"]}}}, {"line": 72, "say": "闭区间在 <b>last + 1 = 4<\/b> 撤销（改动 4）。注意这里是 last + 1，主解是 diff[last]：主解 0-based，这里 1-based，正好错开一位。照抄主解写 _add(last, …)，样例实跑得 [10, 45, 25, 25, 25]。", "stats": {"_add 改的格子数": 7, "query 访问的格子数": 0}, "views": {"d": {"type": "array", "items": ["10", "20", "-10", "0", "0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["d[1]", "d[2]", "d[3]", "d[4]", "d[5]"]}, "tree": {"type": "array", "items": ["10", "30", "-10", "20", "0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["[1] 1..1", "[2] 1..2", "[3] 3..3", "[4] 1..4", "[5] 5..5"]}, "log": {"type": "kv", "rows": [["book(1, 2, 10)", "-"], ["book(2, 3, 20)", "..."]], "hi": [], "marks": {"book(2, 3, 20)": "cur"}, "cols": ["操作", "返回"]}}}, {"line": 65, "say": "_add：tree[4] += -20 -> <b>0<\/b>（tree[4] 管 1..4，d[4] 在它管的段里）。下一个：index + lowbit = 4 + 4 = <b>8<\/b>，超过 n 停。", "stats": {"_add 改的格子数": 8, "query 访问的格子数": 0}, "views": {"d": {"type": "array", "items": ["10", "20", "-10", "-20", "0"], "hi": [], "marks": {"3": "cur"}, "ptrs": {}, "labels": ["d[1]", "d[2]", "d[3]", "d[4]", "d[5]"]}, "tree": {"type": "array", "items": ["10", "30", "-10", "0", "0"], "hi": [], "marks": {"3": "cur"}, "ptrs": {"index": 3}, "labels": ["[1] 1..1", "[2] 1..2", "[3] 3..3", "[4] 1..4", "[5] 5..5"]}, "log": {"type": "kv", "rows": [["book(1, 2, 10)", "-"], ["book(2, 3, 20)", "..."]], "hi": [], "marks": {"book(2, 3, 20)": "cur"}, "cols": ["操作", "返回"]}}}, {"line": 70, "say": "book(2, 5, 25)：和主解一样只记两笔差分：d[2] += 25，终点 last = n，后面没有航班，不用撤销。起点照样直接用 first = 2（改动 3）。", "stats": {"_add 改的格子数": 8, "query 访问的格子数": 0}, "views": {"d": {"type": "array", "items": ["10", "20", "-10", "-20", "0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["d[1]", "d[2]", "d[3]", "d[4]", "d[5]"]}, "tree": {"type": "array", "items": ["10", "30", "-10", "0", "0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["[1] 1..1", "[2] 1..2", "[3] 3..3", "[4] 1..4", "[5] 5..5"]}, "log": {"type": "kv", "rows": [["book(1, 2, 10)", "-"], ["book(2, 3, 20)", "-"], ["book(2, 5, 25)", "..."]], "hi": [], "marks": {"book(2, 5, 25)": "cur"}, "cols": ["操作", "返回"]}}}, {"line": 65, "say": "_add：tree[2] += 25 -> <b>55<\/b>（tree[2] 管 1..2，d[2] 在它管的段里）。下一个：index + lowbit = 2 + 2 = <b>4<\/b>。", "stats": {"_add 改的格子数": 9, "query 访问的格子数": 0}, "views": {"d": {"type": "array", "items": ["10", "45", "-10", "-20", "0"], "hi": [], "marks": {"1": "cur"}, "ptrs": {}, "labels": ["d[1]", "d[2]", "d[3]", "d[4]", "d[5]"]}, "tree": {"type": "array", "items": ["10", "55", "-10", "0", "0"], "hi": [], "marks": {"1": "cur"}, "ptrs": {"index": 1}, "labels": ["[1] 1..1", "[2] 1..2", "[3] 3..3", "[4] 1..4", "[5] 5..5"]}, "log": {"type": "kv", "rows": [["book(1, 2, 10)", "-"], ["book(2, 3, 20)", "-"], ["book(2, 5, 25)", "..."]], "hi": [], "marks": {"book(2, 5, 25)": "cur"}, "cols": ["操作", "返回"]}}}, {"line": 65, "say": "_add：tree[4] += 25 -> <b>25<\/b>（tree[4] 管 1..4，d[2] 在它管的段里）。下一个：index + lowbit = 4 + 4 = <b>8<\/b>，超过 n 停。", "stats": {"_add 改的格子数": 10, "query 访问的格子数": 0}, "views": {"d": {"type": "array", "items": ["10", "45", "-10", "-20", "0"], "hi": [], "marks": {"1": "cur"}, "ptrs": {}, "labels": ["d[1]", "d[2]", "d[3]", "d[4]", "d[5]"]}, "tree": {"type": "array", "items": ["10", "55", "-10", "25", "0"], "hi": [], "marks": {"1": "done", "3": "cur"}, "ptrs": {"index": 3}, "labels": ["[1] 1..1", "[2] 1..2", "[3] 3..3", "[4] 1..4", "[5] 5..5"]}, "log": {"type": "kv", "rows": [["book(1, 2, 10)", "-"], ["book(2, 3, 20)", "-"], ["book(2, 5, 25)", "..."]], "hi": [], "marks": {"book(2, 5, 25)": "cur"}, "cols": ["操作", "返回"]}}}, {"line": 72, "say": "last = 5 = n：航班 n 后面没有航班，<b>跳过撤销<\/b>（改动 4）。其实去掉 if 直接 _add(6, …) 也对：while index &lt;= n 一开始就不成立，什么都不改；写 if 只是让人一眼看懂。", "stats": {"_add 改的格子数": 10, "query 访问的格子数": 0}, "views": {"d": {"type": "array", "items": ["10", "45", "-10", "-20", "0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["d[1]", "d[2]", "d[3]", "d[4]", "d[5]"]}, "tree": {"type": "array", "items": ["10", "55", "-10", "25", "0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["[1] 1..1", "[2] 1..2", "[3] 3..3", "[4] 1..4", "[5] 5..5"]}, "log": {"type": "kv", "rows": [["book(1, 2, 10)", "-"], ["book(2, 3, 20)", "-"], ["book(2, 5, 25)", "..."]], "hi": [], "marks": {"book(2, 5, 25)": "cur"}, "cols": ["操作", "返回"]}}}, {"line": 76, "say": "query(3)：航班 3 现在的座位数 = 差分前缀和 d[1] + … + d[3]。主解要从头扫 O(N)；树状数组沿 <b>i −= lowbit(i)<\/b> 往下跳，只加几个格子（改动 5）。", "stats": {"_add 改的格子数": 10, "query 访问的格子数": 0}, "views": {"d": {"type": "array", "items": ["10", "45", "-10", "-20", "0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["d[1]", "d[2]", "d[3]", "d[4]", "d[5]"]}, "tree": {"type": "array", "items": ["10", "55", "-10", "25", "0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["[1] 1..1", "[2] 1..2", "[3] 3..3", "[4] 1..4", "[5] 5..5"]}, "log": {"type": "kv", "rows": [["book(1, 2, 10)", "-"], ["book(2, 3, 20)", "-"], ["book(2, 5, 25)", "-"], ["query(3)", "..."]], "hi": [], "marks": {"query(3)": "cur"}, "cols": ["操作", "返回"]}}}, {"line": 79, "say": "加上 tree[3]（管 3..3）= -10 -> current_seats = <b>-10<\/b>。下一个：i − lowbit = 3 − 1 = <b>2<\/b>。", "stats": {"_add 改的格子数": 10, "query 访问的格子数": 1}, "views": {"d": {"type": "array", "items": ["10", "45", "-10", "-20", "0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["d[1]", "d[2]", "d[3]", "d[4]", "d[5]"]}, "tree": {"type": "array", "items": ["10", "55", "-10", "25", "0"], "hi": [], "marks": {"2": "ok"}, "ptrs": {"i": 2}, "labels": ["[1] 1..1", "[2] 1..2", "[3] 3..3", "[4] 1..4", "[5] 5..5"]}, "log": {"type": "kv", "rows": [["book(1, 2, 10)", "-"], ["book(2, 3, 20)", "-"], ["book(2, 5, 25)", "-"], ["query(3)", "..."]], "hi": [], "marks": {"query(3)": "cur"}, "cols": ["操作", "返回"]}}}, {"line": 79, "say": "加上 tree[2]（管 1..2）= 55 -> current_seats = <b>45<\/b>。下一个：i − lowbit = 2 − 2 = <b>0<\/b>，到 0 停。", "stats": {"_add 改的格子数": 10, "query 访问的格子数": 2}, "views": {"d": {"type": "array", "items": ["10", "45", "-10", "-20", "0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["d[1]", "d[2]", "d[3]", "d[4]", "d[5]"]}, "tree": {"type": "array", "items": ["10", "55", "-10", "25", "0"], "hi": [], "marks": {"2": "sel", "1": "ok"}, "ptrs": {"i": 1}, "labels": ["[1] 1..1", "[2] 1..2", "[3] 3..3", "[4] 1..4", "[5] 5..5"]}, "log": {"type": "kv", "rows": [["book(1, 2, 10)", "-"], ["book(2, 3, 20)", "-"], ["book(2, 5, 25)", "-"], ["query(3)", "..."]], "hi": [], "marks": {"query(3)": "cur"}, "cols": ["操作", "返回"]}}}, {"line": 81, "say": "query(3) 返回 <b>45<\/b>：访问了 tree[3] + tree[2]，正好拼出 d[1..3] = [10, 45, -10] 的和。", "stats": {"_add 改的格子数": 10, "query 访问的格子数": 2}, "views": {"d": {"type": "array", "items": ["10", "45", "-10", "-20", "0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["d[1]", "d[2]", "d[3]", "d[4]", "d[5]"]}, "tree": {"type": "array", "items": ["10", "55", "-10", "25", "0"], "hi": [], "marks": {"2": "ok", "1": "ok"}, "ptrs": {}, "labels": ["[1] 1..1", "[2] 1..2", "[3] 3..3", "[4] 1..4", "[5] 5..5"]}, "log": {"type": "kv", "rows": [["book(1, 2, 10)", "-"], ["book(2, 3, 20)", "-"], ["book(2, 5, 25)", "-"], ["query(3)", "45"]], "hi": [], "marks": {}, "cols": ["操作", "返回"]}}}, {"line": 70, "say": "<b>取消<\/b>就是 seats 为负，差分照样成立。book(2, 5, -25)：和主解一样只记两笔差分：d[2] += -25，终点 last = n，后面没有航班，不用撤销。起点照样直接用 first = 2（改动 3）。", "stats": {"_add 改的格子数": 10, "query 访问的格子数": 2}, "views": {"d": {"type": "array", "items": ["10", "45", "-10", "-20", "0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["d[1]", "d[2]", "d[3]", "d[4]", "d[5]"]}, "tree": {"type": "array", "items": ["10", "55", "-10", "25", "0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["[1] 1..1", "[2] 1..2", "[3] 3..3", "[4] 1..4", "[5] 5..5"]}, "log": {"type": "kv", "rows": [["book(1, 2, 10)", "-"], ["book(2, 3, 20)", "-"], ["book(2, 5, 25)", "-"], ["query(3)", "45"], ["book(2, 5, -25)", "..."]], "hi": [], "marks": {"book(2, 5, -25)": "cur"}, "cols": ["操作", "返回"]}}}, {"line": 65, "say": "_add：tree[2] += -25 -> <b>30<\/b>（tree[2] 管 1..2，d[2] 在它管的段里）。下一个：index + lowbit = 2 + 2 = <b>4<\/b>。", "stats": {"_add 改的格子数": 11, "query 访问的格子数": 2}, "views": {"d": {"type": "array", "items": ["10", "20", "-10", "-20", "0"], "hi": [], "marks": {"1": "cur"}, "ptrs": {}, "labels": ["d[1]", "d[2]", "d[3]", "d[4]", "d[5]"]}, "tree": {"type": "array", "items": ["10", "30", "-10", "25", "0"], "hi": [], "marks": {"1": "cur"}, "ptrs": {"index": 1}, "labels": ["[1] 1..1", "[2] 1..2", "[3] 3..3", "[4] 1..4", "[5] 5..5"]}, "log": {"type": "kv", "rows": [["book(1, 2, 10)", "-"], ["book(2, 3, 20)", "-"], ["book(2, 5, 25)", "-"], ["query(3)", "45"], ["book(2, 5, -25)", "..."]], "hi": [], "marks": {"book(2, 5, -25)": "cur"}, "cols": ["操作", "返回"]}}}, {"line": 65, "say": "_add：tree[4] += -25 -> <b>0<\/b>（tree[4] 管 1..4，d[2] 在它管的段里）。下一个：index + lowbit = 4 + 4 = <b>8<\/b>，超过 n 停。", "stats": {"_add 改的格子数": 12, "query 访问的格子数": 2}, "views": {"d": {"type": "array", "items": ["10", "20", "-10", "-20", "0"], "hi": [], "marks": {"1": "cur"}, "ptrs": {}, "labels": ["d[1]", "d[2]", "d[3]", "d[4]", "d[5]"]}, "tree": {"type": "array", "items": ["10", "30", "-10", "0", "0"], "hi": [], "marks": {"1": "done", "3": "cur"}, "ptrs": {"index": 3}, "labels": ["[1] 1..1", "[2] 1..2", "[3] 3..3", "[4] 1..4", "[5] 5..5"]}, "log": {"type": "kv", "rows": [["book(1, 2, 10)", "-"], ["book(2, 3, 20)", "-"], ["book(2, 5, 25)", "-"], ["query(3)", "45"], ["book(2, 5, -25)", "..."]], "hi": [], "marks": {"book(2, 5, -25)": "cur"}, "cols": ["操作", "返回"]}}}, {"line": 72, "say": "last = 5 = n：航班 n 后面没有航班，<b>跳过撤销<\/b>（改动 4）。其实去掉 if 直接 _add(6, …) 也对：while index &lt;= n 一开始就不成立，什么都不改；写 if 只是让人一眼看懂。", "stats": {"_add 改的格子数": 12, "query 访问的格子数": 2}, "views": {"d": {"type": "array", "items": ["10", "20", "-10", "-20", "0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["d[1]", "d[2]", "d[3]", "d[4]", "d[5]"]}, "tree": {"type": "array", "items": ["10", "30", "-10", "0", "0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["[1] 1..1", "[2] 1..2", "[3] 3..3", "[4] 1..4", "[5] 5..5"]}, "log": {"type": "kv", "rows": [["book(1, 2, 10)", "-"], ["book(2, 3, 20)", "-"], ["book(2, 5, 25)", "-"], ["query(3)", "45"], ["book(2, 5, -25)", "..."]], "hi": [], "marks": {"book(2, 5, -25)": "cur"}, "cols": ["操作", "返回"]}}}, {"line": 76, "say": "query(3)：航班 3 现在的座位数 = 差分前缀和 d[1] + … + d[3]。主解要从头扫 O(N)；树状数组沿 <b>i −= lowbit(i)<\/b> 往下跳，只加几个格子（改动 5）。", "stats": {"_add 改的格子数": 12, "query 访问的格子数": 2}, "views": {"d": {"type": "array", "items": ["10", "20", "-10", "-20", "0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["d[1]", "d[2]", "d[3]", "d[4]", "d[5]"]}, "tree": {"type": "array", "items": ["10", "30", "-10", "0", "0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["[1] 1..1", "[2] 1..2", "[3] 3..3", "[4] 1..4", "[5] 5..5"]}, "log": {"type": "kv", "rows": [["book(1, 2, 10)", "-"], ["book(2, 3, 20)", "-"], ["book(2, 5, 25)", "-"], ["query(3)", "45"], ["book(2, 5, -25)", "-"], ["query(3)", "..."]], "hi": [], "marks": {"query(3)": "cur"}, "cols": ["操作", "返回"]}}}, {"line": 79, "say": "加上 tree[3]（管 3..3）= -10 -> current_seats = <b>-10<\/b>。下一个：i − lowbit = 3 − 1 = <b>2<\/b>。", "stats": {"_add 改的格子数": 12, "query 访问的格子数": 3}, "views": {"d": {"type": "array", "items": ["10", "20", "-10", "-20", "0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["d[1]", "d[2]", "d[3]", "d[4]", "d[5]"]}, "tree": {"type": "array", "items": ["10", "30", "-10", "0", "0"], "hi": [], "marks": {"2": "ok"}, "ptrs": {"i": 2}, "labels": ["[1] 1..1", "[2] 1..2", "[3] 3..3", "[4] 1..4", "[5] 5..5"]}, "log": {"type": "kv", "rows": [["book(1, 2, 10)", "-"], ["book(2, 3, 20)", "-"], ["book(2, 5, 25)", "-"], ["query(3)", "45"], ["book(2, 5, -25)", "-"], ["query(3)", "..."]], "hi": [], "marks": {"query(3)": "cur"}, "cols": ["操作", "返回"]}}}, {"line": 79, "say": "加上 tree[2]（管 1..2）= 30 -> current_seats = <b>20<\/b>。下一个：i − lowbit = 2 − 2 = <b>0<\/b>，到 0 停。", "stats": {"_add 改的格子数": 12, "query 访问的格子数": 4}, "views": {"d": {"type": "array", "items": ["10", "20", "-10", "-20", "0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["d[1]", "d[2]", "d[3]", "d[4]", "d[5]"]}, "tree": {"type": "array", "items": ["10", "30", "-10", "0", "0"], "hi": [], "marks": {"2": "sel", "1": "ok"}, "ptrs": {"i": 1}, "labels": ["[1] 1..1", "[2] 1..2", "[3] 3..3", "[4] 1..4", "[5] 5..5"]}, "log": {"type": "kv", "rows": [["book(1, 2, 10)", "-"], ["book(2, 3, 20)", "-"], ["book(2, 5, 25)", "-"], ["query(3)", "45"], ["book(2, 5, -25)", "-"], ["query(3)", "..."]], "hi": [], "marks": {"query(3)": "cur"}, "cols": ["操作", "返回"]}}}, {"line": 81, "say": "query(3) 返回 <b>20<\/b>：访问了 tree[3] + tree[2]，正好拼出 d[1..3] = [10, 20, -10] 的和。 取消之后航班 3 从 45 变成 20，和 brute 一致。复杂度：每次 book 两次 _add、每次 query 一次前缀和，都是 <b>O(log N)<\/b>；空间 tree 是 O(N)。主解每次查询要重扫差分 O(N)，1e5 次交替操作就是 1e10。", "stats": {"_add 改的格子数": 12, "query 访问的格子数": 4}, "views": {"d": {"type": "array", "items": ["10", "20", "-10", "-20", "0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["d[1]", "d[2]", "d[3]", "d[4]", "d[5]"]}, "tree": {"type": "array", "items": ["10", "30", "-10", "0", "0"], "hi": [], "marks": {"2": "ok", "1": "ok"}, "ptrs": {}, "labels": ["[1] 1..1", "[2] 1..2", "[3] 3..3", "[4] 1..4", "[5] 5..5"]}, "log": {"type": "kv", "rows": [["book(1, 2, 10)", "-"], ["book(2, 3, 20)", "-"], ["book(2, 5, 25)", "-"], ["query(3)", "45"], ["book(2, 5, -25)", "-"], ["query(3)", "20"]], "hi": [], "marks": {}, "cols": ["操作", "返回"]}}}]}], "why": {"title": "为什么减在 diff[last]，数组为什么开 n + 1", "nav": "为什么这样做", "intro": ["差分本身一句话就懂：起点加、终点后一位减。真正容易写错的是<b>下标换算<\/b>：航班 1-based，数组 0-based。", "关键一句：<b>航班 first 的下标是 first − 1；航班 last 的下一个航班是 last + 1，它的下标正好是 last<\/b>。所以代码是 diff[first − 1] += seats、diff[last] −= seats；last 最大是 n，所以要开 n + 1 格。"], "boxes": [{"win": true, "tag": "主解：diff[first − 1] += seats，diff[last] −= seats，开 n + 1 格", "title": "每条预订恰好盖住 first..last", "items": ["加在下标 first − 1：从航班 first 开始累计。", "减在下标 last：航班 last 之后（航班 last + 1）不再累计。", "last = n 时写 diff[n]，那是哨兵格，扫描只走 range(n)，从来不读它。", "每条预订 2 次 O(1) 写，总共 O(N + M)。"]}, {"win": false, "tag": "错：以为要换成 0-based，减在 diff[last − 1]", "title": "每段少盖最后一个航班，不报错", "items": ["样例 1 实跑得 <b>[10, 45, 25, 25, 0]<\/b>（应为 [10, 55, 45, 25, 25]）。", "[[4,4,9]]，n = 4 实跑得 <b>[0, 0, 0, 0]<\/b>：只盖一个航班的预订整个消失。", "静默错，小样例里很容易看漏。"]}, {"win": false, "tag": "错：diff 只开 n 格", "title": "last = n 时越界", "items": ["样例 1 的 [2, 5, 25] 要写 diff[5]，直接 <b>IndexError<\/b>。", "[[1,1,7]]，n = 2 却得 [7, 0] 能过：只有 last = n 才炸，自测容易漏。", "也有人减在 diff[last + 1] 并开 n + 2 格：能对，但多一格白开；diff[last + 1] 配 n + 1 格样例 1 一样 IndexError。"]}, {"win": true, "tag": "追问 1：树状数组里反过来是 first 和 last + 1", "title": "1-based 不用减 1", "items": ["tree 从 1 开始：起点直接 _add(first)，终点 _add(last + 1)。", "照抄主解写 _add(last, …)：样例实跑得 [10, 45, 25, 25, 25]。", "写 _add(first − 1, …)：first = 1 时 index = 0，0 &amp; −0 = 0，<b>死循环<\/b>。"]}]}, "scale": {"title": "规模一变，谁先扛不住", "intro": ["滑块调航班数 N、预订数 M、查询数 Q。条长是按复杂度估的基本操作数，每组按最大的那条画满。"], "params": [{"id": "N", "label": "航班数 N", "min": 1, "max": 6, "val": 4.3, "log": true}, {"id": "M", "label": "预订数 M", "min": 0, "max": 6, "val": 4.3, "log": true}, {"id": "Q", "label": "交替的查询数 Q（追问 1）", "min": 0, "max": 6, "val": 5, "log": true}], "groups": [{"title": "一次性给完：算出全部 N 个航班", "unit": " 次", "rows": [["差分 N + 2M", "N + 2*M", "g"], ["树状数组 2M·log N + N·log N", "2*M*lg(N+1) + N*lg(N+1)", ""], ["暴力 N·M（最坏每段都是整段）", "N*M", "c"]]}, {"title": "预订和查询交替来（M 次 book + Q 次 query）", "unit": " 次", "rows": [["树状数组 (2M + Q)·log N", "(2*M+Q)*lg(N+1)", "g"], ["差分 + 每次查询重扫 2M + Q·N", "2*M + Q*N", "c"]]}, {"title": "额外内存", "unit": " 格", "rows": [["差分：diff + answer", "2*N + 1", "g"], ["树状数组：tree", "N + 1", ""], ["暴力：answer", "N", "c"]]}], "note": "暴力按最坏「每条预订都是整段」估。实跑 N = M = 2e4、全是整段：暴力 8.17 秒，差分 0.0012 秒。lg 是 log2。"}, "ops": {"title": "每个操作到底花多少", "intro": ["主解只有三种动作：开数组、记一条预订（两次写）、扫一格。追问 1 换成 _add 和 query 两种 O(log N) 的动作。"], "cols": ["操作", "代码", "做了什么", "代价", "动画里在哪"], "code_col": 1, "cost_col": 3, "rows": [["开差分", "diff = [0] * (n + 1)", "前 n 格对应航班 1..n，最后一格是哨兵", "O(N)，一次", "场景 1 第一帧"], ["记起点", "diff[first - 1] += seats", "从航班 first 开始多 seats", "O(1)，每条预订一次", "场景 1 绿格"], ["记退出", "diff[last] -= seats", "航班 last 之后不再多 seats；last = n 时写进哨兵", "O(1)，每条预订一次", "场景 1 红格"], ["扫一格", "current_seats += diff[flight_index]", "开始的加进来、退出的减出去", "O(1)，共 N 次", "场景 1 黄格右移"], ["填答案", "answer.append(current_seats)", "累计值就是这个航班的座位数", "O(1) 摊还，共 N 次", "场景 1 answer 变长"], ["暴力加一段", "for flight_index in range(first - 1, last)", "一格一格加 seats", "O(段长)，最坏 O(N)", "对比用，不在动画里"], ["树状数组单点加", "_add: index += index & -index", "改所有管着这个点的格子", "O(log N)", "场景 2 黄格往右跳"], ["树状数组前缀和", "query: i -= i & -i", "几个格子拼出 d[1..i] 的和", "O(log N)", "场景 2 绿格往左跳"], ["拼车一站", "current_passengers += change", "加上这一站的净上下车，超载就 False", "O(1)，共 U + 1 站", "追问 2，没做动画"]]}, "cmp_note": "N 航班数，M 预订数，T 行程数，U 最大站点。面试先说暴力 O(N·M)，最坏 4e8；再说区间加只在两头记一笔、最后前缀和，O(N + M)；如果预订和查询交替来，差分每次查都要 O(N) 重扫，换成树状数组存差分，每次 O(log N)。", "extra": [{"id": "proof", "title": "为什么答案一定对（不变量）", "nav": "为什么一定对", "html": "<ol><li><b>每条预订的贡献<\/b>：它在下标 first − 1 加入累计、在下标 last 退出累计，所以只贡献给下标 first − 1 .. last − 1，也就是航班 first..last，一个不多一个不少。<\/li><li><b>扫描的不变量<\/b>：扫完下标 i 后，current_seats = 所有满足 first − 1 &lt;= i &lt; last 的预订的 seats 之和 = 盖住航班 i + 1 的预订之和。<\/li><li><b>保持<\/b>：开始时 0，没有预订在累计里；走到 i 加上 diff[i]，等于加上「在 i 开始的」、减去「在 i 退出的」，剩下的正好是盖住 i 的。多条预订互不干扰，顺序无所谓（加法交换）。<\/li><li><b>结束<\/b>：i 走到 n − 1，每个 answer[i] 都按不变量填好。diff[n] 只收「在航班 n 之后退出」的减法，扫描不读它，不影响任何航班。<\/li><li><b>追问 1<\/b>：tree 始终满足「tree[k] = d[k − lowbit(k) + 1 .. k] 之和」。_add(p) 改的正好是所有段里含 p 的格子；query(i) 沿 i −= lowbit 拆出的段首尾相接、恰好铺满 1..i，所以加起来 = d 的前缀和 = 航班 i 的座位数。<\/li><li><b>追问 2<\/b>：拼车左闭右开，diff[end] 减；扫到站 x 的累计 = 所有 start &lt;= x &lt; end 的行程人数 = 此刻车上人数。同站先下后上自动合并在 diff[x] 里。<\/li><\/ol>"}, {"id": "trace", "title": "diff 和前缀和一步步（样例 1 实跑）", "nav": "diff 一步步", "html": "<div style=\"overflow-x:auto\"><table class=\"kv\"><tr><th>步骤<\/th><th>diff（6 格）<\/th><th>current_seats<\/th><th>answer<\/th><\/tr><tr><td>[1, 2, 10]<\/td><td>[10, 0, −10, 0, 0, 0]<\/td><td>-<\/td><td>-<\/td><\/tr><tr><td>[2, 3, 20]<\/td><td>[10, 20, −10, −20, 0, 0]<\/td><td>-<\/td><td>-<\/td><\/tr><tr><td>[2, 5, 25]<\/td><td>[10, 45, −10, −20, 0, −25]<\/td><td>-<\/td><td>-<\/td><\/tr><tr><td>扫 i = 0<\/td><td>+10<\/td><td>10<\/td><td>[10]<\/td><\/tr><tr><td>扫 i = 1<\/td><td>+45<\/td><td>55<\/td><td>[10, 55]<\/td><\/tr><tr><td>扫 i = 2<\/td><td>−10（预订 1 退出）<\/td><td>45<\/td><td>[10, 55, 45]<\/td><\/tr><tr><td>扫 i = 3<\/td><td>−20（预订 2 退出）<\/td><td>25<\/td><td>[10, 55, 45, 25]<\/td><\/tr><tr><td>扫 i = 4<\/td><td>0<\/td><td>25<\/td><td>[10, 55, 45, 25, 25]<\/td><\/tr><\/table><\/div><p>diff[5] = −25 是预订 3 在航班 5 之后的退出，扫描只走 0..4，从来不读它。<\/p>"}, {"id": "bugs", "title": "易错现场（都是把 sol 改坏一处实跑的）", "nav": "易错现场", "html": "<ul><li><b>diff 只开 n 格<\/b>：样例 1 直接 IndexError；[[1,1,7]]，n = 2 却得 [7, 0] 能过。<\/li><li><b>减在 diff[last − 1]<\/b>：样例 1 得 <b>[10, 45, 25, 25, 0]<\/b>；[[4,4,9]]，n = 4 得 [0, 0, 0, 0]。<\/li><li><b>加在 diff[first]（忘了 −1）<\/b>：样例 1 得 <b>[0, 10, 45, 25, 25]<\/b>，整体右移。<\/li><li><b>忘了累计，append(diff[i])<\/b>：样例 1 得 <b>[10, 45, −10, −20, 0]<\/b>。<\/li><li><b>扫描写成 range(n + 1)<\/b>：样例 1 得 [10, 55, 45, 25, 25, 0]，多一格。<\/li><li><b>追问 1：_add(first − 1, …)<\/b>：first = 1 时死循环；<b>_add(last, …)<\/b>：样例 1 得 [10, 45, 25, 25, 25]；query 写成 while i &gt;= 0：死循环。<\/li><li><b>追问 2：diff[end + 1]<\/b>：直接 IndexError；多开一格后 [[2,1,5],[3,5,7]]，capacity = 3 得 False（应为 True）。比较写成 &gt;=：[[2,1,5],[3,3,7]]，capacity = 5 得 False（应为 True）。<\/li><\/ul>"}], "uml": [{"title": "主解流程", "src": "flowchart TD\n  A[diff 开 n + 1 格] --> B{还有预订}\n  B -- 有 --> C[diff first-1 加 seats]\n  C --> D[diff last 减 seats]\n  D --> B\n  B -- 没有 --> E[current_seats = 0]\n  E --> F{flight_index 小于 n}\n  F -- 是 --> G[current_seats 加 diff flight_index]\n  G --> H[answer 追加 current_seats]\n  H --> F\n  F -- 否 --> I[返回 answer]"}, {"title": "类图：一个在线类和三个函数", "src": "classDiagram\n  class OnlineBookings {\n    +n int\n    +tree list\n    +__init__(n) None\n    -_add(index, seats) None\n    +book(first, last, seats) None\n    +query(i) int\n  }\n  class FlightModule {\n    +brute_flight_bookings(bookings, n) list\n    +flight_bookings(bookings, n) list\n    +car_pooling(trips, capacity) bool\n  }\n  FlightModule ..> OnlineBookings : 追问 1 在线版"}, {"title": "时序图：追问 1 一次 book 和一次 query", "src": "sequenceDiagram\n  participant U as 调用方\n  participant O as OnlineBookings\n  U->>O: book first last seats\n  O->>O: _add first seats 沿 index 加 lowbit 往上\n  alt last 小于 n\n    O->>O: _add last+1 负 seats\n  end\n  U->>O: query i\n  loop i 大于 0\n    O->>O: 加 tree i 然后 i 减 lowbit\n  end\n  O-->>U: 航班 i 的座位数"}], "understand": {"plain": ["给你 <b>n<\/b> 个航班，编号 1..n；还有一串预订 <b>bookings<\/b>，每条 [first, last, seats]。", "每条预订的意思：从航班 first 到 last（<b>两头都含<\/b>），<b>每个<\/b>航班都多订 seats 个座。", "要你求：所有预订加完以后，每个航班一共订了多少座，返回长度 n 的数组（answer[0] 是航班 1）。"], "examples": [{"name": "样例 1", "input": {"bookings（画成区间）": {"type": "intervals", "bars": [{"s": 0, "e": 2, "label": "预订 1", "text": "航班 1..2 每个 +10", "cls": "done"}, {"s": 1, "e": 3, "label": "预订 2", "text": "航班 2..3 每个 +20", "cls": "done"}, {"s": 1, "e": 5, "label": "预订 3", "text": "航班 2..5 每个 +25", "cls": "done"}], "lo": 0, "hi_x": 5, "cursor": null}, "n": {"type": "array", "items": ["5"], "hi": [], "marks": {}, "ptrs": {}}}, "output": {"answer": {"type": "array", "items": ["10", "55", "45", "25", "25"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok", "4": "ok"}, "ptrs": {}, "labels": ["航班1", "航班2", "航班3", "航班4", "航班5"]}}, "why": "航班 2 被三条预订都盖住：10 + 20 + 25 = <b>55<\/b>；航班 3 被后两条盖住：20 + 25 = <b>45<\/b>；航班 4、5 只有最后一条：<b>25<\/b>。"}, {"name": "样例 2", "input": {"bookings": {"type": "intervals", "bars": [{"s": 0, "e": 2, "label": "预订 1", "text": "航班 1..2 +10", "cls": "done"}, {"s": 1, "e": 2, "label": "预订 2", "text": "航班 2 +15", "cls": "done"}], "lo": 0, "hi_x": 2, "cursor": null}, "n": {"type": "array", "items": ["2"], "hi": [], "marks": {}, "ptrs": {}}}, "output": {"answer": {"type": "array", "items": ["10", "25"], "hi": [], "marks": {"0": "ok", "1": "ok"}, "ptrs": {}, "labels": ["航班1", "航班2"]}}, "why": "航班 1 只有第一条：10；航班 2 两条都盖住：10 + 15 = <b>25<\/b>。"}], "rules": [{"rule": "航班从 1 编号，答案下标从 0 开始。", "eg": "bookings = [[1,1,7]]，n = 2 -> [7, 0]：7 在 answer[0]。"}, {"rule": "last 可以等于 n（最后一个航班）。", "eg": "bookings = [[4,4,9]]，n = 4 -> [0, 0, 0, 9]。差分只开 n 格这里就越界。"}, {"rule": "first..last 是闭区间，两头都加。", "eg": "bookings = [[2,3,1]]，n = 3 -> [0, 1, 1]：航班 3 也有。"}, {"rule": "没有预订也要返回 n 个 0。", "eg": "bookings = []，n = 3 -> [0, 0, 0]。"}], "idea": {"signals": ["「从 first 到 last 每个都加 seats」：连续一段整体加同一个数 -> 区间加，第一反应差分。", "「全部预订加完再问」：先改完、最后才查 -> 离线，最后一遍前缀和就够。", "n、m 都到 2e4：一格格加最坏 4e8 次 -> 每条预订必须 O(1)。原帖面试官直接点了「prefix sum + differential sequence」。"], "derive": ["手算的第二种看法里，我们只记了「哪里开始加、哪里不再加」，中间的格子根本没碰。", "「在 first 开始」= 在航班 first 的位置记 +seats；「在 last 之后不再加」= 在航班 last + 1 的位置记 −seats。这个记账本就是 diff。", "换成 0-based：航班 first 的下标是 first − 1；航班 last + 1 的下标正好是 last。所以 diff[first − 1] += seats、diff[last] −= seats。", "last 最大是 n，要写 diff[n]，所以开 n + 1 格；最后从左往右累加 diff 的前 n 格，就是每个航班的座位数。"], "why": ["<b>每条预订恰好盖住 first..last<\/b>：在下标 first − 1 进入累计、在下标 last 退出，所以只贡献给下标 first − 1..last − 1。", "<b>多条预订互不干扰<\/b>：加法可以交换，各自的贡献叠起来就是总和，预订顺序无所谓。", "<b>所以扫到下标 i 的累计值 = 盖住航班 i + 1 的预订之和<\/b>，正好是 answer[i]。总共 O(N + M)，和每段多长无关。"], "not": ["「一格格加」：答案对，但 2e4 条整段预订实跑 8.17 秒（差分 0.0012 秒）。", "「以为要换 0-based，减在 diff[last − 1]」：样例 1 实跑得 [10, 45, 25, 25, 0]，每段少盖最后一个航班，不报错。", "「diff 只开 n 格」：样例 1 的 [2, 5, 25] 要写 diff[5]，直接 IndexError。"]}, "ask": ["first..last 是闭区间吗？编号从 1 开始吗？（是）", "预订是一次性给完，还是会和查询交替来？（一次性；交替见追问 1）", "会不会有取消（seats 为负）？（差分照样成立）", "能不能改调用方的 bookings？（不能，只读）"], "card": "<p><b>题目<\/b>：n 个航班编号 1..n，每条预订 [first, last, seats] 给 first..last 每个航班加 seats。<\/p><p><b>求<\/b>：每个航班一共订了多少座。<\/p><p><b>样例 1<\/b>：bookings = [[1,2,10],[2,3,20],[2,5,25]]，n = 5 -> <b>[10, 55, 45, 25, 25]<\/b>。<\/p><p>左边先像人一样手算一遍，不看代码。<\/p>"}, "code": "# ===== 题目理解 =====\n# 每条预订给一段航班各加 seats 个座位，返回每个航班的座位总数。\n# 假设：航班从 1 编号，first..last 是闭区间；主问题一次性给出预订。\n# 假设：输入合法且不修改输入；负 seats 表示取消，差分仍然适用。\n# ===== 样例答案 =====\n# [[1,2,10],[2,3,20],[2,5,25]], n=5 -> [10,55,45,25,25]。\n# 航班 2 累计 10+20+25；航班 3 累计 20+25。\n# [[1,2,10],[2,2,15]], n=2 -> [10,25]。\n# ===== 核心思路（分步骤）=====\n# 1. 用差分记录增量：起点 first-1 加 seats，终点后一位 last 减 seats。\n# 2. 开 n+1 格：last=n 时，哨兵 diff[n] 仍可安全写入。\n# 3. 扫描前 n 格累加；每条预订在起点加入，在终点后退出。\n#    不变量：扫描到下标 i 的前缀和就是覆盖航班 i+1 的全部预订之和。\n# ===== 代码结构 =====\n# - brute_flight_bookings(bookings, n)：逐航班累加，作为对拍基准。\n# - flight_bookings(bookings, n)：建立差分并还原答案；本题不需要建图。\n# - OnlineBookings：树状数组支持在线预订、取消和单点查询。\n# - car_pooling(trips, capacity)：按上下车事件扫描，检查容量。\n# - main：初始化样例，验证边界并用随机数据对拍。\n# ===== 复杂度 =====\n# N 是航班数，M 是预订数，T 是行程数，U 是最大站点位置。\n# 主解时间 O(N+M)：每条记录更新两处，再扫描 N 格。\n# 主解空间 O(N)：差分和返回数组都与航班数成正比。\n# 暴力时间 O(N*M)，空间 O(N)：每条预订最多访问 N 个航班。\n# ===== 解法对比 =====\n# - 暴力：时间 O(N*M)，空间 O(N) | 优势：直观 | 劣势：大输入慢 | 选用：小输入、对拍。\n# - 差分：时间 O(N+M)，空间 O(N) | 优势：批量更新快 | 劣势：不适合交替查询 | 选用：离线预订。\n# - 树状数组：批量 M 次更新时间 O(N+M log N)，空间 O(N) | 优势：支持在线 | 劣势：实现较多 | 选用：交替操作。\n\n\ndef brute_flight_bookings(bookings: list[list[int]], n: int) -> list[int]:\n    answer = [0] * n  # 座位总数 seat totals\n    for first, last, seats in bookings:  # 起点、终点、座位 start, end, seats\n        for flight_index in range(first - 1, last):  # 航班下标 flight index\n            answer[flight_index] += seats\n    return answer\n\n\ndef flight_bookings(bookings: list[list[int]], n: int) -> list[int]:\n    diff = [0] * (n + 1)  # 差分数组 difference array，末格是哨兵\n    for first, last, seats in bookings:\n        diff[first - 1] += seats\n        diff[last] -= seats\n    answer = []  # 返回数组 result array\n    current_seats = 0  # 当前累计座位 running seat total\n    for flight_index in range(n):\n        current_seats += diff[flight_index]\n        answer.append(current_seats)\n    return answer\n\n\n# ===== Follow-up 1：在线预订和查询 =====\n# 复杂度：初始化时间 O(N)，因为分配树数组；book/query 各 O(log N)，\n# 因为树状数组每步跳过一个二进制低位覆盖段；空间 O(N)，因为保存 N+1 格。\n# 相比每次查询重新扫描差分的 O(N)，在线查询降为 O(log N)。\n# 🔴 改动1：用有状态的类保存树状数组，支持操作交替到来。\nclass OnlineBookings:\n    def __init__(self, n: int):\n        self.n = n  # 航班数 flight count\n        self.tree = [0] * (n + 1)  # 差分的树状数组 Fenwick tree\n\n    def _add(self, index: int, seats: int) -> None:\n        # 🔴 改动2：单点差分更新需同步所有覆盖该点的树节点。\n        while index <= self.n:\n            self.tree[index] += seats\n            index += index & -index\n\n    def book(self, first: int, last: int, seats: int) -> None:\n        # 🔴 改动3：树状数组采用 1-based 编号，起点直接使用 first。\n        self._add(first, seats)\n        # 🔴 改动4：闭区间在 last+1 撤销，超出航班范围就跳过。\n        if last < self.n:\n            self._add(last + 1, -seats)\n\n    def query(self, i: int) -> int:\n        current_seats = 0  # 当前累计座位 running seat total\n        # 🔴 改动5：用树状数组前缀和代替从头扫描，只访问 O(log N) 个节点。\n        while i > 0:\n            current_seats += self.tree[i]\n            i -= i & -i\n        return current_seats\n\n\n# ===== Follow-up 2：拼车 =====\n# 复杂度：时间 O(T+U)，因为每个行程更新两处并扫描站点；\n# 空间 O(U)，因为保存站点差分；题设 U<=1000。\n# 相比逐段模拟的 O(T*U)，差分避免重复更新每个站点。\ndef car_pooling(trips: list[list[int]], capacity: int) -> bool:\n    # 🔴 改动6：数组按站点分配，空行程默认最大站点为 0。\n    max_position = max((end for passengers, start, end in trips), default=0)\n    diff = [0] * (max_position + 1)  # 乘客变化 passenger changes\n    for passengers, start, end in trips:\n        # 🔴 改动7：站点从 0 开始，直接在 start 上车。\n        diff[start] += passengers\n        # 🔴 改动8：左闭右开，在 end 下车，同站上下车合并后检查。\n        diff[end] -= passengers\n    current_passengers = 0  # 当前乘客数 current passenger count\n    for change in diff:  # 站点净变化 net change at station\n        current_passengers += change\n        # 🔴 改动9：返回容量是否满足，而不是返回累计数组。\n        if current_passengers > capacity:\n            return False\n    return True\n\n\n# 常见追问：区间加+区间和，可用两棵树状数组或带懒标记的线段树。\n# 编号到 1e9 但预订稀疏时，用端点字典排序扫描或坐标压缩，避免巨大数组。\nif __name__ == '__main__':\n    import random\n\n    # 初始化输入 init input\n    bookings = [[1, 2, 10], [2, 3, 20], [2, 5, 25]]\n    assert flight_bookings(bookings, 5) == [10, 55, 45, 25, 25]\n    assert flight_bookings([[1, 2, 10], [2, 2, 15]], 2) == [10, 25]\n    # 测试用例 test cases\n    assert flight_bookings([], 3) == [0, 0, 0]\n    assert flight_bookings([(1, 1, 7)], 1) == [7]\n    assert flight_bookings([(1, 3, 5), (1, 3, -5)], 3) == [0, 0, 0]\n    online = OnlineBookings(5)  # 在线预订 online bookings\n    for first, last, seats in bookings:\n        online.book(first, last, seats)\n    assert [online.query(i) for i in range(1, 6)] == [10, 55, 45, 25, 25]\n    online.book(2, 5, -25)\n    assert [online.query(i) for i in range(1, 6)] == [10, 30, 20, 0, 0]\n    assert not car_pooling([[2, 1, 5], [3, 3, 7]], 4)\n    assert car_pooling([[2, 1, 5], [3, 3, 7]], 5)\n    assert car_pooling([[2, 1, 5], [3, 5, 7]], 3)\n    assert car_pooling([], 0)\n    generator = random.Random(1109)  # 固定随机源 reproducible random generator\n    for case_index in range(100):  # 随机用例编号 random case index\n        n = generator.randint(1, 15)  # 航班数 flight count\n        records = []  # 随机预订 random bookings\n        online = OnlineBookings(n)\n        for operation_index in range(20):\n            first = generator.randint(1, n)\n            last = generator.randint(first, n)\n            seats = generator.randint(-10, 20)\n            records.append((first, last, seats))\n            online.book(first, last, seats)\n            expected = brute_flight_bookings(records, n)  # 暴力答案 reference result\n            assert flight_bookings(records, n) == expected\n            assert [online.query(i) for i in range(1, n + 1)] == expected\n        snapshot = records.copy()  # 输入快照 input snapshot\n        flight_bookings(records, n)\n        assert records == snapshot\n    print('ok')\n"};
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const SRC = D.code, LINES = SRC.split('\n');
+const HLL = pyHL(SRC);
+const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { RED.add(i); if (/^\s*#/.test(l) && i + 1 < LINES.length && LINES[i + 1].trim()) RED.add(i + 1); } });
+
+/* ---------- 静态部分 ---------- */
+$('lead').innerHTML = D.lead;
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+$('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
+$('whyT').textContent = D.why.title;
+$('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('whyB').innerHTML = D.why.boxes.map(b => '<div class="box ' + (b.win ? 'win' : 'lose') + '"><span class="tag">' + esc(b.tag) + '</span><h3>' + b.title + '</h3><ol>' + b.items.map(x => '<li>' + x + '</li>').join('') + '</ol></div>').join('');
+
+/* 规模滑块：rows 的 expr 是参数的 JS 表达式 */
+const S = D.scale;
+$('scT').textContent = S.title;
+$('scI').innerHTML = (S.intro || []).map(p => '<p>' + p + '</p>').join('');
+const fmt = n => n >= 1e12 ? (n / 1e12).toFixed(1) + ' 万亿' : n >= 1e8 ? (n / 1e8).toFixed(1) + ' 亿' : n >= 1e4 ? (n / 1e4).toFixed(1) + ' 万' : (Math.round(n * 10) / 10).toString();
+$('scS').innerHTML = S.params.map(p => '<div class="sl"><label for="sp_' + p.id + '">' + esc(p.label) + '</label><input id="sp_' + p.id + '" type="range" min="' + p.min + '" max="' + p.max + '" step="' + (p.step || (p.log ? 0.1 : 1)) + '" value="' + p.val + '"><span class="big" id="spv_' + p.id + '"></span></div>').join('');
+const exprs = S.groups.map(g => g.rows.map(r => new Function(...S.params.map(p => p.id), 'const lg=x=>Math.max(1,Math.log2(Math.max(1,x)));return (' + r[1] + ');')));
+function scaleDraw() {
+  const vals = S.params.map(p => { const raw = +$('sp_' + p.id).value; let v = p.log ? Math.round(10 ** raw) : raw; if (p.min_of) v = Math.min(v, vals_tmp[p.min_of] ?? v); vals_tmp[p.id] = v; return v; });
+  S.params.forEach((p, i) => $('spv_' + p.id).textContent = fmt(vals[i]));
+  $('scB').innerHTML = S.groups.map((g, gi) => {
+    const v = g.rows.map((r, ri) => Math.max(0, exprs[gi][ri](...vals))); const mx = Math.max(...v, 1e-9);
+    return '<div class="bars"><h3>' + esc(g.title) + '</h3>' + g.rows.map((r, ri) => '<div class="row"><span>' + esc(r[0]) + '</span><div class="bar ' + (r[2] || '') + '" style="width:' + Math.max(1.5, v[ri] / mx * 100) + '%"></div><span class="v">' + fmt(v[ri]) + esc(g.unit || '') + '</span></div>').join('') + '</div>';
+  }).join('');
+}
+const vals_tmp = {};
+S.params.forEach(p => $('sp_' + p.id).oninput = scaleDraw); scaleDraw();
+$('scN').textContent = S.note || '';
+
+$('opT').textContent = D.ops.title;
+$('opI').innerHTML = (D.ops.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('opH').innerHTML = '<tr>' + D.ops.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>';
+$('opR').innerHTML = D.ops.rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + c + '</b>' : D.ops.code_col === i ? '<code>' + esc(c) + '</code>' : D.ops.cost_col === i ? '<span class="big">' + c + '</span>' : c) + '</td>').join('') + '</tr>').join('');
+
+/* 解法对比：解析代码里的「===== 解法对比 =====」注释 */
+{
+  const a = LINES.findIndex(l => /^# =+ 解法对比/.test(l)); const out = [];
+  if (a >= 0) {
+    let cur = null;
+    for (let i = a + 1; i < LINES.length && LINES[i].startsWith('#') && !/^# =+/.test(LINES[i]); i++) {
+      const l = LINES[i].replace(/^#\s?/, '');
+      if (/^- /.test(l)) { cur = l.slice(2); out.push(cur); } else if (cur !== null) out[out.length - 1] += ' ' + l.trim();
+    }
+  }
+  const KW = /(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/g;
+  let prevTS = null;
+  const rows = out.map(t => {
+    const ci = t.search(/[：:]/); const name = ci >= 0 ? t.slice(0, ci) : t; const body = ci >= 0 ? t.slice(ci + 1) : '';
+    const fk = body.search(/(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/);
+    const head = (fk >= 0 ? body.slice(0, fk) : body).replace(/[|；;。，,\s]+$/, '');
+    const parts = {}; let m; const re = new RegExp(KW.source, 'g'); const idx = [];
+    while ((m = re.exec(body))) idx.push([m.index, m[1], m.index + m[0].length]);
+    idx.forEach(([i, k, j], n) => { const v = body.slice(j, n + 1 < idx.length ? idx[n + 1][0] : body.length).replace(/[|；;。，,\s]+$/, '').trim(); const key = k === '优势' ? 'a' : k === '劣势' ? 'd' : 'w'; parts[key] = parts[key] ? parts[key] + '；' + v : v; });
+    const spm = head.match(/(额外|辅助)?空间/); const sp = spm ? spm.index : -1;   // 「额外空间」整个算空间列的标签，别把「额外」留在时间列
+    let tm = (sp >= 0 ? head.slice(0, sp) : head).replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim();
+    let spc = sp >= 0 ? head.slice(sp + spm[0].length).replace(/^[\s：:]+/, '').trim() : '';
+    const both = head.match(/时间\s*[\/、和]\s*空间(?:均为|都是|均)?\s*(O\([^)]*\))/);   // 「初始化时间/空间 O(S)，抽样 O(1)」：两列共用 O(S)
+    if (both) { tm = head.replace(both[0], " " + both[1]).replace(/\s+/g, " ").replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim(); spc = both[1]; }
+    if (/^\s*(同样|相同)\s*(时间|复杂度)\s*[、和\/]?\s*(空间)?\s*$/.test(head) && prevTS) { tm = prevTS[0]; spc = prevTS[1]; }   // 「同样时间、空间」：沿用上一行的两列，别把「同样时间、」留在时间列、空间列空着
+    prevTS = [tm, spc];
+    if (!parts.w && parts.d) { let k = parts.d.search(/\s*\|\s*/); if (k < 0) k = parts.d.search(/[；;，,]\s*(?=适合|适用|选用)/); if (k >= 0) { parts.w = parts.d.slice(k).replace(/^[\s|；;，,]+/, ''); parts.d = parts.d.slice(0, k).trim(); } }
+    if (!parts.w && parts.a) { const k = parts.a.search(/[；;]\s*(?=适合|适用)/); if (k >= 0) { parts.w = parts.a.slice(k + 1).trim(); parts.a = parts.a.slice(0, k).trim(); } }
+    parts.w = (parts.w || '').replace(/^(适合|适用|选用)(?:于|在)?[：:]?\s*/, '')   // 「适用于…」要连「于」一起去掉.replace(/[|。\s]+$/, '');
+    return [name, tm, spc, parts.a || '', parts.d || '', parts.w || ''];
+  });
+  $('cmpR').innerHTML = rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + esc(c) + '</b>' : i < 3 ? '<span class="big">' + esc(c) + '</span>' : esc(c)) + '</td>').join('') + '</tr>').join('');
+  $('cmpN').innerHTML = D.cmp_note || '';
+}
+
+$('extra').innerHTML = (D.extra || []).map((x, i) => '<section class="band" id="' + x.id + '"' + (i % 2 ? '' : ' style="background:var(--skyp)"') + '><div class="wrap"><h2>' + esc(x.title) + '</h2><div class="extra">' + x.html + '</div></div></section>').join('');
+$('umlB').innerHTML = D.uml.map((u, i) => '<div><h3>' + esc(u.title) + '</h3><div class="mermaid" id="m' + i + '">' + esc(u.src) + '</div></div>').join('');
+$('full').innerHTML = HLL.map((h, i) => RED.has(i) ? '<span class="red">' + h + '\n</span>' : h + '\n').join('');
+const copyTo = (id, text, label) => { $(id).onclick = async () => { try { await navigator.clipboard.writeText(text); $(id).textContent = '已复制'; setTimeout(() => $(id).textContent = label, 1500); } catch (e) { $(id).textContent = '复制失败，请手动选中'; } }; };
+copyTo('copy', SRC, '复制代码'); copyTo('copymd', '```python\n' + SRC + '\n```\n', '复制 Markdown');
+
+/* ---------- 代码面板：显示当前行所在的顶层函数/类 ---------- */
+const blocks = [];
+for (let i = 0; i < LINES.length; i++) {
+  if (/^(def |class |async def |@)/.test(LINES[i]) && !(i > 0 && /^@/.test(LINES[i - 1]))) {
+    let j = i + 1; while (j < LINES.length && (LINES[j] === '' || /^\s/.test(LINES[j]) || /^@/.test(LINES[j - 1]) && /^(def|class)/.test(LINES[j]))) j++;
+    while (j > i + 1 && LINES[j - 1] === '') j--;
+    blocks.push([i, j]);
+  }
+}
+let shown = null;
+function showCode(line) {
+  const idx = line - 1; let b = blocks.find(([s, e]) => idx >= s && idx < e);
+  if (!b) b = [Math.max(0, idx - 12), Math.min(LINES.length, idx + 13)];
+  const key = b.join(',');
+  if (shown !== key) {
+    shown = key;
+    $('code').innerHTML = LINES.slice(b[0], b[1]).map((l, k) => {
+      const n = b[0] + k; const body = HLL[n];
+      return '<span class="ln' + (RED.has(n) ? ' red' : '') + '" data-n="' + (n + 1) + '">' + (body || ' ') + '</span>';
+    }).join('');
+    const hd = LINES.slice(b[0], b[1]).find(l => /^(?:async )?(?:def|class) /.test(l)) || ''; const m = hd.match(/^(?:async )?(?:def|class) (\w+)/); $('fn').textContent = m ? (hd.startsWith('class') ? 'class ' : 'def ') + m[1] + '  ·  第 ' + (b[0] + 1) + '–' + b[1] + ' 行' : '第 ' + (b[0] + 1) + '–' + b[1] + ' 行';
+  }
+  document.querySelectorAll('.codep .ln').forEach(el => el.classList.toggle('hl', +el.dataset.n === line));
+  const hl = document.querySelector('.codep .ln.hl'); if (hl) { const pre = $('code'); pre.scrollTop = Math.max(0, hl.offsetTop - pre.clientHeight / 2); }
+}
+
+/* ---------- 视图渲染器 ---------- */
+const cls = (v, k) => (v.marks && v.marks[k]) || '';
+const hasHi = (v, k) => (v.hi || []).some(h => String(h) === String(k));
+const R = {
+  array(v) {
+    const ptr = {}; for (const [n, i] of Object.entries(v.ptrs || {})) { if (Array.isArray(i)) (ptr[n] = ptr[n] || []).push(...i); else if (i !== null && i !== undefined) (ptr[i] = ptr[i] || []).push(n); }
+    return '<div class="arr">' + v.items.map((x, i) => '<div class="c ' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '"><span class="i">' + esc(v.labels ? v.labels[i] : i) + '</span><div class="v">' + esc(x) + '</div><span class="p">' + esc((ptr[i] || []).join(' ')) + '</span></div>').join('') + (v.items.length ? '' : '<span class="note">空</span>') + '</div>';
+  },
+  grid(v) {
+    const rl = v.rowlab, cl = v.collab;
+    return '<div class="scroll"><table class="grid">' + (cl ? '<tr>' + (rl ? '<th></th>' : '') + cl.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + v.cells.map((row, r) => '<tr>' + (rl ? '<th>' + esc(rl[r]) + '</th>' : '') + row.map((x, c) => '<td><div class="' + cls(v, r + ',' + c) + (hasHi(v, r + ',' + c) ? ' hi' : '') + '">' + esc(x) + '</div></td>').join('') + '</tr>').join('') + '</table></div>';
+  },
+  list(v) {
+    return '<div class="lst' + (v.vertical ? ' vert' : '') + '">' + (v.items.length ? v.items.map((x, i) => '<span class="' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '">' + esc(x) + '</span>').join('') : '<span class="dim">空</span>') + '</div>';
+  },
+  kv(v) {
+    return '<div class="scroll"><table class="kv">' + (v.cols ? '<tr>' + v.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + (v.rows.length ? v.rows.map(r => '<tr class="' + cls(v, r[0]) + (hasHi(v, r[0]) ? ' cur' : '') + '">' + r.map(c => '<td>' + esc(c) + '</td>').join('') + '</tr>').join('') : '<tr><td class="note">空</td></tr>') + '</table></div>';
+  },
+  intervals(v) {
+    const lo = v.lo, hi = v.hi_x, span = Math.max(1e-9, hi - lo), x = t => (t - lo) / span * 100;
+    const rows = {}; v.bars.forEach(b => (rows[b.row ?? b.label] = rows[b.row ?? b.label] || []).push(b));
+    return '<div class="ivs">' + Object.entries(rows).map(([r, bs]) => '<div class="row"><span>' + esc(r) + '</span><div class="lane">' + bs.map(b => '<div class="b ' + (b.cls || '') + '" style="left:' + x(b.s) + '%;width:' + Math.max(1, x(b.e) - x(b.s)) + '%" title="' + esc(b.s + '–' + b.e) + '">' + esc(b.text ?? (b.s + '–' + b.e)) + '</div>').join('') + (v.cursor !== undefined && v.cursor !== null ? '<div class="cursor" style="left:' + x(v.cursor) + '%"></div>' : '') + '</div></div>').join('') + '<div class="axis"><span>' + esc(lo) + '</span><span>' + esc(hi) + '</span></div></div>';
+  },
+  text(v) { return '<div class="txt">' + v.html + '</div>'; },
+  heap(v) { return svgTree(v.items.map((it, i) => ({id: i, label: Array.isArray(it) ? it[0] : it, sub: Array.isArray(it) ? it[1] : '', parent: i ? (i - 1) >> 1 : null})), v, true); },
+  tree(v) { return svgTree(v.nodes, v, false); },
+  graph(v) {
+    const W = 460, H = v.height || 300, n = v.nodes.length, P = {};
+    v.nodes.forEach((nd, i) => { const a = 2 * Math.PI * i / Math.max(1, n) - Math.PI / 2; P[nd.id] = [(nd.x ?? (.5 + .4 * Math.cos(a))) * (W - 70) + 35, (nd.y ?? (.5 + .4 * Math.sin(a))) * (H - 70) + 35]; });
+    let s = '<defs><marker id="ar" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--mute)"/></marker><marker id="arh" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--coral)"/></marker></defs>';
+    for (const e of v.edges) {
+      const [a, b] = [P[e.a], P[e.b]]; if (!a || !b) continue; const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1, r = 22;
+      const x1 = a[0] + dx / L * r, y1 = a[1] + dy / L * r, x2 = b[0] - dx / L * r, y2 = b[1] - dy / L * r;
+      const col = e.cls === 'hi' || e.cls === 'cur' ? 'var(--coral)' : e.cls === 'ok' ? 'var(--good)' : e.cls === 'dim' ? 'var(--line)' : e.cls === 'bad' ? 'var(--coral)' : 'var(--mute)';
+      s += '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" stroke="' + col + '" stroke-width="' + (e.cls && e.cls !== 'dim' ? 4 : 2) + '"' + (e.cls === 'bad' ? ' stroke-dasharray="6 5"' : '') + (v.directed ? ' marker-end="url(#' + (e.cls === 'hi' || e.cls === 'cur' ? 'arh' : 'ar') + ')"' : '') + '/>';
+      if (e.label !== undefined && e.label !== '') s += '<text x="' + ((x1 + x2) / 2 + 4) + '" y="' + ((y1 + y2) / 2 - 4) + '" font-size="12" fill="var(--ink)">' + esc(e.label) + '</text>';
+    }
+    for (const nd of v.nodes) s += node(P[nd.id][0], P[nd.id][1], nd.label ?? nd.id, nd.sub, cls(v, nd.id), hasHi(v, nd.id), 22);
+    return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="图">' + s + '</svg>';
+  },
+};
+function node(x, y, label, sub, c, h, r) {
+  const fill = {cur: 'var(--sun)', ok: 'var(--good)', bad: 'var(--coral)', done: 'var(--sky)', sel: '#a78bfa', dim: 'var(--card)'}[c] || 'var(--card)';
+  const ink = c === 'done' || c === 'ok' || c === 'bad' ? '#fff' : c === 'cur' || c === 'sel' ? '#14142b' : 'var(--ink)';
+  let s = '<circle cx="' + x + '" cy="' + y + '" r="' + r + '" fill="' + fill + '" stroke="' + (h ? 'var(--coral)' : 'var(--line)') + '" stroke-width="' + (h ? 5 : 2) + '"' + (c === 'dim' ? ' opacity=".45"' : '') + '/>';
+  s += '<text x="' + x + '" y="' + (y + (sub !== undefined && sub !== '' ? -2 : 5)) + '" text-anchor="middle" font-size="' + (String(label).length > 4 ? 11 : 15) + '" font-weight="600" fill="' + ink + '">' + esc(String(label).slice(0, 9)) + '</text>';
+  if (sub !== undefined && sub !== '') s += '<text x="' + x + '" y="' + (y + 13) + '" text-anchor="middle" font-size="10" fill="' + ink + '">' + esc(String(sub).slice(0, 10)) + '</text>';
+  return s;
+}
+function svgTree(nodes, v, isHeap) {
+  if (!nodes.length) return '<p class="note">空</p>';
+  const kids = {}, byId = {}; let root = null;
+  nodes.forEach(n => { byId[n.id] = n; if (n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))) root = root ?? n.id; else (kids[n.parent] = kids[n.parent] || []).push(n.id); });
+  const roots = nodes.filter(n => n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))).map(n => n.id);
+  const pos = {}; let leaf = 0, maxd = 0;
+  const lay = (id, d) => { maxd = Math.max(maxd, d); const ks = kids[id] || []; if (!ks.length) { pos[id] = [leaf++, d]; return; } ks.forEach(k => lay(k, d + 1)); pos[id] = [(pos[ks[0]][0] + pos[ks[ks.length - 1]][0]) / 2, d]; };
+  roots.forEach(r => lay(r, 0));
+  const W = 460, rowH = 74, H = (maxd + 1) * rowH + 30, r = 24, X = i => (i + .5) / Math.max(1, leaf) * W, Y = d => 40 + d * rowH;
+  let s = '';
+  nodes.forEach(n => { if (pos[n.parent] && pos[n.id]) s += '<line x1="' + X(pos[n.parent][0]) + '" y1="' + Y(pos[n.parent][1]) + '" x2="' + X(pos[n.id][0]) + '" y2="' + Y(pos[n.id][1]) + '" stroke="var(--line)" stroke-width="3"/>'; });
+  nodes.forEach(n => { const [i, d] = pos[n.id]; s += node(X(i), Y(d), n.label ?? n.id, n.sub, cls(v, n.id), hasHi(v, n.id), r); if (isHeap) s += '<text x="' + (X(i) + r + 2) + '" y="' + (Y(d) - r + 4) + '" font-size="10" fill="var(--mute)">[' + n.id + ']</text>'; });
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="树">' + s + '</svg>';
+}
+
+/* ---------- 先把题目读懂：白话 + 样例输入输出图 + 易读错的规则 + 先问清 ---------- */
+const U = D.understand;
+const drawViews = vs => Object.entries(vs || {}).map(([lab, v]) => '<div class="lab">' + esc(lab) + '</div><div class="vw">' + (typeof v === 'string' ? '<p>' + v + '</p>' : R[v.type](v)) + '</div>').join('');
+if (U) {
+  let h = '<h2>先把题目读懂</h2>' + (U.plain || []).map(p => '<p>' + p + '</p>').join('');
+  (U.examples || []).forEach(ex => {
+    h += '<h3>' + esc(ex.name || '样例') + '</h3><div class="io"><div class="side"><h4>输入</h4>' + drawViews(ex.input) + '</div><div class="arrow" aria-hidden="true">→</div><div class="side"><h4>输出</h4>' + drawViews(ex.output) + '</div></div>' + (ex.why ? '<div class="why">' + ex.why + '</div>' : '');
+  });
+  const I = U.idea || {}; const ol = xs => '<ol>' + xs.map(x => '<li>' + x + '</li>').join('') + '</ol>';
+  if (I.signals || I.derive) h += '<h3>怎么想到这个算法</h3>' + (I.signals ? '<p><b>题目里的信号：</b></p>' + ol(I.signals) : '') + (I.derive ? '<p><b>从手算一步步推到算法：</b></p>' + ol(I.derive) : '');
+  if (I.why) h += '<h3>为什么这个算法能解这道题</h3>' + ol(I.why);
+  if (I.not) h += '<h3>直觉做法为什么不行</h3>' + ol(I.not);
+  if (U.rules && U.rules.length) h += '<h3>容易读错的规则</h3><table class="rules">' + U.rules.map(r => '<tr><td>' + r.rule + '</td><td>' + (r.eg || '') + '</td></tr>').join('') + '</table>';
+  if (U.ask && U.ask.length) h += '<h3>开写前先问清</h3><ol>' + U.ask.map(a => '<li>' + a + '</li>').join('') + '</ol>';
+  h += '<p class="note">下面第一个动画「' + esc((D.scenes.find(s => s.kind === 'read') || {}).name || '读题') + '」不跑代码，像人一样把样例手算一遍；后面的动画才跑真实代码。</p>';
+  $('und').innerHTML = h; $('und').hidden = false;
+  $('card').innerHTML = U.card || ((U.plain || []).map(p => '<p>' + p + '</p>').join(''));
+}
+
+/* ---------- 动画 ---------- */
+let SC = 0, step = -1, timer = null;
+$('scenes').innerHTML = D.scenes.length > 1 ? D.scenes.map((s, i) => '<button data-i="' + i + '" aria-pressed="' + (i === 0) + '">' + esc(s.name) + '</button>').join('') : '';
+$('scenes').onclick = e => { const b = e.target.closest('button'); if (!b) return; stop(); SC = +b.dataset.i; step = -1; document.querySelectorAll('#scenes button').forEach(x => x.setAttribute('aria-pressed', x === b)); build(); render(); };
+function build() {
+  const sc = D.scenes[SC];
+  $('views').className = 'views' + (sc.panels.length > 1 && sc.panels.every(p => !p.wide) && sc.panels.length % 2 === 0 ? ' two-col' : '');
+  $('views').innerHTML = sc.panels.map(p => '<div class="panel' + (p.wide ? ' wide' : '') + '"><h3>' + esc(p.title) + '</h3><div class="vw" id="v_' + p.id + '"></div>' + (p.note ? '<div class="note">' + esc(p.note) + '</div>' : '') + '</div>').join('');
+  shown = null;
+}
+function render() {
+  const sc = D.scenes[SC], F = sc.frames, st = step < 0 ? sc.start || F[0] : F[step];
+  for (const p of sc.panels) { const v = st.views[p.id]; $('v_' + p.id).innerHTML = v ? R[v.type || p.type](v) : '<p class="note">（这一步没用到）</p>'; }
+  const rd = sc.kind === 'read';
+  $('code').hidden = rd; $('card').hidden = !rd; $('codeT').textContent = rd ? '题目卡（读题，不跑代码）' : '正在执行哪一行';
+  if (rd) { $('fn').textContent = '照题意手算样例'; shown = null; } else showCode(st.line);
+  $('say').innerHTML = step < 0 ? (sc.intro || '点「下一步」开始。') : st.say;
+  $('stats').innerHTML = Object.entries(st.stats || {}).map(([k, v]) => '<span>' + esc(k) + ' <b>' + esc(v) + '</b></span>').join('');
+  $('bar').style.width = ((step + 1) / F.length * 100) + '%';
+}
+const go = d => { step = Math.max(-1, Math.min(D.scenes[SC].frames.length - 1, step + d)); render(); if (step === D.scenes[SC].frames.length - 1) stop(); };
+const stop = () => { clearInterval(timer); timer = null; $('play').textContent = '自动播放'; };
+$('next').onclick = () => go(1); $('prev').onclick = () => go(-1);
+$('reset').onclick = () => { stop(); step = -1; render(); };
+$('play').onclick = () => { if (timer) return stop(); if (step === D.scenes[SC].frames.length - 1) step = -1; $('play').textContent = '暂停'; timer = setInterval(() => go(1), +$('speed').value); };
+$('speed').onchange = () => { if (timer) { stop(); $('play').click(); } };
+document.addEventListener('keydown', e => { if (e.target.closest('input,select')) return; if (e.key === 'ArrowRight') go(1); if (e.key === 'ArrowLeft') go(-1); });
+build(); render();
+window.__viz = {scenes: D.scenes.length, frames: D.scenes.map(s => s.frames.length), go, pick: i => $('scenes').querySelectorAll('button')[i]?.click()};
+
+try { mermaid.initialize({startOnLoad: false, theme: matchMedia('(prefers-color-scheme: dark)').matches || document.documentElement.dataset.theme === 'dark' ? 'dark' : 'default'}); mermaid.run({nodes: document.querySelectorAll('.mermaid')}); } catch (e) {}
+}
+</script>
+</body>
+</html>

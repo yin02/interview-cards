@@ -7,6 +7,7 @@
 | 卡组 | 张数 | 内容 |
 |---|---|---|
 | [multimodal-ml-platform](multimodal-ml-platform/) | 51 | 多模态 ML 数据平台：内容寻址 catalog、snapshot、CPU/GPU 分段、幂等提交、血缘、多团队隔离。题目全文见 [sd.md](multimodal-ml-platform/sd.md)，追问见 [followups.md](multimodal-ml-platform/followups.md) |
+| [google-recent](google-recent/) | 51 题 | 最近谷歌面试 coding 题的动画讲题页：读题手算、主解逐帧运行、解法对比与复杂度，一题一页（`gNN.html`） |
 | [crm-feature-pipeline](crm-feature-pipeline/) | 43 | 每天 200 GB 的 CRM 事件实时特征流水线：Kafka、Apache Beam、增量特征、补算、倾斜。题目全文见 [sd.md](crm-feature-pipeline/sd.md) |
 
 ## 说明

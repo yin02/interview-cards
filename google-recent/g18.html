@@ -1,0 +1,532 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 18 题 · 按查询时间查价格</title>
+<meta name="claude:search" content="一个讲解按查询时间查价格（Price Lookup at Query Timestamps，类似 LC 981 Time Based Key-Value Store）的交互动画页：看查询有序时价格指针怎么只往右走、重复时间怎么一次吃完，再看查询无序时红蓝边界二分（left=-1、right=N 哨兵）怎么把数组染成蓝区和红区，还有把无序查询喂给双指针会怎么答错。页面对比朴素扫描、双指针、每次二分、排序后双指针的时间空间，有规模滑块、操作代价表、流程图和类图、完整 Python 代码。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=ZCOOL+KuaiLe&family=Noto+Sans+SC:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0e1020);--ink:light-dark(#14142b,#f1f1fa);--mute:light-dark(#5b5b78,#a9a9c4);
+--sky:light-dark(#2b6fff,#4d86ff);--skyp:light-dark(#e8efff,#161c3a);--coral:light-dark(#ff4f6d,#ff6b85);--sun:#ffc93c;
+--card:light-dark(#f6f7fb,#171a30);--line:light-dark(#dcdff0,#2a2e4c);--good:light-dark(#0f9d6b,#34d399);--code:light-dark(#0f1226,#0a0c1a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Noto Sans SC",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"ZCOOL KuaiLe","Noto Sans SC",sans-serif;font-weight:400;line-height:1.1;margin:0 0 .4em}
+h1{font-size:clamp(32px,5vw,50px)}h2{font-size:clamp(26px,3.4vw,38px)}h3{font-size:22px}
+p{margin:.3em 0 .8em;max-width:70ch}
+.band{padding-block:clamp(28px,4vw,60px);padding-inline:max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.hero{background:var(--sky);color:#fff}
+.hero p{color:#eaf0ff;font-size:17px}
+.hero b{color:var(--sun)}
+pre,.scroll{overflow-x:auto}
+code,pre{font-family:"JetBrains Mono",ui-monospace,monospace}
+nav.scroll{display:flex;gap:8px;flex-wrap:nowrap;margin-top:14px}
+nav.scroll a{flex:none;color:#fff;background:rgba(255,255,255,.16);padding:8px 14px;border-radius:999px;text-decoration:none;font-size:14px}
+/* stage */
+.stage{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.25fr) minmax(0,1.15fr);gap:14px;margin-top:18px}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.codep{grid-column:1/-1}}
+@media(max-width:640px){.stage{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.panel h3{font-size:19px;margin-bottom:8px}
+.tree div{display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:8px;font-size:14px;transition:background .25s}
+.tree .sz{margin-left:auto;font:600 13px "JetBrains Mono",monospace;padding:1px 7px;border-radius:999px;background:var(--card)}
+.tree .cur{background:var(--sun);color:#14142b}
+.tree .inheap .sz{background:var(--sky);color:#fff}
+.tree .gone{opacity:.45;text-decoration:line-through}
+.tree .queued{outline:2px dashed var(--sky)}
+.q{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;min-height:30px}
+.q span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:2px 8px}
+.qlab{font-size:13px;color:var(--mute);margin-top:10px}
+svg text{font-family:"JetBrains Mono",monospace}
+#heap{width:100%;height:300px;display:block}
+.incoming{display:flex;align-items:center;gap:10px;min-height:46px;font-size:15px}
+.chip{font:600 14px "JetBrains Mono",monospace;padding:6px 12px;border-radius:12px;background:var(--coral);color:#fff}
+.chip.ok{background:var(--good)}.chip.no{background:var(--mute)}
+.codep pre{margin:0;background:var(--code);color:#dfe3ff;border-radius:12px;padding:10px 0;font-size:12.5px;line-height:1.55;max-height:430px}
+.codep .ln{display:block;padding:0 12px;white-space:pre}
+.codep .ln.hl{background:rgba(255,201,60,.28);box-shadow:inset 4px 0 0 var(--sun)}
+.codep .cm{color:#8f97c9}
+.say{grid-column:1/-1;display:grid;grid-template-columns:auto minmax(0,1fr);gap:14px;align-items:center}
+.bubble{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px 18px;font-size:17px;position:relative;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.bubble:before{content:"";position:absolute;left:-12px;top:22px;border:8px solid transparent;border-right:12px solid var(--bg)}
+.ctl{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button,select{font:600 16px "Noto Sans SC",sans-serif;min-height:44px;padding:0 18px;border-radius:12px;border:0;background:#fff;color:#14142b;cursor:pointer}
+button.main{background:var(--sun)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--sun);outline-offset:2px}
+.stats{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}
+.stats span{background:rgba(255,255,255,.16);padding:6px 12px;border-radius:10px;font-size:14px}
+.stats b{font:600 16px "JetBrains Mono",monospace;color:var(--sun)}
+.prog{flex:1 1 160px;height:8px;background:rgba(255,255,255,.25);border-radius:9px;overflow:hidden}
+.prog i{display:block;height:100%;background:var(--sun);width:0}
+/* sections */
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}
+@media(max-width:760px){.two{grid-template-columns:minmax(0,1fr)}}
+.box{background:var(--card);border-radius:18px;padding:18px}
+.box.win{box-shadow:inset 0 0 0 3px var(--good)}
+.box.lose{box-shadow:inset 0 0 0 3px var(--coral)}
+.tag{display:inline-block;font-size:13px;font-weight:800;padding:2px 10px;border-radius:999px;color:#fff;background:var(--good);margin-bottom:8px}
+.box.lose .tag{background:var(--coral)}
+ol,ul{padding-left:1.3em;margin:.3em 0}li{margin:.25em 0}
+.bars .row{display:grid;grid-template-columns:7.5em minmax(0,1fr) 9em;gap:10px;align-items:center;margin:8px 0;font-size:15px}
+.bars .bar{height:22px;border-radius:7px;background:var(--sky);transition:width .3s}
+.bars .bar.c{background:var(--coral)}.bars .bar.g{background:var(--good)}
+.bars .v{font:13px "JetBrains Mono",monospace;color:var(--mute);text-align:right}
+.sl{display:grid;grid-template-columns:7.5em minmax(0,1fr) 6em;gap:10px;align-items:center;margin:10px 0}
+input[type=range]{width:100%;accent-color:var(--sky);height:32px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:800}
+td code{font-size:13px;background:var(--card);padding:1px 6px;border-radius:6px}
+.big{font:600 15px "JetBrains Mono",monospace;color:var(--sky)}
+.mermaid{background:var(--card);border-radius:18px;padding:14px;overflow-x:auto}
+.full pre{background:var(--code);color:#dfe3ff;border-radius:14px;padding:16px;font-size:13px;line-height:1.55;max-height:640px}
+.copy{float:right;margin-bottom:8px}
+.note{font-size:13px;color:var(--mute)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:800}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* Python 高亮配色（深色代码底，两种主题都用同一套） */
+pre .kw{color:#c792ea}pre .bi{color:#82aaff}pre .fn{color:#ffcb6b;font-weight:600}pre .ca{color:#89ddff}
+pre .st{color:#c3e88d}pre .nu{color:#f78c6c}pre .dc{color:#f07178}pre .cm{color:#8f97c9;font-style:italic}
+pre .red{display:block;background:rgba(255,80,80,.16);box-shadow:inset 3px 0 #ff5a5a}
+code,pre{font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0}
+.copyrow{display:flex;gap:8px;margin:0 0 10px}
+
+/* ---- 通用视图 ---- */
+.stage{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr)}}
+.views{display:grid;gap:14px;align-content:start}
+.views.two-col{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+@media(max-width:640px){.views.two-col{grid-template-columns:minmax(0,1fr)}}
+.panel.wide{grid-column:1/-1}
+.panel .note{margin-top:6px}
+.vw svg{width:100%;display:block}
+.arr{display:flex;flex-wrap:wrap;gap:6px 4px}
+.arr .c{display:flex;flex-direction:column;align-items:center;min-width:42px}
+.arr .v{min-width:42px;min-height:40px;padding:0 8px;display:grid;place-items:center;border-radius:10px;background:var(--card);border:2px solid var(--line);font:600 15px "JetBrains Mono",monospace;transition:background .2s}
+.arr .i{font:11px "JetBrains Mono",monospace;color:var(--mute)}
+.arr .p{font:600 11px "Noto Sans SC",sans-serif;color:var(--coral);min-height:15px;text-align:center;line-height:1.2}
+.grid{border-collapse:separate;border-spacing:4px;width:auto}
+.grid td,.grid th{padding:0;border:0;text-align:center;font:600 14px "JetBrains Mono",monospace}
+.grid td>div{min-width:38px;height:38px;padding:0 4px;display:grid;place-items:center;border-radius:9px;background:var(--card);border:2px solid var(--line);transition:background .2s}
+.grid th{font:11px "JetBrains Mono",monospace;color:var(--mute);font-weight:400;padding:0 4px}
+.kv{width:100%;font-size:14px}
+.kv td,.kv th{padding:6px 8px}
+.kv td:first-child{font:600 13px "JetBrains Mono",monospace}
+.kv tr.cur td{background:var(--sun);color:#14142b}
+.kv tr.ok td{background:color-mix(in srgb,var(--good) 22%,transparent)}
+.kv tr.bad td{background:color-mix(in srgb,var(--coral) 22%,transparent)}
+.kv tr.dim td{opacity:.45}
+.lst{display:flex;flex-wrap:wrap;gap:6px;min-height:30px}
+.lst span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:3px 9px;border:2px solid transparent}
+.lst.vert{flex-direction:column;align-items:stretch}
+.ivs .row{display:grid;grid-template-columns:6.5em minmax(0,1fr);gap:8px;align-items:center;margin:5px 0;font-size:13px}
+.ivs .lane{position:relative;height:24px;background:var(--card);border-radius:7px}
+.ivs .b{position:absolute;top:2px;bottom:2px;border-radius:6px;background:var(--sky);color:#fff;font:600 11px "JetBrains Mono",monospace;display:grid;place-items:center;overflow:hidden;white-space:nowrap}
+.ivs .cursor{position:absolute;top:-4px;bottom:-4px;width:3px;background:var(--coral);border-radius:2px}
+.ivs .axis{display:flex;justify-content:space-between;font:11px "JetBrains Mono",monospace;color:var(--mute);margin-left:calc(6.5em + 8px)}
+.txt{font-size:15px}
+/* 标记颜色 */
+.cur{--mk:var(--sun)}.ok{--mk:var(--good)}.bad{--mk:var(--coral)}.done{--mk:var(--sky)}.sel{--mk:#a78bfa}
+.arr .cur .v,.arr .ok .v,.arr .bad .v,.arr .done .v,.arr .sel .v,.grid td>div.cur,.grid td>div.ok,.grid td>div.bad,.grid td>div.done,.grid td>div.sel,.lst span.cur,.lst span.ok,.lst span.bad,.lst span.done,.lst span.sel{background:var(--mk);border-color:var(--mk);color:#14142b}
+.arr .done .v,.grid td>div.done,.lst span.done,.ivs .b.done{color:#fff}
+.arr .hi .v,.grid td>div.hi,.lst span.hi{border-color:var(--coral);box-shadow:0 0 0 3px color-mix(in srgb,var(--coral) 35%,transparent)}
+.arr .dim,.grid td>div.dim,.lst span.dim{opacity:.4}
+.ivs .b.ok{background:var(--good)}.ivs .b.bad{background:var(--coral)}.ivs .b.cur{background:var(--sun);color:#14142b}.ivs .b.dim{opacity:.35}.ivs .b.sel{background:#a78bfa}
+.scenes{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.scenes button{background:rgba(255,255,255,.16);color:#fff}
+.scenes button[aria-pressed=true]{background:#fff;color:#14142b}
+.fnname{font:600 12px "JetBrains Mono",monospace;color:var(--mute);margin:-4px 0 6px}
+.extra{max-width:900px}
+.codep pre{position:relative}
+.und{background:var(--bg);color:var(--ink);border-radius:22px;padding:18px 20px;margin:16px 0 18px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.und h2{margin:0 0 8px;font-size:22px}.und h3{margin:16px 0 8px;font-size:17px}
+.und p,.und li{color:var(--ink);font-size:15.5px;line-height:1.7}.und p{margin:4px 0}
+.und .io{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:12px;align-items:center;margin:8px 0}
+.und .io .side{background:var(--card);border-radius:14px;padding:10px 12px;min-width:0}
+.und .io .side h4{margin:0 0 6px;font-size:13px;color:var(--mute);letter-spacing:.04em}
+.und .io .arrow{font-size:28px;font-weight:700;color:var(--sky)}
+.und .io .lab{font-size:12.5px;color:var(--mute);margin:6px 0 2px}
+.und .why{background:color-mix(in srgb,var(--sun) 22%,transparent);border-radius:12px;padding:8px 12px;margin:6px 0 4px}
+.und table.rules{width:100%;border-collapse:collapse;font-size:14.5px}.und table.rules td{border-top:1px solid var(--line);padding:7px 6px;vertical-align:top}
+.und table.rules td:first-child{width:46%;font-weight:600}
+@media(max-width:640px){.und .io{grid-template-columns:minmax(0,1fr)}.und .io .arrow{transform:rotate(90deg);justify-self:center}.und table.rules td{display:block;width:auto!important}}
+.codep .card{background:var(--bg);color:var(--ink);border-radius:12px;padding:12px 14px;font-size:14px;line-height:1.7;max-height:430px;overflow:auto}
+.codep .card p{margin:4px 0;color:var(--ink)}
+.und b,.codep .card b{color:var(--ink);background:color-mix(in srgb,var(--sun) 45%,transparent);padding:0 3px;border-radius:4px}
+td code{overflow-wrap:anywhere;word-break:break-all}
+.kv tr.sel td{background:color-mix(in srgb,#a78bfa 30%,transparent)}
+.kv tr.done td{background:color-mix(in srgb,var(--sky) 25%,transparent)}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<section class="band hero" id="top">
+<div class="wrap">
+<h1 id="h1">第 18 题 · 按查询时间查价格</h1>
+<p id="lead"></p>
+<div class="und" id="und" hidden></div>
+<nav class="scroll" id="nav"></nav>
+<div class="scenes" id="scenes"></div>
+<div class="stage" id="stage">
+  <div class="views" id="views"></div>
+  <div class="panel codep">
+    <h3 id="codeT">正在执行哪一行</h3>
+    <div class="fnname" id="fn"></div>
+    <pre id="code"></pre>
+    <div class="card" id="card" hidden></div>
+  </div>
+  <div class="say">
+    <svg width="74" height="84" viewBox="0 0 74 84" aria-hidden="true">
+      <ellipse cx="37" cy="80" rx="22" ry="4" fill="rgba(0,0,0,.18)"/>
+      <path d="M14 70 Q37 46 60 70 Z" fill="#ff4f6d"/>
+      <circle cx="37" cy="36" r="24" fill="#ffe1cf"/>
+      <path d="M13 34 Q14 10 37 9 Q61 10 61 34 Q52 22 37 24 Q22 22 13 34Z" fill="#2a2350"/>
+      <path d="M24 8 L30 0 L37 7 L44 0 L50 8 Z" fill="#ffc93c"/>
+      <circle cx="28" cy="38" r="4.5" fill="#2a2350"/><circle cx="46" cy="38" r="4.5" fill="#2a2350"/>
+      <circle cx="29.5" cy="36.5" r="1.6" fill="#fff"/><circle cx="47.5" cy="36.5" r="1.6" fill="#fff"/>
+      <ellipse cx="22" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/><ellipse cx="52" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/>
+      <path d="M32 48 Q37 52 42 48" stroke="#2a2350" stroke-width="2" fill="none" stroke-linecap="round"/>
+    </svg>
+    <div class="bubble" id="say">点「下一步」开始。</div>
+  </div>
+  <div class="ctl">
+    <button id="prev">上一步</button>
+    <button id="next" class="main">下一步</button>
+    <button id="play">自动播放</button>
+    <select id="speed" aria-label="播放速度"><option value="1700">慢</option><option value="1050" selected>中</option><option value="550">快</option></select>
+    <button id="reset">重来</button>
+    <div class="prog" aria-hidden="true"><i id="bar"></i></div>
+    <div class="stats" id="stats"></div>
+  </div>
+</div>
+</div>
+</section>
+
+<section class="band" id="why">
+<div class="wrap">
+<h2 id="whyT"></h2>
+<div id="whyI"></div>
+<div class="two" id="whyB"></div>
+</div>
+</section>
+
+<section class="band" id="scale">
+<div class="wrap">
+<h2 id="scT"></h2>
+<div id="scI"></div>
+<div id="scS"></div>
+<div id="scB"></div>
+<p class="note" id="scN"></p>
+</div>
+</section>
+
+<section class="band" id="ops" style="background:var(--skyp)">
+<div class="wrap">
+<h2 id="opT"></h2>
+<div id="opI"></div>
+<table class="stack"><thead id="opH"></thead><tbody id="opR"></tbody></table>
+</div>
+</section>
+
+<section class="band" id="cmp">
+<div class="wrap">
+<h2>各解法的优势和劣势</h2>
+<p>下表直接取自题解文件里的「解法对比」注释，和代码同一处维护。</p>
+<table class="stack">
+<thead><tr><th>做法</th><th>时间</th><th>空间</th><th>优势</th><th>劣势</th><th>什么时候选</th></tr></thead>
+<tbody id="cmpR"></tbody>
+</table>
+<p class="note" id="cmpN"></p>
+</div>
+</section>
+
+<div id="extra"></div>
+
+<section class="band" id="uml" style="background:var(--card)">
+<div class="wrap">
+<h2>UML 与流程图</h2>
+<div class="two" id="umlB"></div>
+</div>
+</section>
+
+<section class="band full" id="code-all">
+<div class="wrap">
+<h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
+<div class="copyrow"><button class="copy" id="copy">复制代码</button><button class="copy" id="copymd">复制 Markdown</button></div>
+<pre id="full"></pre>
+</div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<script>
+{
+/* 12-14 用户要求「我要高亮的」：Python 语法高亮。整段源码一次切 token（三引号字符串可跨行），再按行拆，
+   这样逐行渲染的代码框和完整代码共用同一套。返回每行一段 HTML。🔴 所在行整行加红底。 */
+function pyHL(src) {
+  const KW = 'False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case';
+  const BI = 'abs all any bool dict enumerate filter float frozenset getattr hasattr heapq int isinstance len list map max min next object print range repr reversed round self set sorted str sum super tuple type zip deque defaultdict Counter bisect_left bisect_right heappush heappop heapify heappushpop heapreplace cls';
+  const kw = new Set(KW.split(' ')), bi = new Set(BI.split(' '));
+  const re = /(#[^\n]*)|([rRbBuUfF]{0,2}(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'))|(@[\w.]+)|\b(\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)\b|([A-Za-z_]\w*)/g;
+  const out = []; let last = 0, m, prevWord = '';
+  const push = (cls, t) => out.push([cls, t]);
+  while ((m = re.exec(src))) {
+    if (m.index > last) push('', src.slice(last, m.index));
+    if (m[1]) push('cm', m[1]);
+    else if (m[2]) push('st', m[2]);
+    else if (m[3]) push('dc', m[3]);
+    else if (m[4]) push('nu', m[4]);
+    else {
+      const w = m[5];
+      if (prevWord === 'def' || prevWord === 'class') push('fn', w);
+      else if (kw.has(w)) push('kw', w);
+      else if (bi.has(w)) push('bi', w);
+      else if (src[re.lastIndex] === '(') push('ca', w);
+      else push('', w);
+      prevWord = w;
+      last = re.lastIndex; continue;
+    }
+    prevWord = '';
+    last = re.lastIndex;
+  }
+  if (last < src.length) push('', src.slice(last));
+  const e = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const lines = [''];
+  for (const [cls, t] of out) {
+    t.split('\n').forEach((piece, i) => {
+      if (i > 0) lines.push('');
+      if (piece) lines[lines.length - 1] += cls ? '<span class="' + cls + '">' + e(piece) + '</span>' : e(piece);
+    });
+  }
+  return lines;
+}
+
+const D = {"sol": "p_price_lookup", "title": "第 18 题 · 按查询时间查价格", "search": "一个讲解按查询时间查价格（Price Lookup at Query Timestamps，类似 LC 981 Time Based Key-Value Store）的交互动画页：看查询有序时价格指针怎么只往右走、重复时间怎么一次吃完，再看查询无序时红蓝边界二分（left=-1、right=N 哨兵）怎么把数组染成蓝区和红区，还有把无序查询喂给双指针会怎么答错。页面对比朴素扫描、双指针、每次二分、排序后双指针的时间空间，有规模滑块、操作代价表、流程图和类图、完整 Python 代码。", "lead": "骨架一句话：找<b>「最后一个 timestamp &lt;= q」<\/b>。查询有序时，<b>已生效的价格是一个只会变长的前缀<\/b>，一根只往右走的指针就够了；查询无序时，每个查询做一次<b>红蓝边界二分<\/b>，答案是蓝区最后一个 left。下面的动画跑的是 Codex 写的真实代码，每一步都是执行时记录下来的。", "scenes": [{"name": "读题：手算样例 1", "kind": "read", "intro": "先不看代码，像人一样在时间轴上把样例 1、2 手算一遍。点「下一步」开始。", "panels": [{"id": "tl", "type": "intervals", "title": "时间轴 0..13 上的价格条（紫 = 某段时间生效的价格，绿 = 这次查询命中的那段，红 = 没有价格，灰 = 被同一时刻后一条覆盖）", "wide": true, "note": "竖线 = 当前查询时间。"}, {"id": "ax", "type": "array", "title": "一格一个时刻（紫 = 有变价，小字 = 变成多少；黄 = 查询时刻；绿 = 往左最近的那次变价）", "wide": true}, {"id": "ans", "type": "kv", "title": "每个查询的答案", "wide": true}], "frames": [{"line": 0, "say": "先看清题目给了什么：一串<b>按时间排好<\/b>的价格记录 (时间, 价格)：(2, 10)、(5, 20)、(5, 25)、(9, 30)。每条的意思是「<b>从这个时刻起<\/b>，价格变成这个数」。", "stats": {"价格记录": 4}, "views": {"tl": {"type": "intervals", "bars": [{"s": 0, "e": 13, "row": "价格 (从这刻起生效)", "text": "无价格", "cls": "dim"}], "lo": 0, "hi_x": 13, "cursor": null}, "ax": {"type": "array", "items": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "sel", "3": "dim", "4": "dim", "5": "sel", "6": "dim", "7": "dim", "8": "dim", "9": "sel", "10": "dim", "11": "dim", "12": "dim"}, "ptrs": {}, "labels": ["", "", "->10", "", "", "->20/25", "", "", "", "->30", "", "", ""]}, "ans": {"type": "kv", "rows": [["-", "-", "-"]], "hi": [], "marks": {}, "cols": ["查询时间", "往左最近一次变价", "答案"]}}}, {"line": 0, "say": "(2, 10)：从 2 点起价格是 10，一直管到下一次变价。2 点之前一条记录都没有，<b>没有价格<\/b>（红条）。", "stats": {"价格记录": "1 / 4"}, "views": {"tl": {"type": "intervals", "bars": [{"s": 2, "e": 13, "row": "价格 (从这刻起生效)", "text": "10（2 起）", "cls": "sel"}, {"s": 0, "e": 2, "row": "价格 (从这刻起生效)", "text": "无价格", "cls": "dim"}], "lo": 0, "hi_x": 13, "cursor": null}, "ax": {"type": "array", "items": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "sel", "3": "dim", "4": "dim", "5": "dim", "6": "dim", "7": "dim", "8": "dim", "9": "dim", "10": "dim", "11": "dim", "12": "dim"}, "ptrs": {}, "labels": ["", "", "->10", "", "", "", "", "", "", "", "", "", ""]}, "ans": {"type": "kv", "rows": [["-", "-", "-"]], "hi": [], "marks": {}, "cols": ["查询时间", "往左最近一次变价", "答案"]}}}, {"line": 0, "say": "(5, 20) 和 (5, 25)：<b>同一时刻<\/b>两条。按顺序后一条覆盖前一条，所以 5 点起是 <b>25<\/b>，20 一生效就被盖掉（灰）。", "stats": {"价格记录": "3 / 4"}, "views": {"tl": {"type": "intervals", "bars": [{"s": 2, "e": 5, "row": "价格 (从这刻起生效)", "text": "10（2 起）", "cls": "sel"}, {"s": 5, "e": 6.2, "row": "同一时刻被后一条覆盖", "text": "20", "cls": "dim"}, {"s": 5, "e": 13, "row": "价格 (从这刻起生效)", "text": "25（5 起）", "cls": "sel"}, {"s": 0, "e": 2, "row": "价格 (从这刻起生效)", "text": "无价格", "cls": "dim"}], "lo": 0, "hi_x": 13, "cursor": null}, "ax": {"type": "array", "items": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "sel", "3": "dim", "4": "dim", "5": "sel", "6": "dim", "7": "dim", "8": "dim", "9": "dim", "10": "dim", "11": "dim", "12": "dim"}, "ptrs": {}, "labels": ["", "", "->10", "", "", "->20/25", "", "", "", "", "", "", ""]}, "ans": {"type": "kv", "rows": [["-", "-", "-"]], "hi": [], "marks": {}, "cols": ["查询时间", "往左最近一次变价", "答案"]}}}, {"line": 0, "say": "(9, 30)：9 点起是 30，之后再没变价，一直是 30。整条时间轴画好了：<b>2 点前没价格，[2, 5) 是 10，[5, 9) 是 25，9 点起 30<\/b>。", "stats": {"价格记录": "4 / 4"}, "views": {"tl": {"type": "intervals", "bars": [{"s": 2, "e": 5, "row": "价格 (从这刻起生效)", "text": "10（2 起）", "cls": "sel"}, {"s": 5, "e": 6.2, "row": "同一时刻被后一条覆盖", "text": "20", "cls": "dim"}, {"s": 5, "e": 9, "row": "价格 (从这刻起生效)", "text": "25（5 起）", "cls": "sel"}, {"s": 9, "e": 13, "row": "价格 (从这刻起生效)", "text": "30（9 起）", "cls": "sel"}, {"s": 0, "e": 2, "row": "价格 (从这刻起生效)", "text": "无价格", "cls": "dim"}], "lo": 0, "hi_x": 13, "cursor": null}, "ax": {"type": "array", "items": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "sel", "3": "dim", "4": "dim", "5": "sel", "6": "dim", "7": "dim", "8": "dim", "9": "sel", "10": "dim", "11": "dim", "12": "dim"}, "ptrs": {}, "labels": ["", "", "->10", "", "", "->20/25", "", "", "", "->30", "", "", ""]}, "ans": {"type": "kv", "rows": [["-", "-", "-"]], "hi": [], "marks": {}, "cols": ["查询时间", "往左最近一次变价", "答案"]}}}, {"line": 0, "say": "开始查询。查 <b>1 点<\/b>：从 1 往左看，找不到任何变价 -> <b>None<\/b>。", "stats": {"查询": 1, "答案": "None"}, "views": {"tl": {"type": "intervals", "bars": [{"s": 2, "e": 5, "row": "价格 (从这刻起生效)", "text": "10（2 起）", "cls": "sel"}, {"s": 5, "e": 6.2, "row": "同一时刻被后一条覆盖", "text": "20", "cls": "dim"}, {"s": 5, "e": 9, "row": "价格 (从这刻起生效)", "text": "25（5 起）", "cls": "sel"}, {"s": 9, "e": 13, "row": "价格 (从这刻起生效)", "text": "30（9 起）", "cls": "sel"}, {"s": 0, "e": 2, "row": "价格 (从这刻起生效)", "text": "无价格", "cls": "bad"}], "lo": 0, "hi_x": 13, "cursor": 1}, "ax": {"type": "array", "items": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"], "hi": [1], "marks": {"0": "dim", "1": "cur", "2": "sel", "3": "dim", "4": "dim", "5": "sel", "6": "dim", "7": "dim", "8": "dim", "9": "sel", "10": "dim", "11": "dim", "12": "dim"}, "ptrs": {}, "labels": ["", "", "->10", "", "", "->20/25", "", "", "", "->30", "", "", ""]}, "ans": {"type": "kv", "rows": [["1", "没有", "None"]], "hi": [], "marks": {}, "cols": ["查询时间", "往左最近一次变价", "答案"]}}}, {"line": 0, "say": "查 <b>2 点<\/b>：正好是变价那一刻。规则：时间 <b>&lt;=<\/b> 查询就算已经生效 -> <b>10<\/b>。", "stats": {"查询": 2, "答案": 10}, "views": {"tl": {"type": "intervals", "bars": [{"s": 2, "e": 5, "row": "价格 (从这刻起生效)", "text": "10（2 起）", "cls": "ok"}, {"s": 5, "e": 6.2, "row": "同一时刻被后一条覆盖", "text": "20", "cls": "dim"}, {"s": 5, "e": 9, "row": "价格 (从这刻起生效)", "text": "25（5 起）", "cls": "sel"}, {"s": 9, "e": 13, "row": "价格 (从这刻起生效)", "text": "30（9 起）", "cls": "sel"}, {"s": 0, "e": 2, "row": "价格 (从这刻起生效)", "text": "无价格", "cls": "dim"}], "lo": 0, "hi_x": 13, "cursor": 2}, "ax": {"type": "array", "items": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"], "hi": [2], "marks": {"0": "dim", "1": "dim", "2": "cur", "3": "dim", "4": "dim", "5": "sel", "6": "dim", "7": "dim", "8": "dim", "9": "sel", "10": "dim", "11": "dim", "12": "dim"}, "ptrs": {}, "labels": ["", "", "->10", "", "", "->20/25", "", "", "", "->30", "", "", ""]}, "ans": {"type": "kv", "rows": [["1", "没有", "None"], ["2", "2 点 -> 10", "10"]], "hi": [], "marks": {}, "cols": ["查询时间", "往左最近一次变价", "答案"]}}}, {"line": 0, "say": "查 <b>5 点<\/b>：5 点有两条，都已生效，取<b>最后一条<\/b> -> <b>25<\/b>。", "stats": {"查询": 5, "答案": 25}, "views": {"tl": {"type": "intervals", "bars": [{"s": 2, "e": 5, "row": "价格 (从这刻起生效)", "text": "10（2 起）", "cls": "sel"}, {"s": 5, "e": 6.2, "row": "同一时刻被后一条覆盖", "text": "20", "cls": "dim"}, {"s": 5, "e": 9, "row": "价格 (从这刻起生效)", "text": "25（5 起）", "cls": "ok"}, {"s": 9, "e": 13, "row": "价格 (从这刻起生效)", "text": "30（9 起）", "cls": "sel"}, {"s": 0, "e": 2, "row": "价格 (从这刻起生效)", "text": "无价格", "cls": "dim"}], "lo": 0, "hi_x": 13, "cursor": 5}, "ax": {"type": "array", "items": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"], "hi": [5], "marks": {"0": "dim", "1": "dim", "2": "sel", "3": "dim", "4": "dim", "5": "cur", "6": "dim", "7": "dim", "8": "dim", "9": "sel", "10": "dim", "11": "dim", "12": "dim"}, "ptrs": {}, "labels": ["", "", "->10", "", "", "->20/25", "", "", "", "->30", "", "", ""]}, "ans": {"type": "kv", "rows": [["1", "没有", "None"], ["2", "2 点 -> 10", "10"], ["5", "5 点 -> 20/25，取后一条", "25"]], "hi": [], "marks": {}, "cols": ["查询时间", "往左最近一次变价", "答案"]}}}, {"line": 0, "say": "查 <b>7 点<\/b>：7 点没有变价。往左找最近的一次：5 点 -> <b>25<\/b>。不是找「离 7 最近的时间」（9 点还没到，不算）。", "stats": {"查询": 7, "答案": 25}, "views": {"tl": {"type": "intervals", "bars": [{"s": 2, "e": 5, "row": "价格 (从这刻起生效)", "text": "10（2 起）", "cls": "sel"}, {"s": 5, "e": 6.2, "row": "同一时刻被后一条覆盖", "text": "20", "cls": "dim"}, {"s": 5, "e": 9, "row": "价格 (从这刻起生效)", "text": "25（5 起）", "cls": "ok"}, {"s": 9, "e": 13, "row": "价格 (从这刻起生效)", "text": "30（9 起）", "cls": "sel"}, {"s": 0, "e": 2, "row": "价格 (从这刻起生效)", "text": "无价格", "cls": "dim"}], "lo": 0, "hi_x": 13, "cursor": 7}, "ax": {"type": "array", "items": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"], "hi": [7], "marks": {"0": "dim", "1": "dim", "2": "sel", "3": "dim", "4": "dim", "5": "ok", "6": "dim", "7": "cur", "8": "dim", "9": "sel", "10": "dim", "11": "dim", "12": "dim"}, "ptrs": {}, "labels": ["", "", "->10", "", "", "->20/25", "", "", "", "->30", "", "", ""]}, "ans": {"type": "kv", "rows": [["1", "没有", "None"], ["2", "2 点 -> 10", "10"], ["5", "5 点 -> 20/25，取后一条", "25"], ["7", "5 点 -> 25", "25"]], "hi": [], "marks": {}, "cols": ["查询时间", "往左最近一次变价", "答案"]}}}, {"line": 0, "say": "查 <b>9 点<\/b> -> 30；查 <b>12 点<\/b>：最后一次变价是 9 点 -> 还是 <b>30<\/b>。", "stats": {"查询": 12, "答案": 30}, "views": {"tl": {"type": "intervals", "bars": [{"s": 2, "e": 5, "row": "价格 (从这刻起生效)", "text": "10（2 起）", "cls": "sel"}, {"s": 5, "e": 6.2, "row": "同一时刻被后一条覆盖", "text": "20", "cls": "dim"}, {"s": 5, "e": 9, "row": "价格 (从这刻起生效)", "text": "25（5 起）", "cls": "sel"}, {"s": 9, "e": 13, "row": "价格 (从这刻起生效)", "text": "30（9 起）", "cls": "ok"}, {"s": 0, "e": 2, "row": "价格 (从这刻起生效)", "text": "无价格", "cls": "dim"}], "lo": 0, "hi_x": 13, "cursor": 12}, "ax": {"type": "array", "items": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"], "hi": [12], "marks": {"0": "dim", "1": "dim", "2": "sel", "3": "dim", "4": "dim", "5": "sel", "6": "dim", "7": "dim", "8": "dim", "9": "ok", "10": "dim", "11": "dim", "12": "cur"}, "ptrs": {}, "labels": ["", "", "->10", "", "", "->20/25", "", "", "", "->30", "", "", ""]}, "ans": {"type": "kv", "rows": [["1", "没有", "None"], ["2", "2 点 -> 10", "10"], ["5", "5 点 -> 20/25，取后一条", "25"], ["7", "5 点 -> 25", "25"], ["9", "9 点 -> 30", "30"], ["12", "9 点 -> 30", "30"]], "hi": [], "marks": {}, "cols": ["查询时间", "往左最近一次变价", "答案"]}}}, {"line": 0, "say": "样例 1 的答案：<b>[None, 10, 25, 25, 30, 30]<\/b>。注意这批查询是<b>从小到大<\/b>给的：查询往右走，「往左最近一次变价」也只会往右挪，从不回头。", "stats": {"答案": "[None, 10, 25, 25, 30, 30]"}, "views": {"tl": {"type": "intervals", "bars": [{"s": 2, "e": 5, "row": "价格 (从这刻起生效)", "text": "10（2 起）", "cls": "sel"}, {"s": 5, "e": 6.2, "row": "同一时刻被后一条覆盖", "text": "20", "cls": "dim"}, {"s": 5, "e": 9, "row": "价格 (从这刻起生效)", "text": "25（5 起）", "cls": "sel"}, {"s": 9, "e": 13, "row": "价格 (从这刻起生效)", "text": "30（9 起）", "cls": "sel"}, {"s": 0, "e": 2, "row": "价格 (从这刻起生效)", "text": "无价格", "cls": "dim"}], "lo": 0, "hi_x": 13, "cursor": null}, "ax": {"type": "array", "items": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "sel", "3": "dim", "4": "dim", "5": "sel", "6": "dim", "7": "dim", "8": "dim", "9": "sel", "10": "dim", "11": "dim", "12": "dim"}, "ptrs": {}, "labels": ["", "", "->10", "", "", "->20/25", "", "", "", "->30", "", "", ""]}, "ans": {"type": "kv", "rows": [["1", "没有", "None"], ["2", "2 点 -> 10", "10"], ["5", "5 点 -> 20/25，取后一条", "25"], ["7", "5 点 -> 25", "25"], ["9", "9 点 -> 30", "30"], ["12", "9 点 -> 30", "30"]], "hi": [], "marks": {}, "cols": ["查询时间", "往左最近一次变价", "答案"]}}}, {"line": 0, "say": "样例 2：查询<b>没排序<\/b> [9, 1, 5]。每个照样往左找：9 -> 30，1 -> None，5 -> 25。答案<b>按查询原来的顺序<\/b>给：<b>[30, None, 25]<\/b>。", "stats": {"答案": "[30, None, 25]"}, "views": {"tl": {"type": "intervals", "bars": [{"s": 2, "e": 5, "row": "价格 (从这刻起生效)", "text": "10（2 起）", "cls": "sel"}, {"s": 5, "e": 6.2, "row": "同一时刻被后一条覆盖", "text": "20", "cls": "dim"}, {"s": 5, "e": 9, "row": "价格 (从这刻起生效)", "text": "25（5 起）", "cls": "sel"}, {"s": 9, "e": 13, "row": "价格 (从这刻起生效)", "text": "30（9 起）", "cls": "sel"}, {"s": 0, "e": 2, "row": "价格 (从这刻起生效)", "text": "无价格", "cls": "bad"}], "lo": 0, "hi_x": 13, "cursor": 1}, "ax": {"type": "array", "items": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"], "hi": [1], "marks": {"0": "dim", "1": "cur", "2": "sel", "3": "dim", "4": "dim", "5": "sel", "6": "dim", "7": "dim", "8": "dim", "9": "sel", "10": "dim", "11": "dim", "12": "dim"}, "ptrs": {}, "labels": ["", "", "->10", "", "", "->20/25", "", "", "", "->30", "", "", ""]}, "ans": {"type": "kv", "rows": [["9", "9 点 -> 30", "30"], ["1", "没有", "None"], ["5", "5 点 -> 20/25，取后一条", "25"]], "hi": [], "marks": {}, "cols": ["查询时间", "往左最近一次变价", "答案"]}}}, {"line": 0, "say": "手算的套路：<b>从查询时间往左看，找最后一个时间 &lt;= 查询的记录<\/b>。查询有序时，这个「最后一个」只往右挪 -> 一根指针扫一遍；查询无序时，每次在排好序的时间里二分。后面的动画看代码怎么写这两种。", "stats": {"套路": "最后一个 <= 查询"}, "views": {"tl": {"type": "intervals", "bars": [{"s": 2, "e": 5, "row": "价格 (从这刻起生效)", "text": "10（2 起）", "cls": "sel"}, {"s": 5, "e": 6.2, "row": "同一时刻被后一条覆盖", "text": "20", "cls": "dim"}, {"s": 5, "e": 9, "row": "价格 (从这刻起生效)", "text": "25（5 起）", "cls": "sel"}, {"s": 9, "e": 13, "row": "价格 (从这刻起生效)", "text": "30（9 起）", "cls": "sel"}, {"s": 0, "e": 2, "row": "价格 (从这刻起生效)", "text": "无价格", "cls": "dim"}], "lo": 0, "hi_x": 13, "cursor": null}, "ax": {"type": "array", "items": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "sel", "3": "dim", "4": "dim", "5": "sel", "6": "dim", "7": "dim", "8": "dim", "9": "sel", "10": "dim", "11": "dim", "12": "dim"}, "ptrs": {}, "labels": ["", "", "->10", "", "", "->20/25", "", "", "", "->30", "", "", ""]}, "ans": {"type": "kv", "rows": [["有序 [1,2,5,7,9,12]", "指针只往右", "[None, 10, 25, 25, 30, 30]"], ["无序 [9,1,5]", "每次二分", "[30, None, 25]"]], "hi": [], "marks": {}, "cols": ["查询时间", "往左最近一次变价", "答案"]}}}]}, {"name": "主解：双指针（查询有序）", "intro": "prices = [(2,10),(5,20),(5,25),(9,30)]，queries = [1,2,5,7,9,12]。点「下一步」开始，看指针 i 只往右走。", "panels": [{"id": "prices", "type": "array", "title": "prices（时间 · 价格），指针 i = next_price_index", "note": "蓝色是已经吃掉（已生效）的价格，绿色是当前生效的 current_price，黄色是刚吃的那条，红框是正在检查的下一条。", "wide": true}, {"id": "queries", "type": "array", "title": "queries（黄色是当前 query_time）", "wide": true}, {"id": "answers", "type": "array", "title": "answers", "note": "绿色是正确答案，红色是答错的。", "wide": true}], "frames": [{"line": 44, "say": "查询 <b>q=1<\/b>：看 prices[0] 的时间 <b>2 &gt; 1<\/b>，还没生效，<b>停<\/b>。这个查询一条新价格都没吃。 后面的价格时间更大，更不可能生效，所以不用往后看。", "stats": {"指针 i": 0, "吃掉价格": 0, "指针检查": 1, "当前价格": "None"}, "views": {"prices": {"type": "array", "items": ["t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30"], "hi": [0], "marks": {}, "ptrs": {"i": 0}}, "queries": {"type": "array", "items": ["1", "2", "5", "7", "9", "12"], "hi": [], "marks": {"0": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": [], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 48, "say": "q=1 的答案是 <b>None<\/b>：一条价格都还没生效。", "stats": {"指针 i": 0, "吃掉价格": 0, "指针检查": 1, "当前价格": "None"}, "views": {"prices": {"type": "array", "items": ["t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30"], "hi": [], "marks": {}, "ptrs": {"i": 0}}, "queries": {"type": "array", "items": ["1", "2", "5", "7", "9", "12"], "hi": [], "marks": {"0": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": ["None"], "hi": [], "marks": {"0": "ok"}, "ptrs": {}}}}, {"line": 46, "say": "q=2：prices[0] 时间 <b>2 &lt;= 2<\/b>，已经生效，<b>吃掉<\/b>，当前价格变成 <b>10<\/b>，指针 i → 1。 吃掉的价格对后面更晚的查询也一定生效，所以<b>指针永远不用回头<\/b>。", "stats": {"指针 i": 1, "吃掉价格": 1, "指针检查": 2, "当前价格": 10}, "views": {"prices": {"type": "array", "items": ["t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"i": 1}}, "queries": {"type": "array", "items": ["1", "2", "5", "7", "9", "12"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": ["None"], "hi": [], "marks": {"0": "ok"}, "ptrs": {}}}}, {"line": 44, "say": "查询 <b>q=2<\/b>：看 prices[1] 的时间 <b>5 &gt; 2<\/b>，还没生效，<b>停<\/b>。 后面的价格时间更大，更不可能生效，所以不用往后看。", "stats": {"指针 i": 1, "吃掉价格": 1, "指针检查": 3, "当前价格": 10}, "views": {"prices": {"type": "array", "items": ["t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30"], "hi": [1], "marks": {"0": "ok"}, "ptrs": {"i": 1}}, "queries": {"type": "array", "items": ["1", "2", "5", "7", "9", "12"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": ["None"], "hi": [], "marks": {"0": "ok"}, "ptrs": {}}}}, {"line": 48, "say": "q=2 的答案是 <b>10<\/b>：i 左边最后一条（绿色）就是「最后一个 timestamp &lt;= q」。", "stats": {"指针 i": 1, "吃掉价格": 1, "指针检查": 3, "当前价格": 10}, "views": {"prices": {"type": "array", "items": ["t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30"], "hi": [], "marks": {"0": "ok"}, "ptrs": {"i": 1}}, "queries": {"type": "array", "items": ["1", "2", "5", "7", "9", "12"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": ["None", "10"], "hi": [], "marks": {"0": "ok", "1": "ok"}, "ptrs": {}}}}, {"line": 46, "say": "q=5：prices[1] 时间 <b>5 &lt;= 5<\/b>，已经生效，<b>吃掉<\/b>，当前价格变成 <b>20<\/b>，指针 i → 2。", "stats": {"指针 i": 2, "吃掉价格": 2, "指针检查": 4, "当前价格": 20}, "views": {"prices": {"type": "array", "items": ["t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {"i": 2}}, "queries": {"type": "array", "items": ["1", "2", "5", "7", "9", "12"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": ["None", "10"], "hi": [], "marks": {"0": "ok", "1": "ok"}, "ptrs": {}}}}, {"line": 46, "say": "q=5：prices[2] 时间 <b>5 &lt;= 5<\/b>，已经生效，<b>吃掉<\/b>，当前价格变成 <b>25<\/b>，指针 i → 3。 同一个查询连吃第二条：重复时间 5 的两条都要吃，<b>留下后一条<\/b>，这就是 while 不能写成 if 的原因。", "stats": {"指针 i": 3, "吃掉价格": 3, "指针检查": 5, "当前价格": 25}, "views": {"prices": {"type": "array", "items": ["t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {"i": 3}}, "queries": {"type": "array", "items": ["1", "2", "5", "7", "9", "12"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": ["None", "10"], "hi": [], "marks": {"0": "ok", "1": "ok"}, "ptrs": {}}}}, {"line": 44, "say": "查询 <b>q=5<\/b>：看 prices[3] 的时间 <b>9 &gt; 5<\/b>，还没生效，<b>停<\/b>。 后面的价格时间更大，更不可能生效，所以不用往后看。", "stats": {"指针 i": 3, "吃掉价格": 3, "指针检查": 6, "当前价格": 25}, "views": {"prices": {"type": "array", "items": ["t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30"], "hi": [3], "marks": {"0": "done", "1": "done", "2": "ok"}, "ptrs": {"i": 3}}, "queries": {"type": "array", "items": ["1", "2", "5", "7", "9", "12"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": ["None", "10"], "hi": [], "marks": {"0": "ok", "1": "ok"}, "ptrs": {}}}}, {"line": 48, "say": "q=5 的答案是 <b>25<\/b>：i 左边最后一条（绿色）就是「最后一个 timestamp &lt;= q」。", "stats": {"指针 i": 3, "吃掉价格": 3, "指针检查": 6, "当前价格": 25}, "views": {"prices": {"type": "array", "items": ["t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30"], "hi": [], "marks": {"0": "done", "1": "done", "2": "ok"}, "ptrs": {"i": 3}}, "queries": {"type": "array", "items": ["1", "2", "5", "7", "9", "12"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": ["None", "10", "25"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok"}, "ptrs": {}}}}, {"line": 44, "say": "查询 <b>q=7<\/b>：看 prices[3] 的时间 <b>9 &gt; 7<\/b>，还没生效，<b>停<\/b>。这个查询一条新价格都没吃。 后面的价格时间更大，更不可能生效，所以不用往后看。", "stats": {"指针 i": 3, "吃掉价格": 3, "指针检查": 7, "当前价格": 25}, "views": {"prices": {"type": "array", "items": ["t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30"], "hi": [3], "marks": {"0": "done", "1": "done", "2": "ok"}, "ptrs": {"i": 3}}, "queries": {"type": "array", "items": ["1", "2", "5", "7", "9", "12"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": ["None", "10", "25"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok"}, "ptrs": {}}}}, {"line": 48, "say": "q=7 的答案是 <b>25<\/b>：i 左边最后一条（绿色）就是「最后一个 timestamp &lt;= q」。", "stats": {"指针 i": 3, "吃掉价格": 3, "指针检查": 7, "当前价格": 25}, "views": {"prices": {"type": "array", "items": ["t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30"], "hi": [], "marks": {"0": "done", "1": "done", "2": "ok"}, "ptrs": {"i": 3}}, "queries": {"type": "array", "items": ["1", "2", "5", "7", "9", "12"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": ["None", "10", "25", "25"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok"}, "ptrs": {}}}}, {"line": 46, "say": "q=9：prices[3] 时间 <b>9 &lt;= 9<\/b>，已经生效，<b>吃掉<\/b>，当前价格变成 <b>30<\/b>，指针 i → 4。", "stats": {"指针 i": 4, "吃掉价格": 4, "指针检查": 8, "当前价格": 30}, "views": {"prices": {"type": "array", "items": ["t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "cur"}, "ptrs": {"i": null}}, "queries": {"type": "array", "items": ["1", "2", "5", "7", "9", "12"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": ["None", "10", "25", "25"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok"}, "ptrs": {}}}}, {"line": 44, "say": "查询 <b>q=9<\/b>：指针 i=4 已经走到头，<b>没有价格可吃了<\/b>。 后面的价格时间更大，更不可能生效，所以不用往后看。", "stats": {"指针 i": 4, "吃掉价格": 4, "指针检查": 9, "当前价格": 30}, "views": {"prices": {"type": "array", "items": ["t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "ok"}, "ptrs": {"i": null}}, "queries": {"type": "array", "items": ["1", "2", "5", "7", "9", "12"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": ["None", "10", "25", "25"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok"}, "ptrs": {}}}}, {"line": 48, "say": "q=9 的答案是 <b>30<\/b>：i 左边最后一条（绿色）就是「最后一个 timestamp &lt;= q」。", "stats": {"指针 i": 4, "吃掉价格": 4, "指针检查": 9, "当前价格": 30}, "views": {"prices": {"type": "array", "items": ["t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "ok"}, "ptrs": {"i": null}}, "queries": {"type": "array", "items": ["1", "2", "5", "7", "9", "12"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": ["None", "10", "25", "25", "30"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok", "4": "ok"}, "ptrs": {}}}}, {"line": 44, "say": "查询 <b>q=12<\/b>：指针 i=4 已经走到头，<b>没有价格可吃了<\/b>。 后面的价格时间更大，更不可能生效，所以不用往后看。", "stats": {"指针 i": 4, "吃掉价格": 4, "指针检查": 10, "当前价格": 30}, "views": {"prices": {"type": "array", "items": ["t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "ok"}, "ptrs": {"i": null}}, "queries": {"type": "array", "items": ["1", "2", "5", "7", "9", "12"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": ["None", "10", "25", "25", "30"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok", "4": "ok"}, "ptrs": {}}}}, {"line": 48, "say": "q=12 的答案是 <b>30<\/b>：i 左边最后一条（绿色）就是「最后一个 timestamp &lt;= q」。", "stats": {"指针 i": 4, "吃掉价格": 4, "指针检查": 10, "当前价格": 30}, "views": {"prices": {"type": "array", "items": ["t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "ok"}, "ptrs": {"i": null}}, "queries": {"type": "array", "items": ["1", "2", "5", "7", "9", "12"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": ["None", "10", "25", "25", "30", "30"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok", "4": "ok", "5": "ok"}, "ptrs": {}}}}, {"line": 50, "say": "全部查询处理完，返回 <b>['None', 10, 25, 25, 30, 30]<\/b>。指针一共只走了 4 步（每条价格最多被吃 1 次），每个查询输出 1 次，所以是 <b>O(N + M)<\/b>；除了答案只有两个变量，额外空间 O(1)。", "stats": {"指针 i": 4, "吃掉价格": 4, "指针检查": 10, "当前价格": 30}, "views": {"prices": {"type": "array", "items": ["t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "ok"}, "ptrs": {"i": null}}, "queries": {"type": "array", "items": ["1", "2", "5", "7", "9", "12"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "done"}, "ptrs": {}}, "answers": {"type": "array", "items": ["None", "10", "25", "25", "30", "30"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok", "4": "ok", "5": "ok"}, "ptrs": {}}}}]}, {"name": "Follow-up：红蓝二分（查询无序）", "intro": "同一份 prices，无序查询 [9,1,5]。两端的「哨兵」是假想位置 -1 和 4，不真的存在于数组里。", "panels": [{"id": "prices", "type": "array", "title": "prices 染色：left / right / mid（下标 -1 和 4 是哨兵）", "note": "蓝 = timestamp <= q（已生效，left 及左边），红 = timestamp > q（未生效，right 及右边），白色是还不知道的，黄色是 mid。", "wide": true}, {"id": "queries", "type": "array", "title": "queries（黄色是当前 query_time）", "wide": true}, {"id": "answers", "type": "array", "title": "answers", "wide": true}], "frames": [{"line": 64, "say": "新查询 <b>q=9<\/b>。先把 left 放在 <b>-1<\/b>（假想的蓝色哨兵）、right 放在 <b>4<\/b>（假想的红色哨兵）。蓝 = timestamp &lt;= q（已生效），红 = timestamp &gt; q（未生效）。prices 按时间排好，所以一定是「前面一段蓝 + 后面一段红」，中间灰色是还不知道的。", "stats": {"left": -1, "right": 4, "本查询比较": 0, "总比较": 0}, "views": {"prices": {"type": "array", "items": ["哨兵", "t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30", "哨兵"], "hi": [], "marks": {"0": "done", "5": "bad"}, "ptrs": {"left": 0, "right": 5}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "queries": {"type": "array", "items": ["9", "1", "5"], "hi": [], "marks": {"0": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": [], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 66, "say": "left=-1、right=4，中间 <b>mid=(-1+4)//2=1<\/b>。比较 prices[1] 的时间 <b>5<\/b> 和 q=9：<b>5 &lt;= 9<\/b>，mid 是<b>蓝<\/b>。 mid 一定严格在 left 和 right 中间，所以永远碰不到 -1 和 4 这两个假位置，不会越界。", "stats": {"left": -1, "right": 4, "本查询比较": 1, "总比较": 1}, "views": {"prices": {"type": "array", "items": ["哨兵", "t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30", "哨兵"], "hi": [2], "marks": {"0": "done", "5": "bad", "2": "cur"}, "ptrs": {"left": 0, "right": 5, "mid": 2}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "queries": {"type": "array", "items": ["9", "1", "5"], "hi": [], "marks": {"0": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": [], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 67, "say": "蓝区扩到 mid：<b>left=1<\/b>。左边全蓝，答案只可能在 left 或它右边的灰色里。", "stats": {"left": 1, "right": 4, "本查询比较": 1, "总比较": 1}, "views": {"prices": {"type": "array", "items": ["哨兵", "t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30", "哨兵"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "5": "bad"}, "ptrs": {"left": 2, "right": 5}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "queries": {"type": "array", "items": ["9", "1", "5"], "hi": [], "marks": {"0": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": [], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 66, "say": "left=1、right=4，中间 <b>mid=(1+4)//2=2<\/b>。比较 prices[2] 的时间 <b>5<\/b> 和 q=9：<b>5 &lt;= 9<\/b>，mid 是<b>蓝<\/b>。", "stats": {"left": 1, "right": 4, "本查询比较": 2, "总比较": 2}, "views": {"prices": {"type": "array", "items": ["哨兵", "t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30", "哨兵"], "hi": [3], "marks": {"0": "done", "1": "done", "2": "done", "5": "bad", "3": "cur"}, "ptrs": {"left": 2, "right": 5, "mid": 3}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "queries": {"type": "array", "items": ["9", "1", "5"], "hi": [], "marks": {"0": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": [], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 67, "say": "蓝区扩到 mid：<b>left=2<\/b>。左边全蓝，答案只可能在 left 或它右边的灰色里。", "stats": {"left": 2, "right": 4, "本查询比较": 2, "总比较": 2}, "views": {"prices": {"type": "array", "items": ["哨兵", "t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30", "哨兵"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "5": "bad"}, "ptrs": {"left": 3, "right": 5}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "queries": {"type": "array", "items": ["9", "1", "5"], "hi": [], "marks": {"0": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": [], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 66, "say": "left=2、right=4，中间 <b>mid=(2+4)//2=3<\/b>。比较 prices[3] 的时间 <b>9<\/b> 和 q=9：<b>9 &lt;= 9<\/b>，mid 是<b>蓝<\/b>。", "stats": {"left": 2, "right": 4, "本查询比较": 3, "总比较": 3}, "views": {"prices": {"type": "array", "items": ["哨兵", "t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30", "哨兵"], "hi": [4], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "5": "bad", "4": "cur"}, "ptrs": {"left": 3, "right": 5, "mid": 4}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "queries": {"type": "array", "items": ["9", "1", "5"], "hi": [], "marks": {"0": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": [], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 67, "say": "蓝区扩到 mid：<b>left=3<\/b>。左边全蓝，答案只可能在 left 或它右边的灰色里。", "stats": {"left": 3, "right": 4, "本查询比较": 3, "总比较": 3}, "views": {"prices": {"type": "array", "items": ["哨兵", "t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30", "哨兵"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "bad"}, "ptrs": {"left": 4, "right": 5}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "queries": {"type": "array", "items": ["9", "1", "5"], "hi": [], "marks": {"0": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": [], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 71, "say": "<b>left+1 == right<\/b>，停。left=3 是<b>最后一个蓝<\/b>，right=4 是第一个红。答案 prices[3] 的价格 <b>30<\/b>。本查询比较了 3 次 ≈ log2(N+1)。", "stats": {"left": 3, "right": 4, "本查询比较": 3, "总比较": 3}, "views": {"prices": {"type": "array", "items": ["哨兵", "t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30", "哨兵"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "bad"}, "ptrs": {"left": 4, "right": 5}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "queries": {"type": "array", "items": ["9", "1", "5"], "hi": [], "marks": {"0": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": ["30"], "hi": [0], "marks": {"0": "ok"}, "ptrs": {}}}}, {"line": 64, "say": "新查询 <b>q=1<\/b>。先把 left 放在 <b>-1<\/b>（假想的蓝色哨兵）、right 放在 <b>4<\/b>（假想的红色哨兵）。蓝 = timestamp &lt;= q（已生效），红 = timestamp &gt; q（未生效）。prices 按时间排好，所以一定是「前面一段蓝 + 后面一段红」，中间灰色是还不知道的。", "stats": {"left": -1, "right": 4, "本查询比较": 0, "总比较": 3}, "views": {"prices": {"type": "array", "items": ["哨兵", "t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30", "哨兵"], "hi": [], "marks": {"0": "done", "5": "bad"}, "ptrs": {"left": 0, "right": 5}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "queries": {"type": "array", "items": ["9", "1", "5"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": ["30"], "hi": [], "marks": {"0": "ok"}, "ptrs": {}}}}, {"line": 66, "say": "left=-1、right=4，中间 <b>mid=(-1+4)//2=1<\/b>。比较 prices[1] 的时间 <b>5<\/b> 和 q=1：<b>5 &gt; 1<\/b>，mid 是<b>红<\/b>。", "stats": {"left": -1, "right": 4, "本查询比较": 1, "总比较": 4}, "views": {"prices": {"type": "array", "items": ["哨兵", "t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30", "哨兵"], "hi": [2], "marks": {"0": "done", "5": "bad", "2": "cur"}, "ptrs": {"left": 0, "right": 5, "mid": 2}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "queries": {"type": "array", "items": ["9", "1", "5"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": ["30"], "hi": [], "marks": {"0": "ok"}, "ptrs": {}}}}, {"line": 69, "say": "红区扩到 mid：<b>right=1<\/b>。mid 和它右边全都还没生效，丢掉这一半。", "stats": {"left": -1, "right": 1, "本查询比较": 1, "总比较": 4}, "views": {"prices": {"type": "array", "items": ["哨兵", "t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30", "哨兵"], "hi": [], "marks": {"0": "done", "2": "bad", "3": "bad", "4": "bad", "5": "bad"}, "ptrs": {"left": 0, "right": 2}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "queries": {"type": "array", "items": ["9", "1", "5"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": ["30"], "hi": [], "marks": {"0": "ok"}, "ptrs": {}}}}, {"line": 66, "say": "left=-1、right=1，中间 <b>mid=(-1+1)//2=0<\/b>。比较 prices[0] 的时间 <b>2<\/b> 和 q=1：<b>2 &gt; 1<\/b>，mid 是<b>红<\/b>。", "stats": {"left": -1, "right": 1, "本查询比较": 2, "总比较": 5}, "views": {"prices": {"type": "array", "items": ["哨兵", "t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30", "哨兵"], "hi": [1], "marks": {"0": "done", "2": "bad", "3": "bad", "4": "bad", "5": "bad", "1": "cur"}, "ptrs": {"left": 0, "right": 2, "mid": 1}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "queries": {"type": "array", "items": ["9", "1", "5"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": ["30"], "hi": [], "marks": {"0": "ok"}, "ptrs": {}}}}, {"line": 69, "say": "红区扩到 mid：<b>right=0<\/b>。mid 和它右边全都还没生效，丢掉这一半。", "stats": {"left": -1, "right": 0, "本查询比较": 2, "总比较": 5}, "views": {"prices": {"type": "array", "items": ["哨兵", "t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30", "哨兵"], "hi": [], "marks": {"0": "done", "1": "bad", "2": "bad", "3": "bad", "4": "bad", "5": "bad"}, "ptrs": {"left": 0, "right": 1}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "queries": {"type": "array", "items": ["9", "1", "5"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": ["30"], "hi": [], "marks": {"0": "ok"}, "ptrs": {}}}}, {"line": 71, "say": "<b>left+1 == right<\/b>，灰色没了，停。left 还是 <b>-1<\/b>：蓝区是空的，q=1 比第一条价格还早，答案 <b>None<\/b>。哨兵让这个边界情况不用特判下标。", "stats": {"left": -1, "right": 0, "本查询比较": 2, "总比较": 5}, "views": {"prices": {"type": "array", "items": ["哨兵", "t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30", "哨兵"], "hi": [], "marks": {"0": "done", "1": "bad", "2": "bad", "3": "bad", "4": "bad", "5": "bad"}, "ptrs": {"left": 0, "right": 1}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "queries": {"type": "array", "items": ["9", "1", "5"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": ["30", "None"], "hi": [1], "marks": {"0": "ok", "1": "ok"}, "ptrs": {}}}}, {"line": 64, "say": "新查询 <b>q=5<\/b>。先把 left 放在 <b>-1<\/b>（假想的蓝色哨兵）、right 放在 <b>4<\/b>（假想的红色哨兵）。蓝 = timestamp &lt;= q（已生效），红 = timestamp &gt; q（未生效）。prices 按时间排好，所以一定是「前面一段蓝 + 后面一段红」，中间灰色是还不知道的。", "stats": {"left": -1, "right": 4, "本查询比较": 0, "总比较": 5}, "views": {"prices": {"type": "array", "items": ["哨兵", "t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30", "哨兵"], "hi": [], "marks": {"0": "done", "5": "bad"}, "ptrs": {"left": 0, "right": 5}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "queries": {"type": "array", "items": ["9", "1", "5"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": ["30", "None"], "hi": [], "marks": {"0": "ok", "1": "ok"}, "ptrs": {}}}}, {"line": 66, "say": "left=-1、right=4，中间 <b>mid=(-1+4)//2=1<\/b>。比较 prices[1] 的时间 <b>5<\/b> 和 q=5：<b>5 &lt;= 5<\/b>，mid 是<b>蓝<\/b>。", "stats": {"left": -1, "right": 4, "本查询比较": 1, "总比较": 6}, "views": {"prices": {"type": "array", "items": ["哨兵", "t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30", "哨兵"], "hi": [2], "marks": {"0": "done", "5": "bad", "2": "cur"}, "ptrs": {"left": 0, "right": 5, "mid": 2}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "queries": {"type": "array", "items": ["9", "1", "5"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": ["30", "None"], "hi": [], "marks": {"0": "ok", "1": "ok"}, "ptrs": {}}}}, {"line": 67, "say": "蓝区扩到 mid：<b>left=1<\/b>。左边全蓝，答案只可能在 left 或它右边的灰色里。 注意时间相等也算蓝（<=），所以重复时间会继续往右找，最后停在<b>后一条<\/b>。", "stats": {"left": 1, "right": 4, "本查询比较": 1, "总比较": 6}, "views": {"prices": {"type": "array", "items": ["哨兵", "t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30", "哨兵"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "5": "bad"}, "ptrs": {"left": 2, "right": 5}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "queries": {"type": "array", "items": ["9", "1", "5"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": ["30", "None"], "hi": [], "marks": {"0": "ok", "1": "ok"}, "ptrs": {}}}}, {"line": 66, "say": "left=1、right=4，中间 <b>mid=(1+4)//2=2<\/b>。比较 prices[2] 的时间 <b>5<\/b> 和 q=5：<b>5 &lt;= 5<\/b>，mid 是<b>蓝<\/b>。", "stats": {"left": 1, "right": 4, "本查询比较": 2, "总比较": 7}, "views": {"prices": {"type": "array", "items": ["哨兵", "t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30", "哨兵"], "hi": [3], "marks": {"0": "done", "1": "done", "2": "done", "5": "bad", "3": "cur"}, "ptrs": {"left": 2, "right": 5, "mid": 3}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "queries": {"type": "array", "items": ["9", "1", "5"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": ["30", "None"], "hi": [], "marks": {"0": "ok", "1": "ok"}, "ptrs": {}}}}, {"line": 67, "say": "蓝区扩到 mid：<b>left=2<\/b>。左边全蓝，答案只可能在 left 或它右边的灰色里。", "stats": {"left": 2, "right": 4, "本查询比较": 2, "总比较": 7}, "views": {"prices": {"type": "array", "items": ["哨兵", "t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30", "哨兵"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "5": "bad"}, "ptrs": {"left": 3, "right": 5}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "queries": {"type": "array", "items": ["9", "1", "5"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": ["30", "None"], "hi": [], "marks": {"0": "ok", "1": "ok"}, "ptrs": {}}}}, {"line": 66, "say": "left=2、right=4，中间 <b>mid=(2+4)//2=3<\/b>。比较 prices[3] 的时间 <b>9<\/b> 和 q=5：<b>9 &gt; 5<\/b>，mid 是<b>红<\/b>。", "stats": {"left": 2, "right": 4, "本查询比较": 3, "总比较": 8}, "views": {"prices": {"type": "array", "items": ["哨兵", "t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30", "哨兵"], "hi": [4], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "5": "bad", "4": "cur"}, "ptrs": {"left": 3, "right": 5, "mid": 4}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "queries": {"type": "array", "items": ["9", "1", "5"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": ["30", "None"], "hi": [], "marks": {"0": "ok", "1": "ok"}, "ptrs": {}}}}, {"line": 69, "say": "红区扩到 mid：<b>right=3<\/b>。mid 和它右边全都还没生效，丢掉这一半。", "stats": {"left": 2, "right": 3, "本查询比较": 3, "总比较": 8}, "views": {"prices": {"type": "array", "items": ["哨兵", "t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30", "哨兵"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "bad", "5": "bad"}, "ptrs": {"left": 3, "right": 4}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "queries": {"type": "array", "items": ["9", "1", "5"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": ["30", "None"], "hi": [], "marks": {"0": "ok", "1": "ok"}, "ptrs": {}}}}, {"line": 71, "say": "<b>left+1 == right<\/b>，停。left=2 是<b>最后一个蓝<\/b>，right=3 是第一个红。答案 prices[2] 的价格 <b>25<\/b>。本查询比较了 3 次 ≈ log2(N+1)。", "stats": {"left": 2, "right": 3, "本查询比较": 3, "总比较": 8}, "views": {"prices": {"type": "array", "items": ["哨兵", "t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30", "哨兵"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "bad", "5": "bad"}, "ptrs": {"left": 3, "right": 4}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "queries": {"type": "array", "items": ["9", "1", "5"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": ["30", "None", "25"], "hi": [2], "marks": {"0": "ok", "1": "ok", "2": "ok"}, "ptrs": {}}}}, {"line": 73, "say": "返回 <b>[30, 'None', 25]<\/b>，和题解样例一致。每个查询独立二分，搜索区间从 N+1 个缝隙每次砍半，约 log2(N+1) 次比较，共 <b>O(M log(N+1))<\/b>；不用预处理，额外空间只有 left/right/mid 三个变量。", "stats": {"总比较": 8}, "views": {"prices": {"type": "array", "items": ["哨兵", "t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30", "哨兵"], "hi": [], "marks": {"0": "done", "5": "bad"}, "ptrs": {"left": 0, "right": 5}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "queries": {"type": "array", "items": ["9", "1", "5"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done"}, "ptrs": {}}, "answers": {"type": "array", "items": ["30", "None", "25"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok"}, "ptrs": {}}}}]}, {"name": "易错现场：无序查询喂给双指针", "intro": "把无序的 [9,1,5] 直接喂给 lookup_sorted（真实代码），看它为什么全答 30。", "panels": [{"id": "prices", "type": "array", "title": "prices（时间 · 价格），指针 i = next_price_index", "note": "蓝色是已经吃掉（已生效）的价格，绿色是当前生效的 current_price，黄色是刚吃的那条，红框是正在检查的下一条。", "wide": true}, {"id": "queries", "type": "array", "title": "queries（黄色是当前 query_time）", "wide": true}, {"id": "answers", "type": "array", "title": "answers", "note": "绿色是正确答案，红色是答错的。", "wide": true}], "frames": [{"line": 46, "say": "q=9：prices[0] 时间 <b>2 &lt;= 9<\/b>，已经生效，<b>吃掉<\/b>，当前价格变成 <b>10<\/b>，指针 i → 1。", "stats": {"指针 i": 1, "吃掉价格": 1, "指针检查": 1, "当前价格": 10}, "views": {"prices": {"type": "array", "items": ["t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"i": 1}}, "queries": {"type": "array", "items": ["9", "1", "5"], "hi": [], "marks": {"0": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": [], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 46, "say": "q=9：prices[1] 时间 <b>5 &lt;= 9<\/b>，已经生效，<b>吃掉<\/b>，当前价格变成 <b>20<\/b>，指针 i → 2。 同一个查询连吃第二条：重复时间 5 的两条都要吃，<b>留下后一条<\/b>，这就是 while 不能写成 if 的原因。", "stats": {"指针 i": 2, "吃掉价格": 2, "指针检查": 2, "当前价格": 20}, "views": {"prices": {"type": "array", "items": ["t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {"i": 2}}, "queries": {"type": "array", "items": ["9", "1", "5"], "hi": [], "marks": {"0": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": [], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 46, "say": "q=9：prices[2] 时间 <b>5 &lt;= 9<\/b>，已经生效，<b>吃掉<\/b>，当前价格变成 <b>25<\/b>，指针 i → 3。", "stats": {"指针 i": 3, "吃掉价格": 3, "指针检查": 3, "当前价格": 25}, "views": {"prices": {"type": "array", "items": ["t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {"i": 3}}, "queries": {"type": "array", "items": ["9", "1", "5"], "hi": [], "marks": {"0": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": [], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 46, "say": "q=9：prices[3] 时间 <b>9 &lt;= 9<\/b>，已经生效，<b>吃掉<\/b>，当前价格变成 <b>30<\/b>，指针 i → 4。", "stats": {"指针 i": 4, "吃掉价格": 4, "指针检查": 4, "当前价格": 30}, "views": {"prices": {"type": "array", "items": ["t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "cur"}, "ptrs": {"i": null}}, "queries": {"type": "array", "items": ["9", "1", "5"], "hi": [], "marks": {"0": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": [], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 44, "say": "查询 <b>q=9<\/b>：指针 i=4 已经走到头，<b>没有价格可吃了<\/b>。", "stats": {"指针 i": 4, "吃掉价格": 4, "指针检查": 5, "当前价格": 30}, "views": {"prices": {"type": "array", "items": ["t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "ok"}, "ptrs": {"i": null}}, "queries": {"type": "array", "items": ["9", "1", "5"], "hi": [], "marks": {"0": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": [], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 48, "say": "q=9 的答案是 <b>30<\/b>：i 左边最后一条（绿色）就是「最后一个 timestamp &lt;= q」。", "stats": {"指针 i": 4, "吃掉价格": 4, "指针检查": 5, "当前价格": 30}, "views": {"prices": {"type": "array", "items": ["t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "ok"}, "ptrs": {"i": null}}, "queries": {"type": "array", "items": ["9", "1", "5"], "hi": [], "marks": {"0": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": ["30"], "hi": [], "marks": {"0": "ok"}, "ptrs": {}}}}, {"line": 44, "say": "查询 <b>q=1<\/b>：指针 i=4 已经走到头，<b>没有价格可吃了<\/b>。 可是 q=1 比上一个查询 9 还早，那些已经被吃掉的价格<b>对它其实没生效<\/b>，指针却退不回去。", "stats": {"指针 i": 4, "吃掉价格": 4, "指针检查": 6, "当前价格": 30}, "views": {"prices": {"type": "array", "items": ["t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "ok"}, "ptrs": {"i": null}}, "queries": {"type": "array", "items": ["9", "1", "5"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": ["30"], "hi": [], "marks": {"0": "ok"}, "ptrs": {}}}}, {"line": 48, "say": "q=1 输出了 <b>30<\/b>，但正确答案是 <b>None<\/b>！<b>错了<\/b>：current_price 是上一个更晚查询留下的。查询无序时双指针不成立。", "stats": {"指针 i": 4, "吃掉价格": 4, "指针检查": 6, "当前价格": 30}, "views": {"prices": {"type": "array", "items": ["t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "ok"}, "ptrs": {"i": null}}, "queries": {"type": "array", "items": ["9", "1", "5"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": ["30", "30"], "hi": [1], "marks": {"0": "ok", "1": "bad"}, "ptrs": {}}}}, {"line": 44, "say": "查询 <b>q=5<\/b>：指针 i=4 已经走到头，<b>没有价格可吃了<\/b>。", "stats": {"指针 i": 4, "吃掉价格": 4, "指针检查": 7, "当前价格": 30}, "views": {"prices": {"type": "array", "items": ["t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "ok"}, "ptrs": {"i": null}}, "queries": {"type": "array", "items": ["9", "1", "5"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": ["30", "30"], "hi": [], "marks": {"0": "ok", "1": "bad"}, "ptrs": {}}}}, {"line": 48, "say": "q=5 输出了 <b>30<\/b>，但正确答案是 <b>25<\/b>！<b>错了<\/b>：current_price 是上一个更晚查询留下的。查询无序时双指针不成立。", "stats": {"指针 i": 4, "吃掉价格": 4, "指针检查": 7, "当前价格": 30}, "views": {"prices": {"type": "array", "items": ["t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "ok"}, "ptrs": {"i": null}}, "queries": {"type": "array", "items": ["9", "1", "5"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {}}, "answers": {"type": "array", "items": ["30", "30", "30"], "hi": [2], "marks": {"0": "ok", "1": "bad", "2": "bad"}, "ptrs": {}}}}, {"line": 50, "say": "返回 <b>[30, 30, 30]<\/b>，正确答案是 <b>[30, 'None', 25]<\/b>。双指针的前提是「查询非递减」；查询无序就要换成每个查询单独二分（场景 2）。", "stats": {"指针 i": 4, "吃掉价格": 4, "指针检查": 7, "当前价格": 30}, "views": {"prices": {"type": "array", "items": ["t=2 · 10", "t=5 · 20", "t=5 · 25", "t=9 · 30"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "ok"}, "ptrs": {"i": null}}, "queries": {"type": "array", "items": ["9", "1", "5"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done"}, "ptrs": {}}, "answers": {"type": "array", "items": ["30", "30", "30"], "hi": [], "marks": {"0": "ok", "1": "bad", "2": "bad"}, "ptrs": {}}}}]}], "why": {"title": "为什么查询有序时用「只往右走的指针」，无序时才二分", "nav": "为什么这样做", "intro": ["关键一句：<b>一个价格对 q 已经生效，对任何更晚的 q' 也一定生效<\/b>。所以查询有序时，「已生效的价格」是一个只会变长的前缀，指针从不回头，总共只走 N 步。", "最自然的想法是「每个查询都二分一下」，它也对，但在查询有序时白白多花了 log：每个查询都从整段数组重新开始找，没利用「上一个查询已经找过的位置」。反过来，查询无序时指针要往回走，双指针就直接答错（场景 3）。"], "boxes": [{"win": true, "tag": "主解：双指针 lookup_sorted", "title": "指针总共走 N 步，查询走 M 次", "items": ["不变量：处理完查询 q 后，next_price_index = timestamp &lt;= q 的条数，current_price = 其中最后一条的价格。", "下一个查询 q' &gt;= q，前缀只会变长，while 只需把新生效的几条吃掉。", "单个查询可能一口气吃很多条，但每条价格一辈子只被吃 1 次：均摊下来 O(N + M)。", "重复时间靠 while 连吃，自然留下后一条（样例 q=5 输出 25 不是 20）。", "前提：查询非递减。这是开写前必须问清的一句。"]}, {"win": false, "tag": "最自然的替代：每个查询都二分", "title": "对，但有序时多一个 log", "items": ["每个查询都从 [−1, N] 整段重新找：O(M log(N+1))。", "N = M = 10^5 时约 1.7×10^6 次比较，双指针只要 2×10^5 步。", "优点是不依赖查询顺序、可以在线一个一个答，所以它是 follow-up 的正解。", "不需要额外建 timestamp 列表，直接比 prices[mid][0]。"]}, {"win": false, "tag": "朴素扫描", "title": "每个查询扫全部价格", "items": ["O(N·M)：样例 6 个查询 × 4 条 = 24 次比较。", "N = M = 10^5 时 10^10，超时。", "唯一用处：当随机对拍的标准答案（题解 main 里就是这么用的）。"]}, {"win": true, "tag": "Follow-up：红蓝边界二分 lookup", "title": "left=-1、right=N，循环到 left+1 == right", "items": ["染色：timestamp &lt;= q 是蓝，&gt; q 是红；按时间排好，所以一定「前蓝后红」。", "不变量：left 及左边全蓝，right 及右边全红。蓝就 left=mid，红就 right=mid。", "停下时 left 是最后一个蓝 = 答案；left 还是 -1 就是蓝区为空 = None，不用特判。", "相等算蓝（&lt;=），所以重复时间会被推到后一条；写成 &lt; 就会把刚生效的价格当成未生效。"]}]}, "scale": {"title": "规模一变，谁先扛不住", "intro": ["左边两个滑块调价格条数 N 和查询数 M。条长是按最坏情况估的基本操作数（比较/指针移动），每组按最大的那条画满。"], "params": [{"id": "N", "label": "价格条数 N", "min": 1, "max": 7, "val": 5, "log": true}, {"id": "M", "label": "查询数 M", "min": 1, "max": 7, "val": 5, "log": true}], "groups": [{"title": "查询有序：三种做法", "unit": " 次", "rows": [["双指针 O(N+M)", "N+M", "g"], ["每次二分 O(M log(N+1))", "M*lg(N+1)", ""], ["朴素扫描 O(NM)", "N*M", "c"]]}, {"title": "查询无序：二分 vs 带下标排序 + 双指针", "unit": " 次", "rows": [["每次二分 O(M log(N+1))", "M*lg(N+1)", "g"], ["排序 + 双指针 O(M log M + N)", "M*lg(M)+N", ""], ["朴素扫描 O(NM)", "N*M", "c"]]}, {"title": "空间（含返回的答案列表）", "unit": " 格", "rows": [["双指针：答案 + 2 个变量", "M+2", "g"], ["每次二分：答案 + left/right/mid", "M+3", "g"], ["排序版：答案 + 带下标的查询副本", "2*M", ""]]}], "note": "二分按每个查询 log2(N+1) 次比较估算（N+1 个缝隙每次砍半）；排序按 M·log2 M 次比较估算。M log N ≤ M log M + N 恒成立（题解注释里的证明），所以排序版的好处是顺序读价格，不是比较更少。"}, "ops": {"title": "每个操作到底花多少", "intro": ["价格是一条时间轴上的阶梯函数：每条记录是一级台阶。下面是代码里每种动作的代价。"], "cols": ["操作", "代码", "做了什么", "代价", "动画里在哪"], "code_col": 1, "cost_col": 3, "rows": [["检查下一条", "prices[next_price_index][0] <= query_time", "看下一条价格对当前查询生效没有", "O(1)，每个查询停一次 + 每吃一条一次", "场景 1 红框那一格"], ["吃一条价格", "current_price = prices[next_price_index][1]", "更新当前生效价格，指针右移", "O(1)，整场最多 N 次", "场景 1 格子变蓝、绿色右移"], ["输出答案", "answers.append(current_price)", "把当前生效价格记为这个查询的答案", "O(1)，共 M 次", "场景 1 底部数组变长"], ["二分一步", "if prices[mid][0] <= query_time", "比较 mid，把缝隙数砍半", "O(1)，每个查询约 log2(N+1) 次", "场景 2 黄色 mid"], ["染蓝 / 染红", "left = mid / right = mid", "把 mid 那一半并入蓝区或红区", "O(1)", "场景 2 蓝区右扩、红区左扩"], ["取答案", "None if left == -1 else prices[left][1]", "蓝区最后一个；蓝区为空就是 None", "O(1)", "场景 2 每个查询最后一帧"]]}, "cmp_note": "N 是价格条数，M 是查询数；空间都含返回的 M 个答案。面试先问「查询有序吗」：有序写双指针 O(N+M)，无序或在线写红蓝二分 O(M log(N+1))；被问到一大批无序查询时，说出「排序 + 双指针」并指出它比较次数并不更少、好处是顺序读价格。", "extra": [{"id": "proof", "title": "为什么答案一定对（不变量）", "nav": "为什么一定对", "html": "<p><b>双指针 lookup_sorted<\/b><\/p><ol><li><b>不变量<\/b>：处理完查询 q 后，next_price_index = 「timestamp &lt;= q 的价格条数」（也就是第一条 timestamp &gt; q 的下标），current_price = 这些价格里最后一条的 price，没有就是 None。<\/li><li><b>保持<\/b>：下一个查询 q' &gt;= q（前提：查询非递减）。原来生效的价格仍然生效，前缀只会变长；while 把 timestamp &lt;= q' 的新价格依次吃掉，停在第一条 &gt; q' 的位置，两条不变量都恢复。<\/li><li><b>结束<\/b>：每次 append 时 current_price 正是「最后一个 timestamp &lt;= q」的价格。指针单调，总步数 ≤ N。<\/li><\/ol><p><b>红蓝二分 lookup<\/b><\/p><ol><li><b>不变量<\/b>：left 及左边全是蓝（timestamp &lt;= q），right 及右边全是红（timestamp &gt; q）；-1 和 N 是假想的蓝/红哨兵，开局成立。<\/li><li><b>保持<\/b>：left &lt; mid &lt; right，mid 是蓝就 left=mid，是红就 right=mid；因为 prices 有序，mid 是蓝则它左边全蓝，是红则它右边全红。<\/li><li><b>结束<\/b>：left+1 == right 时中间没有未知格，left 就是最后一个蓝；left == -1 说明没有任何价格生效，返回 None。每轮缝隙数砍半，至多 ⌈log2(N+1)⌉ 轮。<\/li><\/ol>"}, {"id": "pitfalls", "title": "易错现场", "nav": "易错", "html": "<ol><li><b>无序查询喂给双指针<\/b>（场景 3 真跑）：[9,1,5] 得到 [30,30,30]，正确是 [30,None,25]。q=9 已经把指针推到底，指针回不去。<\/li><li><b>二分条件写成 &lt;<\/b>：等于某个时间戳的查询会被当成还没生效。[5,9,2] 会得到 [10,25,None]，正确是 [25,30,10]。<\/li><li><b>不判 left == -1<\/b>：q=1 时取到 prices[-1]，Python 不报错而是返回最后一条 30，正确是 None。<\/li><li><b>current_price 写在 for 里面<\/b>：每个查询都重置，q=7、q=12 这种不吃新价格的查询输出 None，答案变成 [None,10,25,None,30,None]。<\/li><li><b>while 写成 if<\/b>：每个查询最多吃一条，q=5 只吃到 (5,20)，输出 20，正确是 25。<\/li><\/ol>"}], "uml": [{"title": "主流程：先问查询有没有序", "src": "flowchart TD\n  A[拿到 prices 和 queries] --> B{queries 非递减?}\n  B -- 是 --> C[lookup_sorted 双指针]\n  B -- 否, 在线来 --> D[lookup 每个查询红蓝二分]\n  B -- 否, 一次给全 --> E[带下标排序后走双指针 再放回原位]\n  C --> C1{prices i 的时间 <= q?}\n  C1 -- 是 --> C2[current_price = 价格, i + 1]\n  C2 --> C1\n  C1 -- 否 --> C3[answers.append current_price]\n  C3 --> C\n  D --> D1[left = -1, right = N]\n  D1 --> D2{left + 1 != right?}\n  D2 -- 是 --> D3{prices mid 的时间 <= q?}\n  D3 -- 蓝 --> D4[left = mid] --> D2\n  D3 -- 红 --> D5[right = mid] --> D2\n  D2 -- 否 --> D6[答案 = left 为 -1 则 None 否则 prices left 的价格]"}, {"title": "类图：两个函数和它们的状态", "src": "classDiagram\n  class PriceLookupModule {\n    +lookup_sorted(prices, queries) list\n    +lookup(prices, queries) list\n  }\n  class PriceRecord {\n    +timestamp int\n    +price int\n  }\n  class TwoPointerState {\n    +next_price_index int\n    +current_price int or None\n    +answers list\n  }\n  class RedBlueState {\n    +left int 蓝区最后一个\n    +right int 红区第一个\n    +mid int\n    +answers list\n  }\n  PriceLookupModule --> PriceRecord : 读 按时间非递减\n  PriceLookupModule ..> TwoPointerState : 主解 跨查询共享\n  PriceLookupModule ..> RedBlueState : follow-up 每个查询重置"}, {"title": "时序图：q=5 的红蓝二分", "src": "sequenceDiagram\n  participant L as lookup\n  participant P as prices\n  L->>L: left=-1, right=4\n  L->>P: mid=1 时间 5\n  P-->>L: 5 <= 5 蓝, left=1\n  L->>P: mid=2 时间 5\n  P-->>L: 5 <= 5 蓝, left=2\n  L->>P: mid=3 时间 9\n  P-->>L: 9 > 5 红, right=3\n  L->>L: left+1 == right 停, 答案 prices 2 的 25"}], "understand": {"plain": ["给你一串<b>按时间排好<\/b>的价格记录 (timestamp, price)，每条表示「<b>从这个时刻起<\/b>价格变成 price」。", "再给一批查询时间，对每个查询返回<b>那一刻生效的价格<\/b>：最后一条 timestamp <b>&lt;=<\/b> 查询的记录；一条都没有就 None。", "查询可能有序（双指针），也可能无序（二分）；答案按查询原来的顺序返回。"], "examples": [{"name": "样例 1（查询有序）", "input": {"prices (时间, 价格)": {"type": "kv", "rows": [["2", "10"], ["5", "20"], ["5", "25"], ["9", "30"]], "hi": [], "marks": {}, "cols": ["时间", "价格"]}, "queries": {"type": "array", "items": ["1", "2", "5", "7", "9", "12"], "hi": [], "marks": {}, "ptrs": {}}}, "output": {"每个查询的价格": {"type": "array", "items": ["None", "10", "25", "25", "30", "30"], "hi": [], "marks": {"0": "bad", "1": "ok", "2": "ok", "3": "ok", "4": "ok", "5": "ok"}, "ptrs": {}, "labels": ["q=1", "q=2", "q=5", "q=7", "q=9", "q=12"]}}, "why": "2 点前没价格（None）；[2, 5) 是 10；5 点两条取后一条 25，管到 9 点前；9 点起 30。"}, {"name": "样例 2（查询无序）", "input": {"prices": {"type": "kv", "rows": [["2", "10"], ["5", "20"], ["5", "25"], ["9", "30"]], "hi": [], "marks": {}, "cols": ["时间", "价格"]}, "queries": {"type": "array", "items": ["9", "1", "5"], "hi": [], "marks": {}, "ptrs": {}}}, "output": {"每个查询的价格": {"type": "array", "items": ["30", "None", "25"], "hi": [], "marks": {"0": "ok", "1": "bad", "2": "ok"}, "ptrs": {}, "labels": ["q=9", "q=1", "q=5"]}}, "why": "每个查询各自往左找最近一次变价，答案按查询原来的顺序排：<b>[30, None, 25]<\/b>。"}], "rules": [{"rule": "查询正好等于变价时刻，算已经生效（<=）。", "eg": "prices = [(2, 10)]，queries = [2] -> [10]。"}, {"rule": "同一时刻两条记录，取后一条。", "eg": "prices = [(5, 20), (5, 25)]，queries = [5] -> [25]。"}, {"rule": "比第一条记录还早，返回 None。", "eg": "prices = [(2, 10)]，queries = [1] -> [None]。"}, {"rule": "查询无序时不能用双指针版。", "eg": "lookup_sorted(样例 prices, [9, 1, 5]) -> [30, 30, 30]，正确是 [30, None, 25]。"}], "idea": {"signals": ["「最后一个 timestamp <= 查询」：在有序序列里找边界 -> 二分（红蓝边界）。", "「查询有序」：查询越来越晚，边界只往右挪 -> 一根不回头的指针，总共 O(N + M)。", "「查询无序」：边界会来回跳，指针不能回头 -> 每个查询独立二分 O(log N)。"], "derive": ["手算时每个查询都在做同一件事：从查询时间往左看，找最近的一次变价。", "「最近一次变价」= 所有 timestamp <= q 的记录里的最后一条。prices 有序，所以这些记录是一个前缀，答案是前缀的最后一个。", "查询从小到大时，这个前缀只会变长 -> 指针 next_price_index 指着前缀的下一个，吃掉所有 <= q 的记录，当前价格就是答案。", "查询乱序时，前缀会变短，指针要回退 -> 改成每个查询在 timestamp 上二分，找最后一个 <= q 的位置。"], "why": ["<b>已生效的记录是一个前缀<\/b>：timestamp 非递减，对 q 生效（<= q）的记录排在所有没生效的前面。", "<b>指针不回头不会错<\/b>：对 q 生效的记录对更晚的 q' 也生效，所以前缀只增不减，已吃掉的不用再看。", "<b>同一时刻取最后一条<\/b>：指针把 <= q 的全吃掉，最后写进 current_price 的就是最后一条。", "不变量和二分的 trace 见下文「双指针的不变量和为什么对」「红蓝边界二分」。"], "not": ["「从头扫到第一条 <= q 就停」：拿到的是最早的价格，样例 1 得 [None, 10, 10, 10, 10, 10]（实跑），正确是 [None, 10, 25, 25, 30, 30]。", "「用 < 不用 <=」：变价那一刻查不到新价格，样例 1 得 [None, None, 10, 25, 25, 30]（实跑）。"]}, "ask": ["prices 一定按时间排好吗？（是，非递减）", "同一时刻两条取哪条？（后一条）", "查询正好等于变价时刻算不算生效？（算）", "查询有序吗？（有序用双指针，无序用二分）"], "card": "<p><b>题目<\/b>：价格记录 (timestamp, price) 按时间排好，每条从该时刻起生效；对每个查询时间返回生效的价格（最后一条 timestamp &lt;= 查询），没有就 None。<\/p><p><b>样例 1<\/b>：prices = [(2,10),(5,20),(5,25),(9,30)]，queries = [1,2,5,7,9,12] -> <b>[None, 10, 25, 25, 30, 30]<\/b>。<\/p><p><b>样例 2<\/b>：queries = [9, 1, 5] -> <b>[30, None, 25]<\/b>。<\/p><p>左边先像人一样手算一遍，不看代码。<\/p>"}, "code": "# ===== 题目理解 =====\n# 每条 (timestamp, price) 表示从该时间起生效的价格。\n# 对每个查询，返回时间不晚于查询的最后一条价格；不存在则返回 None。\n# 假设：prices 按时间非递减排列，重复时间取最后一条；相等时已生效。\n# lookup_sorted 的查询也按非递减排列；lookup 接受任意顺序的查询。\n# ===== 样例答案 =====\n# 输入 prices = [(2, 10), (5, 20), (5, 25), (9, 30)]\n# queries = [1, 2, 5, 7, 9, 12] -> [None, 10, 25, 25, 30, 30]\n# 无序 queries = [9, 1, 5] -> [30, None, 25]\n# ===== 核心思路（分步骤）=====\n# 1. 查询有序时，维护下一条尚未处理的价格下标和当前生效价格。\n# 2. 每个查询到来时，把时间 <= 查询的价格全部消费，更新当前价格。\n#    因此重复时间也会全部消费，留下最后一条；尚未消费任何价格时为 None。\n# 3. 查询只会增大，价格指针无需回退，把当前价格加入答案即可。\n# 4. 查询无序时，每个查询独立二分，找最后一个 timestamp <= 查询的位置。\n#    蓝区满足 timestamp <= 查询，红区满足 timestamp > 查询。\n# ===== 代码结构 =====\n# - lookup_sorted(prices, queries)：主解，双指针处理有序查询。\n# - lookup(prices, queries)：follow-up，红蓝边界二分处理无序查询。\n# - main：初始化样例，检查边界，并用朴素扫描进行随机对拍。\n# 本题不涉及图，不需要建图函数。\n# ===== 复杂度 =====\n# N 是价格记录数，M 是查询数；以下空间包含返回答案，额外工作空间均为 O(1)。\n# 主解：时间 O(N + M)，因为价格指针最多前进 N 次，查询遍历 M 次。\n# 主解：空间 O(M)，因为返回列表保存 M 个答案。\n# 二分 follow-up：时间 O(M log(N + 1))，每个查询折半搜索；无需预处理价格。\n# 二分 follow-up：空间 O(M)，因为保存答案，每次二分仅维护几个边界变量。\n# 朴素 O(NM) vs 双指针 O(N + M)，主解避免对每个查询重复扫描价格。\n# ===== 解法对比 =====\n# - 朴素扫描：时间 O(NM)，空间 O(M) | 优势：简单，查询无需有序 |\n#   劣势：重复扫描 | 什么时候选它：数据很小或作为对拍基准。\n# - 双指针：时间 O(N + M)，空间 O(M) | 优势：总共只扫一遍 |\n#   劣势：要求查询有序 | 什么时候选它：查询按非递减顺序给出。\n# - 每次二分：时间 O(M log(N + 1))，空间 O(M) | 优势：直接保持查询顺序 |\n#   劣势：每个查询重新搜索 | 什么时候选它：无序查询或在线查询。\n\n\ndef lookup_sorted(prices: list[tuple[int, int]], queries: list[int]) -> list:\n    next_price_index = 0  # 下一条价格下标 next price index\n    current_price = None  # 当前生效价格 current effective price\n    answers = []  # 查询答案 query answers\n\n    for query_time in queries:  # 查询时间 query timestamp\n        while (next_price_index < len(prices)\n               and prices[next_price_index][0] <= query_time):\n            current_price = prices[next_price_index][1]\n            next_price_index += 1\n        answers.append(current_price)\n\n    return answers\n\n\n# ===== Follow-up 1：查询无序，每次二分 =====\n# 复杂度：时间 O(M log(N + 1))，因为每次查询折半搜索 N 条价格；\n# 空间 O(M)，因为保存 M 个答案，二分本身额外空间 O(1)。\ndef lookup(prices: list[tuple[int, int]], queries: list[int]) -> list:\n    # 🔴 改动1：取消跨查询的价格指针，无序查询可能回退，改为独立搜索。\n    answers = []  # 查询答案 query answers\n\n    for query_time in queries:  # 查询时间 query timestamp\n        # 🔴 改动2：每次重新初始化红蓝边界，寻找最后一个已生效的位置。\n        left = -1  # 蓝区右边界 blue boundary，-1 表示尚无生效价格\n        right = len(prices)  # 红区左边界 red boundary，N 为右侧哨兵\n        while left + 1 != right:\n            mid = (left + right) // 2  # 中间位置 middle index\n            if prices[mid][0] <= query_time:\n                left = mid\n            else:\n                right = mid\n        # 🔴 改动3：从蓝区边界取价格，边界为 -1 时返回 None。\n        answers.append(None if left == -1 else prices[left][1])\n\n    return answers\n\n\n# ===== Follow-up 2：无序查询很多（按题面要求只解释，不写函数）=====\n# 给每个查询附上原下标，按时间排序，双指针扫描，再按原下标放回答案。\n# 复杂度：时间 O(M log M + N)，因为排序后扫描；空间 O(M)，因为保存下标和答案。\n# 与二分比较应看 M log M + N 和 M log(N + 1)，不能只凭 M 远大于 N 判断。\n# 当 M 远大于 N 时，log M 通常更大，排序并不保证比每次二分更省。\n# ===== 常见追问 =====\n# 1. 流式追加：时间戳严格递增时直接 append，摊还时间 O(1)；查询仍用 lookup。\n#    累计空间 O(N)，因为保留所有历史价格；一次查询时间 O(log(N + 1))。\n# 2. 内存不足：按时间分块，索引保存每块首个时间戳，先找最后一个首时间 <= 查询的块，\n#    再在块内找最后一个 <= 查询的记录；重复时间跨块时也取最靠后的候选块。\n#    B 为块数、K 为块容量：查询比较次数 O(log B + log K)，内存 O(B + K)，\n#    因为保存块索引并加载一个块；磁盘读取成本另计。\n# 3. 并发读取：只追加不修改历史记录；读者固定可见长度后，只查该前缀。\n#    无锁读取依赖运行时的安全发布保证，不能把只追加等同于通用线程安全；\n#    无此保证时用锁或不可变快照。快照前缀二分仍为 O(log(N + 1)) 时间。\n\n\nif __name__ == '__main__':\n    # 初始化输入 init input\n    prices = [(2, 10), (5, 20), (5, 25), (9, 30)]\n    queries = [1, 2, 5, 7, 9, 12]\n\n    # 测试用例 test cases：空输入、边界、重复时间、重复查询、零和负价格。\n    assert lookup_sorted(prices, queries) == [None, 10, 25, 25, 30, 30]\n    assert lookup(prices, [9, 1, 5]) == [30, None, 25]\n    assert lookup_sorted([], [0, 1]) == [None, None]\n    assert lookup([], [1, 0]) == [None, None]\n    assert lookup_sorted(prices, []) == []\n    assert lookup(prices, []) == []\n    assert lookup_sorted([(3, 0)], [2, 3, 3, 4]) == [None, 0, 0, 0]\n    assert lookup([(3, -5), (3, 0)], [4, 2, 3]) == [0, None, 0]\n    assert lookup_sorted([(-3, -8), (-1, 4)], [-4, -3, -2, -1]) == [None, -8, -8, 4]\n\n    # 随机对拍 random differential checks，固定种子保证可复现。\n    import random\n\n    generator = random.Random(0)  # 随机数生成器 random generator\n    for _ in range(300):\n        prices = sorted(\n            [(generator.randint(-8, 8), generator.randint(-20, 20))\n             for _ in range(generator.randint(0, 20))],\n            key=lambda record: record[0],\n        )\n        queries = [generator.randint(-10, 10) for _ in range(generator.randint(0, 20))]\n        expected = []  # 朴素答案 brute-force answers\n        for query_time in queries:\n            current_price = None\n            for timestamp, price in prices:  # 时间和价格 timestamp and price\n                if timestamp <= query_time:\n                    current_price = price\n            expected.append(current_price)\n        assert lookup(prices, queries) == expected\n        ordered_pairs = sorted(zip(queries, expected), key=lambda pair: pair[0])\n        assert lookup_sorted(prices, [pair[0] for pair in ordered_pairs]) == [\n            pair[1] for pair in ordered_pairs\n        ]\n\n    print('ok')\n"};
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const SRC = D.code, LINES = SRC.split('\n');
+const HLL = pyHL(SRC);
+const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { RED.add(i); if (/^\s*#/.test(l) && i + 1 < LINES.length && LINES[i + 1].trim()) RED.add(i + 1); } });
+
+/* ---------- 静态部分 ---------- */
+$('lead').innerHTML = D.lead;
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+$('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
+$('whyT').textContent = D.why.title;
+$('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('whyB').innerHTML = D.why.boxes.map(b => '<div class="box ' + (b.win ? 'win' : 'lose') + '"><span class="tag">' + esc(b.tag) + '</span><h3>' + b.title + '</h3><ol>' + b.items.map(x => '<li>' + x + '</li>').join('') + '</ol></div>').join('');
+
+/* 规模滑块：rows 的 expr 是参数的 JS 表达式 */
+const S = D.scale;
+$('scT').textContent = S.title;
+$('scI').innerHTML = (S.intro || []).map(p => '<p>' + p + '</p>').join('');
+const fmt = n => n >= 1e12 ? (n / 1e12).toFixed(1) + ' 万亿' : n >= 1e8 ? (n / 1e8).toFixed(1) + ' 亿' : n >= 1e4 ? (n / 1e4).toFixed(1) + ' 万' : (Math.round(n * 10) / 10).toString();
+$('scS').innerHTML = S.params.map(p => '<div class="sl"><label for="sp_' + p.id + '">' + esc(p.label) + '</label><input id="sp_' + p.id + '" type="range" min="' + p.min + '" max="' + p.max + '" step="' + (p.step || (p.log ? 0.1 : 1)) + '" value="' + p.val + '"><span class="big" id="spv_' + p.id + '"></span></div>').join('');
+const exprs = S.groups.map(g => g.rows.map(r => new Function(...S.params.map(p => p.id), 'const lg=x=>Math.max(1,Math.log2(Math.max(1,x)));return (' + r[1] + ');')));
+function scaleDraw() {
+  const vals = S.params.map(p => { const raw = +$('sp_' + p.id).value; let v = p.log ? Math.round(10 ** raw) : raw; if (p.min_of) v = Math.min(v, vals_tmp[p.min_of] ?? v); vals_tmp[p.id] = v; return v; });
+  S.params.forEach((p, i) => $('spv_' + p.id).textContent = fmt(vals[i]));
+  $('scB').innerHTML = S.groups.map((g, gi) => {
+    const v = g.rows.map((r, ri) => Math.max(0, exprs[gi][ri](...vals))); const mx = Math.max(...v, 1e-9);
+    return '<div class="bars"><h3>' + esc(g.title) + '</h3>' + g.rows.map((r, ri) => '<div class="row"><span>' + esc(r[0]) + '</span><div class="bar ' + (r[2] || '') + '" style="width:' + Math.max(1.5, v[ri] / mx * 100) + '%"></div><span class="v">' + fmt(v[ri]) + esc(g.unit || '') + '</span></div>').join('') + '</div>';
+  }).join('');
+}
+const vals_tmp = {};
+S.params.forEach(p => $('sp_' + p.id).oninput = scaleDraw); scaleDraw();
+$('scN').textContent = S.note || '';
+
+$('opT').textContent = D.ops.title;
+$('opI').innerHTML = (D.ops.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('opH').innerHTML = '<tr>' + D.ops.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>';
+$('opR').innerHTML = D.ops.rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + c + '</b>' : D.ops.code_col === i ? '<code>' + esc(c) + '</code>' : D.ops.cost_col === i ? '<span class="big">' + c + '</span>' : c) + '</td>').join('') + '</tr>').join('');
+
+/* 解法对比：解析代码里的「===== 解法对比 =====」注释 */
+{
+  const a = LINES.findIndex(l => /^# =+ 解法对比/.test(l)); const out = [];
+  if (a >= 0) {
+    let cur = null;
+    for (let i = a + 1; i < LINES.length && LINES[i].startsWith('#') && !/^# =+/.test(LINES[i]); i++) {
+      const l = LINES[i].replace(/^#\s?/, '');
+      if (/^- /.test(l)) { cur = l.slice(2); out.push(cur); } else if (cur !== null) out[out.length - 1] += ' ' + l.trim();
+    }
+  }
+  const KW = /(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/g;
+  const rows = out.map(t => {
+    const ci = t.search(/[：:]/); const name = ci >= 0 ? t.slice(0, ci) : t; const body = ci >= 0 ? t.slice(ci + 1) : '';
+    const fk = body.search(/(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/);
+    const head = (fk >= 0 ? body.slice(0, fk) : body).replace(/[|；;。，,\s]+$/, '');
+    const parts = {}; let m; const re = new RegExp(KW.source, 'g'); const idx = [];
+    while ((m = re.exec(body))) idx.push([m.index, m[1], m.index + m[0].length]);
+    idx.forEach(([i, k, j], n) => { const v = body.slice(j, n + 1 < idx.length ? idx[n + 1][0] : body.length).replace(/[|；;。，,\s]+$/, '').trim(); const key = k === '优势' ? 'a' : k === '劣势' ? 'd' : 'w'; parts[key] = parts[key] ? parts[key] + '；' + v : v; });
+    const spm = head.match(/(额外|辅助)?空间/); const sp = spm ? spm.index : -1;   // 「额外空间」整个算空间列的标签，别把「额外」留在时间列
+    let tm = (sp >= 0 ? head.slice(0, sp) : head).replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim();
+    let spc = sp >= 0 ? head.slice(sp + spm[0].length).replace(/^[\s：:]+/, '').trim() : '';
+    const both = head.match(/时间\s*[\/、和]\s*空间(?:均为|都是|均)?\s*(O\([^)]*\))/);   // 「初始化时间/空间 O(S)，抽样 O(1)」：两列共用 O(S)
+    if (both) { tm = head.replace(both[0], " " + both[1]).replace(/\s+/g, " ").replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim(); spc = both[1]; }
+    if (!parts.w && parts.d) { let k = parts.d.search(/\s*\|\s*/); if (k < 0) k = parts.d.search(/[；;，,]\s*(?=适合|适用|选用)/); if (k >= 0) { parts.w = parts.d.slice(k).replace(/^[\s|；;，,]+/, ''); parts.d = parts.d.slice(0, k).trim(); } }
+    if (!parts.w && parts.a) { const k = parts.a.search(/[；;]\s*(?=适合|适用)/); if (k >= 0) { parts.w = parts.a.slice(k + 1).trim(); parts.a = parts.a.slice(0, k).trim(); } }
+    parts.w = (parts.w || '').replace(/^(适合|适用|选用)(?:于|在)?[：:]?\s*/, '')   // 「适用于…」要连「于」一起去掉.replace(/[|。\s]+$/, '');
+    return [name, tm, spc, parts.a || '', parts.d || '', parts.w || ''];
+  });
+  $('cmpR').innerHTML = rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + esc(c) + '</b>' : i < 3 ? '<span class="big">' + esc(c) + '</span>' : esc(c)) + '</td>').join('') + '</tr>').join('');
+  $('cmpN').innerHTML = D.cmp_note || '';
+}
+
+$('extra').innerHTML = (D.extra || []).map((x, i) => '<section class="band" id="' + x.id + '"' + (i % 2 ? '' : ' style="background:var(--skyp)"') + '><div class="wrap"><h2>' + esc(x.title) + '</h2><div class="extra">' + x.html + '</div></div></section>').join('');
+$('umlB').innerHTML = D.uml.map((u, i) => '<div><h3>' + esc(u.title) + '</h3><div class="mermaid" id="m' + i + '">' + esc(u.src) + '</div></div>').join('');
+$('full').innerHTML = HLL.map((h, i) => RED.has(i) ? '<span class="red">' + h + '\n</span>' : h + '\n').join('');
+const copyTo = (id, text, label) => { $(id).onclick = async () => { try { await navigator.clipboard.writeText(text); $(id).textContent = '已复制'; setTimeout(() => $(id).textContent = label, 1500); } catch (e) { $(id).textContent = '复制失败，请手动选中'; } }; };
+copyTo('copy', SRC, '复制代码'); copyTo('copymd', '```python\n' + SRC + '\n```\n', '复制 Markdown');
+
+/* ---------- 代码面板：显示当前行所在的顶层函数/类 ---------- */
+const blocks = [];
+for (let i = 0; i < LINES.length; i++) {
+  if (/^(def |class |async def |@)/.test(LINES[i]) && !(i > 0 && /^@/.test(LINES[i - 1]))) {
+    let j = i + 1; while (j < LINES.length && (LINES[j] === '' || /^\s/.test(LINES[j]) || /^@/.test(LINES[j - 1]) && /^(def|class)/.test(LINES[j]))) j++;
+    while (j > i + 1 && LINES[j - 1] === '') j--;
+    blocks.push([i, j]);
+  }
+}
+let shown = null;
+function showCode(line) {
+  const idx = line - 1; let b = blocks.find(([s, e]) => idx >= s && idx < e);
+  if (!b) b = [Math.max(0, idx - 12), Math.min(LINES.length, idx + 13)];
+  const key = b.join(',');
+  if (shown !== key) {
+    shown = key;
+    $('code').innerHTML = LINES.slice(b[0], b[1]).map((l, k) => {
+      const n = b[0] + k; const body = HLL[n];
+      return '<span class="ln' + (RED.has(n) ? ' red' : '') + '" data-n="' + (n + 1) + '">' + (body || ' ') + '</span>';
+    }).join('');
+    const hd = LINES.slice(b[0], b[1]).find(l => /^(?:async )?(?:def|class) /.test(l)) || ''; const m = hd.match(/^(?:async )?(?:def|class) (\w+)/); $('fn').textContent = m ? (hd.startsWith('class') ? 'class ' : 'def ') + m[1] + '  ·  第 ' + (b[0] + 1) + '–' + b[1] + ' 行' : '第 ' + (b[0] + 1) + '–' + b[1] + ' 行';
+  }
+  document.querySelectorAll('.codep .ln').forEach(el => el.classList.toggle('hl', +el.dataset.n === line));
+  const hl = document.querySelector('.codep .ln.hl'); if (hl) { const pre = $('code'); pre.scrollTop = Math.max(0, hl.offsetTop - pre.clientHeight / 2); }
+}
+
+/* ---------- 视图渲染器 ---------- */
+const cls = (v, k) => (v.marks && v.marks[k]) || '';
+const hasHi = (v, k) => (v.hi || []).some(h => String(h) === String(k));
+const R = {
+  array(v) {
+    const ptr = {}; for (const [n, i] of Object.entries(v.ptrs || {})) { if (Array.isArray(i)) (ptr[n] = ptr[n] || []).push(...i); else if (i !== null && i !== undefined) (ptr[i] = ptr[i] || []).push(n); }
+    return '<div class="arr">' + v.items.map((x, i) => '<div class="c ' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '"><span class="i">' + esc(v.labels ? v.labels[i] : i) + '</span><div class="v">' + esc(x) + '</div><span class="p">' + esc((ptr[i] || []).join(' ')) + '</span></div>').join('') + (v.items.length ? '' : '<span class="note">空</span>') + '</div>';
+  },
+  grid(v) {
+    const rl = v.rowlab, cl = v.collab;
+    return '<div class="scroll"><table class="grid">' + (cl ? '<tr>' + (rl ? '<th></th>' : '') + cl.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + v.cells.map((row, r) => '<tr>' + (rl ? '<th>' + esc(rl[r]) + '</th>' : '') + row.map((x, c) => '<td><div class="' + cls(v, r + ',' + c) + (hasHi(v, r + ',' + c) ? ' hi' : '') + '">' + esc(x) + '</div></td>').join('') + '</tr>').join('') + '</table></div>';
+  },
+  list(v) {
+    return '<div class="lst' + (v.vertical ? ' vert' : '') + '">' + (v.items.length ? v.items.map((x, i) => '<span class="' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '">' + esc(x) + '</span>').join('') : '<span class="dim">空</span>') + '</div>';
+  },
+  kv(v) {
+    return '<div class="scroll"><table class="kv">' + (v.cols ? '<tr>' + v.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + (v.rows.length ? v.rows.map(r => '<tr class="' + cls(v, r[0]) + (hasHi(v, r[0]) ? ' cur' : '') + '">' + r.map(c => '<td>' + esc(c) + '</td>').join('') + '</tr>').join('') : '<tr><td class="note">空</td></tr>') + '</table></div>';
+  },
+  intervals(v) {
+    const lo = v.lo, hi = v.hi_x, span = Math.max(1e-9, hi - lo), x = t => (t - lo) / span * 100;
+    const rows = {}; v.bars.forEach(b => (rows[b.row ?? b.label] = rows[b.row ?? b.label] || []).push(b));
+    return '<div class="ivs">' + Object.entries(rows).map(([r, bs]) => '<div class="row"><span>' + esc(r) + '</span><div class="lane">' + bs.map(b => '<div class="b ' + (b.cls || '') + '" style="left:' + x(b.s) + '%;width:' + Math.max(1, x(b.e) - x(b.s)) + '%" title="' + esc(b.s + '–' + b.e) + '">' + esc(b.text ?? (b.s + '–' + b.e)) + '</div>').join('') + (v.cursor !== undefined && v.cursor !== null ? '<div class="cursor" style="left:' + x(v.cursor) + '%"></div>' : '') + '</div></div>').join('') + '<div class="axis"><span>' + esc(lo) + '</span><span>' + esc(hi) + '</span></div></div>';
+  },
+  text(v) { return '<div class="txt">' + v.html + '</div>'; },
+  heap(v) { return svgTree(v.items.map((it, i) => ({id: i, label: Array.isArray(it) ? it[0] : it, sub: Array.isArray(it) ? it[1] : '', parent: i ? (i - 1) >> 1 : null})), v, true); },
+  tree(v) { return svgTree(v.nodes, v, false); },
+  graph(v) {
+    const W = 460, H = v.height || 300, n = v.nodes.length, P = {};
+    v.nodes.forEach((nd, i) => { const a = 2 * Math.PI * i / Math.max(1, n) - Math.PI / 2; P[nd.id] = [(nd.x ?? (.5 + .4 * Math.cos(a))) * (W - 70) + 35, (nd.y ?? (.5 + .4 * Math.sin(a))) * (H - 70) + 35]; });
+    let s = '<defs><marker id="ar" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--mute)"/></marker><marker id="arh" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--coral)"/></marker></defs>';
+    for (const e of v.edges) {
+      const [a, b] = [P[e.a], P[e.b]]; if (!a || !b) continue; const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1, r = 22;
+      const x1 = a[0] + dx / L * r, y1 = a[1] + dy / L * r, x2 = b[0] - dx / L * r, y2 = b[1] - dy / L * r;
+      const col = e.cls === 'hi' || e.cls === 'cur' ? 'var(--coral)' : e.cls === 'ok' ? 'var(--good)' : e.cls === 'dim' ? 'var(--line)' : e.cls === 'bad' ? 'var(--coral)' : 'var(--mute)';
+      s += '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" stroke="' + col + '" stroke-width="' + (e.cls && e.cls !== 'dim' ? 4 : 2) + '"' + (e.cls === 'bad' ? ' stroke-dasharray="6 5"' : '') + (v.directed ? ' marker-end="url(#' + (e.cls === 'hi' || e.cls === 'cur' ? 'arh' : 'ar') + ')"' : '') + '/>';
+      if (e.label !== undefined && e.label !== '') s += '<text x="' + ((x1 + x2) / 2 + 4) + '" y="' + ((y1 + y2) / 2 - 4) + '" font-size="12" fill="var(--ink)">' + esc(e.label) + '</text>';
+    }
+    for (const nd of v.nodes) s += node(P[nd.id][0], P[nd.id][1], nd.label ?? nd.id, nd.sub, cls(v, nd.id), hasHi(v, nd.id), 22);
+    return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="图">' + s + '</svg>';
+  },
+};
+function node(x, y, label, sub, c, h, r) {
+  const fill = {cur: 'var(--sun)', ok: 'var(--good)', bad: 'var(--coral)', done: 'var(--sky)', sel: '#a78bfa', dim: 'var(--card)'}[c] || 'var(--card)';
+  const ink = c === 'done' || c === 'ok' || c === 'bad' ? '#fff' : c === 'cur' || c === 'sel' ? '#14142b' : 'var(--ink)';
+  let s = '<circle cx="' + x + '" cy="' + y + '" r="' + r + '" fill="' + fill + '" stroke="' + (h ? 'var(--coral)' : 'var(--line)') + '" stroke-width="' + (h ? 5 : 2) + '"' + (c === 'dim' ? ' opacity=".45"' : '') + '/>';
+  s += '<text x="' + x + '" y="' + (y + (sub !== undefined && sub !== '' ? -2 : 5)) + '" text-anchor="middle" font-size="' + (String(label).length > 4 ? 11 : 15) + '" font-weight="600" fill="' + ink + '">' + esc(String(label).slice(0, 9)) + '</text>';
+  if (sub !== undefined && sub !== '') s += '<text x="' + x + '" y="' + (y + 13) + '" text-anchor="middle" font-size="10" fill="' + ink + '">' + esc(String(sub).slice(0, 10)) + '</text>';
+  return s;
+}
+function svgTree(nodes, v, isHeap) {
+  if (!nodes.length) return '<p class="note">空</p>';
+  const kids = {}, byId = {}; let root = null;
+  nodes.forEach(n => { byId[n.id] = n; if (n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))) root = root ?? n.id; else (kids[n.parent] = kids[n.parent] || []).push(n.id); });
+  const roots = nodes.filter(n => n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))).map(n => n.id);
+  const pos = {}; let leaf = 0, maxd = 0;
+  const lay = (id, d) => { maxd = Math.max(maxd, d); const ks = kids[id] || []; if (!ks.length) { pos[id] = [leaf++, d]; return; } ks.forEach(k => lay(k, d + 1)); pos[id] = [(pos[ks[0]][0] + pos[ks[ks.length - 1]][0]) / 2, d]; };
+  roots.forEach(r => lay(r, 0));
+  const W = 460, rowH = 74, H = (maxd + 1) * rowH + 30, r = 24, X = i => (i + .5) / Math.max(1, leaf) * W, Y = d => 40 + d * rowH;
+  let s = '';
+  nodes.forEach(n => { if (pos[n.parent] && pos[n.id]) s += '<line x1="' + X(pos[n.parent][0]) + '" y1="' + Y(pos[n.parent][1]) + '" x2="' + X(pos[n.id][0]) + '" y2="' + Y(pos[n.id][1]) + '" stroke="var(--line)" stroke-width="3"/>'; });
+  nodes.forEach(n => { const [i, d] = pos[n.id]; s += node(X(i), Y(d), n.label ?? n.id, n.sub, cls(v, n.id), hasHi(v, n.id), r); if (isHeap) s += '<text x="' + (X(i) + r + 2) + '" y="' + (Y(d) - r + 4) + '" font-size="10" fill="var(--mute)">[' + n.id + ']</text>'; });
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="树">' + s + '</svg>';
+}
+
+/* ---------- 先把题目读懂：白话 + 样例输入输出图 + 易读错的规则 + 先问清 ---------- */
+const U = D.understand;
+const drawViews = vs => Object.entries(vs || {}).map(([lab, v]) => '<div class="lab">' + esc(lab) + '</div><div class="vw">' + (typeof v === 'string' ? '<p>' + v + '</p>' : R[v.type](v)) + '</div>').join('');
+if (U) {
+  let h = '<h2>先把题目读懂</h2>' + (U.plain || []).map(p => '<p>' + p + '</p>').join('');
+  (U.examples || []).forEach(ex => {
+    h += '<h3>' + esc(ex.name || '样例') + '</h3><div class="io"><div class="side"><h4>输入</h4>' + drawViews(ex.input) + '</div><div class="arrow" aria-hidden="true">→</div><div class="side"><h4>输出</h4>' + drawViews(ex.output) + '</div></div>' + (ex.why ? '<div class="why">' + ex.why + '</div>' : '');
+  });
+  const I = U.idea || {}; const ol = xs => '<ol>' + xs.map(x => '<li>' + x + '</li>').join('') + '</ol>';
+  if (I.signals || I.derive) h += '<h3>怎么想到这个算法</h3>' + (I.signals ? '<p><b>题目里的信号：</b></p>' + ol(I.signals) : '') + (I.derive ? '<p><b>从手算一步步推到算法：</b></p>' + ol(I.derive) : '');
+  if (I.why) h += '<h3>为什么这个算法能解这道题</h3>' + ol(I.why);
+  if (I.not) h += '<h3>直觉做法为什么不行</h3>' + ol(I.not);
+  if (U.rules && U.rules.length) h += '<h3>容易读错的规则</h3><table class="rules">' + U.rules.map(r => '<tr><td>' + r.rule + '</td><td>' + (r.eg || '') + '</td></tr>').join('') + '</table>';
+  if (U.ask && U.ask.length) h += '<h3>开写前先问清</h3><ol>' + U.ask.map(a => '<li>' + a + '</li>').join('') + '</ol>';
+  h += '<p class="note">下面第一个动画「' + esc((D.scenes.find(s => s.kind === 'read') || {}).name || '读题') + '」不跑代码，像人一样把样例手算一遍；后面的动画才跑真实代码。</p>';
+  $('und').innerHTML = h; $('und').hidden = false;
+  $('card').innerHTML = U.card || ((U.plain || []).map(p => '<p>' + p + '</p>').join(''));
+}
+
+/* ---------- 动画 ---------- */
+let SC = 0, step = -1, timer = null;
+$('scenes').innerHTML = D.scenes.length > 1 ? D.scenes.map((s, i) => '<button data-i="' + i + '" aria-pressed="' + (i === 0) + '">' + esc(s.name) + '</button>').join('') : '';
+$('scenes').onclick = e => { const b = e.target.closest('button'); if (!b) return; stop(); SC = +b.dataset.i; step = -1; document.querySelectorAll('#scenes button').forEach(x => x.setAttribute('aria-pressed', x === b)); build(); render(); };
+function build() {
+  const sc = D.scenes[SC];
+  $('views').className = 'views' + (sc.panels.length > 1 && sc.panels.every(p => !p.wide) && sc.panels.length % 2 === 0 ? ' two-col' : '');
+  $('views').innerHTML = sc.panels.map(p => '<div class="panel' + (p.wide ? ' wide' : '') + '"><h3>' + esc(p.title) + '</h3><div class="vw" id="v_' + p.id + '"></div>' + (p.note ? '<div class="note">' + esc(p.note) + '</div>' : '') + '</div>').join('');
+  shown = null;
+}
+function render() {
+  const sc = D.scenes[SC], F = sc.frames, st = step < 0 ? sc.start || F[0] : F[step];
+  for (const p of sc.panels) { const v = st.views[p.id]; $('v_' + p.id).innerHTML = v ? R[v.type || p.type](v) : '<p class="note">（这一步没用到）</p>'; }
+  const rd = sc.kind === 'read';
+  $('code').hidden = rd; $('card').hidden = !rd; $('codeT').textContent = rd ? '题目卡（读题，不跑代码）' : '正在执行哪一行';
+  if (rd) { $('fn').textContent = '照题意手算样例'; shown = null; } else showCode(st.line);
+  $('say').innerHTML = step < 0 ? (sc.intro || '点「下一步」开始。') : st.say;
+  $('stats').innerHTML = Object.entries(st.stats || {}).map(([k, v]) => '<span>' + esc(k) + ' <b>' + esc(v) + '</b></span>').join('');
+  $('bar').style.width = ((step + 1) / F.length * 100) + '%';
+}
+const go = d => { step = Math.max(-1, Math.min(D.scenes[SC].frames.length - 1, step + d)); render(); if (step === D.scenes[SC].frames.length - 1) stop(); };
+const stop = () => { clearInterval(timer); timer = null; $('play').textContent = '自动播放'; };
+$('next').onclick = () => go(1); $('prev').onclick = () => go(-1);
+$('reset').onclick = () => { stop(); step = -1; render(); };
+$('play').onclick = () => { if (timer) return stop(); if (step === D.scenes[SC].frames.length - 1) step = -1; $('play').textContent = '暂停'; timer = setInterval(() => go(1), +$('speed').value); };
+$('speed').onchange = () => { if (timer) { stop(); $('play').click(); } };
+document.addEventListener('keydown', e => { if (e.target.closest('input,select')) return; if (e.key === 'ArrowRight') go(1); if (e.key === 'ArrowLeft') go(-1); });
+build(); render();
+window.__viz = {scenes: D.scenes.length, frames: D.scenes.map(s => s.frames.length), go, pick: i => $('scenes').querySelectorAll('button')[i]?.click()};
+
+try { mermaid.initialize({startOnLoad: false, theme: matchMedia('(prefers-color-scheme: dark)').matches || document.documentElement.dataset.theme === 'dark' ? 'dark' : 'default'}); mermaid.run({nodes: document.querySelectorAll('.mermaid')}); } catch (e) {}
+}
+</script>
+</body>
+</html>

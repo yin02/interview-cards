@@ -1,0 +1,532 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 16 题 · 滑动输入找词</title>
+<meta name="claude:search" content="一个讲解滑动键盘找词（Swipe-Keyboard Word Detection，trail 里按顺序找子序列，gokgle → google）的交互动画页：看重复字母为什么先压缩、压缩后的词怎么建成 Trie，读 trail 时活跃节点集合怎么只增不减、旧节点保留就是「跳过字母」；再对比 follow-up 的逐词双指针扫描。页面对比逐词双指针、Trie 活跃集合、等待表，有规模滑块、操作代价表、UML、完整 Python 代码。类似 LC 792、LC 212。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=ZCOOL+KuaiLe&family=Noto+Sans+SC:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0e1020);--ink:light-dark(#14142b,#f1f1fa);--mute:light-dark(#5b5b78,#a9a9c4);
+--sky:light-dark(#2b6fff,#4d86ff);--skyp:light-dark(#e8efff,#161c3a);--coral:light-dark(#ff4f6d,#ff6b85);--sun:#ffc93c;
+--card:light-dark(#f6f7fb,#171a30);--line:light-dark(#dcdff0,#2a2e4c);--good:light-dark(#0f9d6b,#34d399);--code:light-dark(#0f1226,#0a0c1a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Noto Sans SC",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"ZCOOL KuaiLe","Noto Sans SC",sans-serif;font-weight:400;line-height:1.1;margin:0 0 .4em}
+h1{font-size:clamp(32px,5vw,50px)}h2{font-size:clamp(26px,3.4vw,38px)}h3{font-size:22px}
+p{margin:.3em 0 .8em;max-width:70ch}
+.band{padding-block:clamp(28px,4vw,60px);padding-inline:max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.hero{background:var(--sky);color:#fff}
+.hero p{color:#eaf0ff;font-size:17px}
+.hero b{color:var(--sun)}
+pre,.scroll{overflow-x:auto}
+code,pre{font-family:"JetBrains Mono",ui-monospace,monospace}
+nav.scroll{display:flex;gap:8px;flex-wrap:nowrap;margin-top:14px}
+nav.scroll a{flex:none;color:#fff;background:rgba(255,255,255,.16);padding:8px 14px;border-radius:999px;text-decoration:none;font-size:14px}
+/* stage */
+.stage{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.25fr) minmax(0,1.15fr);gap:14px;margin-top:18px}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.codep{grid-column:1/-1}}
+@media(max-width:640px){.stage{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.panel h3{font-size:19px;margin-bottom:8px}
+.tree div{display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:8px;font-size:14px;transition:background .25s}
+.tree .sz{margin-left:auto;font:600 13px "JetBrains Mono",monospace;padding:1px 7px;border-radius:999px;background:var(--card)}
+.tree .cur{background:var(--sun);color:#14142b}
+.tree .inheap .sz{background:var(--sky);color:#fff}
+.tree .gone{opacity:.45;text-decoration:line-through}
+.tree .queued{outline:2px dashed var(--sky)}
+.q{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;min-height:30px}
+.q span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:2px 8px}
+.qlab{font-size:13px;color:var(--mute);margin-top:10px}
+svg text{font-family:"JetBrains Mono",monospace}
+#heap{width:100%;height:300px;display:block}
+.incoming{display:flex;align-items:center;gap:10px;min-height:46px;font-size:15px}
+.chip{font:600 14px "JetBrains Mono",monospace;padding:6px 12px;border-radius:12px;background:var(--coral);color:#fff}
+.chip.ok{background:var(--good)}.chip.no{background:var(--mute)}
+.codep pre{margin:0;background:var(--code);color:#dfe3ff;border-radius:12px;padding:10px 0;font-size:12.5px;line-height:1.55;max-height:430px}
+.codep .ln{display:block;padding:0 12px;white-space:pre}
+.codep .ln.hl{background:rgba(255,201,60,.28);box-shadow:inset 4px 0 0 var(--sun)}
+.codep .cm{color:#8f97c9}
+.say{grid-column:1/-1;display:grid;grid-template-columns:auto minmax(0,1fr);gap:14px;align-items:center}
+.bubble{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px 18px;font-size:17px;position:relative;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.bubble:before{content:"";position:absolute;left:-12px;top:22px;border:8px solid transparent;border-right:12px solid var(--bg)}
+.ctl{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button,select{font:600 16px "Noto Sans SC",sans-serif;min-height:44px;padding:0 18px;border-radius:12px;border:0;background:#fff;color:#14142b;cursor:pointer}
+button.main{background:var(--sun)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--sun);outline-offset:2px}
+.stats{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}
+.stats span{background:rgba(255,255,255,.16);padding:6px 12px;border-radius:10px;font-size:14px}
+.stats b{font:600 16px "JetBrains Mono",monospace;color:var(--sun)}
+.prog{flex:1 1 160px;height:8px;background:rgba(255,255,255,.25);border-radius:9px;overflow:hidden}
+.prog i{display:block;height:100%;background:var(--sun);width:0}
+/* sections */
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}
+@media(max-width:760px){.two{grid-template-columns:minmax(0,1fr)}}
+.box{background:var(--card);border-radius:18px;padding:18px}
+.box.win{box-shadow:inset 0 0 0 3px var(--good)}
+.box.lose{box-shadow:inset 0 0 0 3px var(--coral)}
+.tag{display:inline-block;font-size:13px;font-weight:800;padding:2px 10px;border-radius:999px;color:#fff;background:var(--good);margin-bottom:8px}
+.box.lose .tag{background:var(--coral)}
+ol,ul{padding-left:1.3em;margin:.3em 0}li{margin:.25em 0}
+.bars .row{display:grid;grid-template-columns:7.5em minmax(0,1fr) 9em;gap:10px;align-items:center;margin:8px 0;font-size:15px}
+.bars .bar{height:22px;border-radius:7px;background:var(--sky);transition:width .3s}
+.bars .bar.c{background:var(--coral)}.bars .bar.g{background:var(--good)}
+.bars .v{font:13px "JetBrains Mono",monospace;color:var(--mute);text-align:right}
+.sl{display:grid;grid-template-columns:7.5em minmax(0,1fr) 6em;gap:10px;align-items:center;margin:10px 0}
+input[type=range]{width:100%;accent-color:var(--sky);height:32px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:800}
+td code{font-size:13px;background:var(--card);padding:1px 6px;border-radius:6px}
+.big{font:600 15px "JetBrains Mono",monospace;color:var(--sky)}
+.mermaid{background:var(--card);border-radius:18px;padding:14px;overflow-x:auto}
+.full pre{background:var(--code);color:#dfe3ff;border-radius:14px;padding:16px;font-size:13px;line-height:1.55;max-height:640px}
+.copy{float:right;margin-bottom:8px}
+.note{font-size:13px;color:var(--mute)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:800}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* Python 高亮配色（深色代码底，两种主题都用同一套） */
+pre .kw{color:#c792ea}pre .bi{color:#82aaff}pre .fn{color:#ffcb6b;font-weight:600}pre .ca{color:#89ddff}
+pre .st{color:#c3e88d}pre .nu{color:#f78c6c}pre .dc{color:#f07178}pre .cm{color:#8f97c9;font-style:italic}
+pre .red{display:block;background:rgba(255,80,80,.16);box-shadow:inset 3px 0 #ff5a5a}
+code,pre{font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0}
+.copyrow{display:flex;gap:8px;margin:0 0 10px}
+
+/* ---- 通用视图 ---- */
+.stage{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr)}}
+.views{display:grid;gap:14px;align-content:start}
+.views.two-col{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+@media(max-width:640px){.views.two-col{grid-template-columns:minmax(0,1fr)}}
+.panel.wide{grid-column:1/-1}
+.panel .note{margin-top:6px}
+.vw svg{width:100%;display:block}
+.arr{display:flex;flex-wrap:wrap;gap:6px 4px}
+.arr .c{display:flex;flex-direction:column;align-items:center;min-width:42px}
+.arr .v{min-width:42px;min-height:40px;padding:0 8px;display:grid;place-items:center;border-radius:10px;background:var(--card);border:2px solid var(--line);font:600 15px "JetBrains Mono",monospace;transition:background .2s}
+.arr .i{font:11px "JetBrains Mono",monospace;color:var(--mute)}
+.arr .p{font:600 11px "Noto Sans SC",sans-serif;color:var(--coral);min-height:15px;text-align:center;line-height:1.2}
+.grid{border-collapse:separate;border-spacing:4px;width:auto}
+.grid td,.grid th{padding:0;border:0;text-align:center;font:600 14px "JetBrains Mono",monospace}
+.grid td>div{min-width:38px;height:38px;padding:0 4px;display:grid;place-items:center;border-radius:9px;background:var(--card);border:2px solid var(--line);transition:background .2s}
+.grid th{font:11px "JetBrains Mono",monospace;color:var(--mute);font-weight:400;padding:0 4px}
+.kv{width:100%;font-size:14px}
+.kv td,.kv th{padding:6px 8px}
+.kv td:first-child{font:600 13px "JetBrains Mono",monospace}
+.kv tr.cur td{background:var(--sun);color:#14142b}
+.kv tr.ok td{background:color-mix(in srgb,var(--good) 22%,transparent)}
+.kv tr.bad td{background:color-mix(in srgb,var(--coral) 22%,transparent)}
+.kv tr.dim td{opacity:.45}
+.lst{display:flex;flex-wrap:wrap;gap:6px;min-height:30px}
+.lst span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:3px 9px;border:2px solid transparent}
+.lst.vert{flex-direction:column;align-items:stretch}
+.ivs .row{display:grid;grid-template-columns:6.5em minmax(0,1fr);gap:8px;align-items:center;margin:5px 0;font-size:13px}
+.ivs .lane{position:relative;height:24px;background:var(--card);border-radius:7px}
+.ivs .b{position:absolute;top:2px;bottom:2px;border-radius:6px;background:var(--sky);color:#fff;font:600 11px "JetBrains Mono",monospace;display:grid;place-items:center;overflow:hidden;white-space:nowrap}
+.ivs .cursor{position:absolute;top:-4px;bottom:-4px;width:3px;background:var(--coral);border-radius:2px}
+.ivs .axis{display:flex;justify-content:space-between;font:11px "JetBrains Mono",monospace;color:var(--mute);margin-left:calc(6.5em + 8px)}
+.txt{font-size:15px}
+/* 标记颜色 */
+.cur{--mk:var(--sun)}.ok{--mk:var(--good)}.bad{--mk:var(--coral)}.done{--mk:var(--sky)}.sel{--mk:#a78bfa}
+.arr .cur .v,.arr .ok .v,.arr .bad .v,.arr .done .v,.arr .sel .v,.grid td>div.cur,.grid td>div.ok,.grid td>div.bad,.grid td>div.done,.grid td>div.sel,.lst span.cur,.lst span.ok,.lst span.bad,.lst span.done,.lst span.sel{background:var(--mk);border-color:var(--mk);color:#14142b}
+.arr .done .v,.grid td>div.done,.lst span.done,.ivs .b.done{color:#fff}
+.arr .hi .v,.grid td>div.hi,.lst span.hi{border-color:var(--coral);box-shadow:0 0 0 3px color-mix(in srgb,var(--coral) 35%,transparent)}
+.arr .dim,.grid td>div.dim,.lst span.dim{opacity:.4}
+.ivs .b.ok{background:var(--good)}.ivs .b.bad{background:var(--coral)}.ivs .b.cur{background:var(--sun);color:#14142b}.ivs .b.dim{opacity:.35}.ivs .b.sel{background:#a78bfa}
+.scenes{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.scenes button{background:rgba(255,255,255,.16);color:#fff}
+.scenes button[aria-pressed=true]{background:#fff;color:#14142b}
+.fnname{font:600 12px "JetBrains Mono",monospace;color:var(--mute);margin:-4px 0 6px}
+.extra{max-width:900px}
+.codep pre{position:relative}
+.und{background:var(--bg);color:var(--ink);border-radius:22px;padding:18px 20px;margin:16px 0 18px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.und h2{margin:0 0 8px;font-size:22px}.und h3{margin:16px 0 8px;font-size:17px}
+.und p,.und li{color:var(--ink);font-size:15.5px;line-height:1.7}.und p{margin:4px 0}
+.und .io{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:12px;align-items:center;margin:8px 0}
+.und .io .side{background:var(--card);border-radius:14px;padding:10px 12px;min-width:0}
+.und .io .side h4{margin:0 0 6px;font-size:13px;color:var(--mute);letter-spacing:.04em}
+.und .io .arrow{font-size:28px;font-weight:700;color:var(--sky)}
+.und .io .lab{font-size:12.5px;color:var(--mute);margin:6px 0 2px}
+.und .why{background:color-mix(in srgb,var(--sun) 22%,transparent);border-radius:12px;padding:8px 12px;margin:6px 0 4px}
+.und table.rules{width:100%;border-collapse:collapse;font-size:14.5px}.und table.rules td{border-top:1px solid var(--line);padding:7px 6px;vertical-align:top}
+.und table.rules td:first-child{width:46%;font-weight:600}
+@media(max-width:640px){.und .io{grid-template-columns:minmax(0,1fr)}.und .io .arrow{transform:rotate(90deg);justify-self:center}.und table.rules td{display:block;width:auto!important}}
+.codep .card{background:var(--bg);color:var(--ink);border-radius:12px;padding:12px 14px;font-size:14px;line-height:1.7;max-height:430px;overflow:auto}
+.codep .card p{margin:4px 0;color:var(--ink)}
+.und b,.codep .card b{color:var(--ink);background:color-mix(in srgb,var(--sun) 45%,transparent);padding:0 3px;border-radius:4px}
+td code{overflow-wrap:anywhere;word-break:break-all}
+.kv tr.sel td{background:color-mix(in srgb,#a78bfa 30%,transparent)}
+.kv tr.done td{background:color-mix(in srgb,var(--sky) 25%,transparent)}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<section class="band hero" id="top">
+<div class="wrap">
+<h1 id="h1">第 16 题 · 滑动输入找词</h1>
+<p id="lead"></p>
+<div class="und" id="und" hidden></div>
+<nav class="scroll" id="nav"></nav>
+<div class="scenes" id="scenes"></div>
+<div class="stage" id="stage">
+  <div class="views" id="views"></div>
+  <div class="panel codep">
+    <h3 id="codeT">正在执行哪一行</h3>
+    <div class="fnname" id="fn"></div>
+    <pre id="code"></pre>
+    <div class="card" id="card" hidden></div>
+  </div>
+  <div class="say">
+    <svg width="74" height="84" viewBox="0 0 74 84" aria-hidden="true">
+      <ellipse cx="37" cy="80" rx="22" ry="4" fill="rgba(0,0,0,.18)"/>
+      <path d="M14 70 Q37 46 60 70 Z" fill="#ff4f6d"/>
+      <circle cx="37" cy="36" r="24" fill="#ffe1cf"/>
+      <path d="M13 34 Q14 10 37 9 Q61 10 61 34 Q52 22 37 24 Q22 22 13 34Z" fill="#2a2350"/>
+      <path d="M24 8 L30 0 L37 7 L44 0 L50 8 Z" fill="#ffc93c"/>
+      <circle cx="28" cy="38" r="4.5" fill="#2a2350"/><circle cx="46" cy="38" r="4.5" fill="#2a2350"/>
+      <circle cx="29.5" cy="36.5" r="1.6" fill="#fff"/><circle cx="47.5" cy="36.5" r="1.6" fill="#fff"/>
+      <ellipse cx="22" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/><ellipse cx="52" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/>
+      <path d="M32 48 Q37 52 42 48" stroke="#2a2350" stroke-width="2" fill="none" stroke-linecap="round"/>
+    </svg>
+    <div class="bubble" id="say">点「下一步」开始。</div>
+  </div>
+  <div class="ctl">
+    <button id="prev">上一步</button>
+    <button id="next" class="main">下一步</button>
+    <button id="play">自动播放</button>
+    <select id="speed" aria-label="播放速度"><option value="1700">慢</option><option value="1050" selected>中</option><option value="550">快</option></select>
+    <button id="reset">重来</button>
+    <div class="prog" aria-hidden="true"><i id="bar"></i></div>
+    <div class="stats" id="stats"></div>
+  </div>
+</div>
+</div>
+</section>
+
+<section class="band" id="why">
+<div class="wrap">
+<h2 id="whyT"></h2>
+<div id="whyI"></div>
+<div class="two" id="whyB"></div>
+</div>
+</section>
+
+<section class="band" id="scale">
+<div class="wrap">
+<h2 id="scT"></h2>
+<div id="scI"></div>
+<div id="scS"></div>
+<div id="scB"></div>
+<p class="note" id="scN"></p>
+</div>
+</section>
+
+<section class="band" id="ops" style="background:var(--skyp)">
+<div class="wrap">
+<h2 id="opT"></h2>
+<div id="opI"></div>
+<table class="stack"><thead id="opH"></thead><tbody id="opR"></tbody></table>
+</div>
+</section>
+
+<section class="band" id="cmp">
+<div class="wrap">
+<h2>各解法的优势和劣势</h2>
+<p>下表直接取自题解文件里的「解法对比」注释，和代码同一处维护。</p>
+<table class="stack">
+<thead><tr><th>做法</th><th>时间</th><th>空间</th><th>优势</th><th>劣势</th><th>什么时候选</th></tr></thead>
+<tbody id="cmpR"></tbody>
+</table>
+<p class="note" id="cmpN"></p>
+</div>
+</section>
+
+<div id="extra"></div>
+
+<section class="band" id="uml" style="background:var(--card)">
+<div class="wrap">
+<h2>UML 与流程图</h2>
+<div class="two" id="umlB"></div>
+</div>
+</section>
+
+<section class="band full" id="code-all">
+<div class="wrap">
+<h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
+<div class="copyrow"><button class="copy" id="copy">复制代码</button><button class="copy" id="copymd">复制 Markdown</button></div>
+<pre id="full"></pre>
+</div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<script>
+{
+/* 12-14 用户要求「我要高亮的」：Python 语法高亮。整段源码一次切 token（三引号字符串可跨行），再按行拆，
+   这样逐行渲染的代码框和完整代码共用同一套。返回每行一段 HTML。🔴 所在行整行加红底。 */
+function pyHL(src) {
+  const KW = 'False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case';
+  const BI = 'abs all any bool dict enumerate filter float frozenset getattr hasattr heapq int isinstance len list map max min next object print range repr reversed round self set sorted str sum super tuple type zip deque defaultdict Counter bisect_left bisect_right heappush heappop heapify heappushpop heapreplace cls';
+  const kw = new Set(KW.split(' ')), bi = new Set(BI.split(' '));
+  const re = /(#[^\n]*)|([rRbBuUfF]{0,2}(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'))|(@[\w.]+)|\b(\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)\b|([A-Za-z_]\w*)/g;
+  const out = []; let last = 0, m, prevWord = '';
+  const push = (cls, t) => out.push([cls, t]);
+  while ((m = re.exec(src))) {
+    if (m.index > last) push('', src.slice(last, m.index));
+    if (m[1]) push('cm', m[1]);
+    else if (m[2]) push('st', m[2]);
+    else if (m[3]) push('dc', m[3]);
+    else if (m[4]) push('nu', m[4]);
+    else {
+      const w = m[5];
+      if (prevWord === 'def' || prevWord === 'class') push('fn', w);
+      else if (kw.has(w)) push('kw', w);
+      else if (bi.has(w)) push('bi', w);
+      else if (src[re.lastIndex] === '(') push('ca', w);
+      else push('', w);
+      prevWord = w;
+      last = re.lastIndex; continue;
+    }
+    prevWord = '';
+    last = re.lastIndex;
+  }
+  if (last < src.length) push('', src.slice(last));
+  const e = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const lines = [''];
+  for (const [cls, t] of out) {
+    t.split('\n').forEach((piece, i) => {
+      if (i > 0) lines.push('');
+      if (piece) lines[lines.length - 1] += cls ? '<span class="' + cls + '">' + e(piece) + '</span>' : e(piece);
+    });
+  }
+  return lines;
+}
+
+const D = {"sol": "p_swipe", "title": "第 16 题 · 滑动输入找词", "search": "一个讲解滑动键盘找词（Swipe-Keyboard Word Detection，trail 里按顺序找子序列，gokgle → google）的交互动画页：看重复字母为什么先压缩、压缩后的词怎么建成 Trie，读 trail 时活跃节点集合怎么只增不减、旧节点保留就是「跳过字母」；再对比 follow-up 的逐词双指针扫描。页面对比逐词双指针、Trie 活跃集合、等待表，有规模滑块、操作代价表、UML、完整 Python 代码。类似 LC 792、LC 212。", "lead": "骨架一句话：<b>重复字母先压缩（google → gogle），问题就变回「多词子序列」；把压缩词建成 Trie，读 trail 时让活跃节点往下走一步、旧节点全部保留，读完收终点<\/b>。下面的动画跑的是 Codex 写的真实代码，每一步都是执行时记录下来的。", "scenes": [{"name": "读题：手算样例 1", "kind": "read", "intro": "先不看代码，像人一样把样例 1 和样例 2 手算一遍。点「下一步」开始。", "panels": [{"id": "trail", "type": "array", "title": "trail 一格一个字母（绿 = 这个词用上的字母，黄 = 正在看，灰 = 跳过）", "wide": true, "note": "格子上面的数字是位置；每个词单独从第 0 格开始找。"}, {"id": "words", "type": "kv", "title": "词表：每个词对上了哪些字母", "wide": true}], "frames": [{"line": 0, "say": "先看清题目给了什么：手指在键盘上划过的字母串 <b>trail = cxsasert<\/b>（一格一个字母），还有一个词表 <b>[cat, sat]<\/b>。问：哪些词的字母能在 trail 里<b>按顺序<\/b>找到？中间路过的字母可以跳过。", "stats": {"trail 长度": 8}, "views": {"trail": {"type": "array", "items": ["c", "x", "s", "a", "s", "e", "r", "t"], "hi": [], "marks": {}, "ptrs": {}}, "words": {"type": "kv", "rows": [["cat", "", "?"], ["sat", "", "?"]], "hi": [], "marks": {}, "cols": ["词", "已经对上的字母", "结果"]}}}, {"line": 0, "say": "先看 <b>cat<\/b>。第一个字母 c：trail 第 0 格就是 c，对上（绿）。", "stats": {"正在找": "c"}, "views": {"trail": {"type": "array", "items": ["c", "x", "s", "a", "s", "e", "r", "t"], "hi": [0], "marks": {"0": "cur"}, "ptrs": {}}, "words": {"type": "kv", "rows": [["cat", "c", "..."], ["sat", "", "?"]], "hi": [], "marks": {"cat": "cur"}, "cols": ["词", "已经对上的字母", "结果"]}}}, {"line": 0, "say": "下一个字母 a：<b>只能往后找<\/b>。x、s 不是 a，跳过（灰）；第 3 格是 a，对上。", "stats": {"正在找": "a"}, "views": {"trail": {"type": "array", "items": ["c", "x", "s", "a", "s", "e", "r", "t"], "hi": [3], "marks": {"1": "dim", "2": "dim", "0": "ok", "3": "cur"}, "ptrs": {}}, "words": {"type": "kv", "rows": [["cat", "c a", "..."], ["sat", "", "?"]], "hi": [], "marks": {"cat": "cur"}, "cols": ["词", "已经对上的字母", "结果"]}}}, {"line": 0, "say": "最后 t：s、e、r 跳过，第 7 格是 t。三个字母都按顺序找到了 -> <b>cat 命中<\/b>。", "stats": {"命中": "cat"}, "views": {"trail": {"type": "array", "items": ["c", "x", "s", "a", "s", "e", "r", "t"], "hi": [7], "marks": {"1": "dim", "2": "dim", "4": "dim", "5": "dim", "6": "dim", "0": "ok", "3": "ok", "7": "cur"}, "ptrs": {}}, "words": {"type": "kv", "rows": [["cat", "c a t", "命中"], ["sat", "", "?"]], "hi": [], "marks": {"cat": "ok"}, "cols": ["词", "已经对上的字母", "结果"]}}}, {"line": 0, "say": "再看 <b>sat<\/b>，从头开始找（每个词单独找）。s：第 0、1 格不是，第 2 格是 s，对上。", "stats": {"正在找": "s"}, "views": {"trail": {"type": "array", "items": ["c", "x", "s", "a", "s", "e", "r", "t"], "hi": [2], "marks": {"0": "dim", "1": "dim", "2": "cur"}, "ptrs": {}}, "words": {"type": "kv", "rows": [["cat", "c a t", "命中"], ["sat", "s", "..."]], "hi": [], "marks": {"cat": "ok", "sat": "cur"}, "cols": ["词", "已经对上的字母", "结果"]}}}, {"line": 0, "say": "a：第 3 格就是 a。这个 a 刚才 cat 也用过——<b>每个词各找各的<\/b>，互不抢字母。", "stats": {"正在找": "a"}, "views": {"trail": {"type": "array", "items": ["c", "x", "s", "a", "s", "e", "r", "t"], "hi": [3], "marks": {"0": "dim", "1": "dim", "2": "ok", "3": "cur"}, "ptrs": {}}, "words": {"type": "kv", "rows": [["cat", "c a t", "命中"], ["sat", "s a", "..."]], "hi": [], "marks": {"cat": "ok", "sat": "cur"}, "cols": ["词", "已经对上的字母", "结果"]}}}, {"line": 0, "say": "t：第 7 格。<b>sat 也命中<\/b>。样例 1 的答案：<b>[cat, sat]<\/b>（按字典序）。注意 cat 不是 trail 里连续的一段，这题要的是<b>按顺序、可跳过<\/b>。", "stats": {"答案": "[cat, sat]"}, "views": {"trail": {"type": "array", "items": ["c", "x", "s", "a", "s", "e", "r", "t"], "hi": [7], "marks": {"0": "dim", "1": "dim", "4": "dim", "5": "dim", "6": "dim", "2": "ok", "3": "ok", "7": "cur"}, "ptrs": {}}, "words": {"type": "kv", "rows": [["cat", "c a t", "命中"], ["sat", "s a t", "命中"]], "hi": [], "marks": {"cat": "ok", "sat": "ok"}, "cols": ["词", "已经对上的字母", "结果"]}}}, {"line": 0, "say": "样例 2：trail = <b>gokgle<\/b>，词表 [google, google]（同一个词出现两次）。手指划 google 时 oo 只会划过一个 o，题目要求也认出来。先找 g：第 0 格。", "stats": {"正在找": "g"}, "views": {"trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [0], "marks": {"0": "cur"}, "ptrs": {}}, "words": {"type": "kv", "rows": [["google", "g", "..."]], "hi": [], "marks": {"google": "cur"}, "cols": ["词", "已经对上的字母", "结果"]}}}, {"line": 0, "say": "找 o：第 1 格。下一个字母<b>还是 o<\/b>，而且和上一个紧挨着 -> 规则允许<b>共用同一格 o<\/b>，不用再往后找第二个 o（trail 里也没有第二个）。", "stats": {"正在找": "oo"}, "views": {"trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [1], "marks": {"1": "cur", "0": "ok"}, "ptrs": {"o 用了两次": 1}}, "words": {"type": "kv", "rows": [["google", "g o o", "..."]], "hi": [], "marks": {"google": "cur"}, "cols": ["词", "已经对上的字母", "结果"]}}}, {"line": 0, "say": "找 g：k 跳过，第 3 格是 g。再 l（第 4 格）、e（第 5 格）。<b>google 命中<\/b>。", "stats": {"命中": "google"}, "views": {"trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [5], "marks": {"2": "dim", "0": "ok", "1": "ok", "3": "ok", "4": "ok", "5": "cur"}, "ptrs": {}}, "words": {"type": "kv", "rows": [["google", "g o o g l e", "命中"]], "hi": [], "marks": {"google": "ok"}, "cols": ["词", "已经对上的字母", "结果"]}}}, {"line": 0, "say": "词表里 google 有两份，都命中，但<b>结果要去重<\/b> -> 答案 <b>[google]<\/b>。手算的套路：每个词拿一根指针在 trail 上<b>只往后<\/b>找下一个字母；相邻的重复字母当成一个。后面的动画看代码怎么把「很多词一起找」合成一棵 Trie。", "stats": {"答案": "[google]"}, "views": {"trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {"2": "dim", "0": "ok", "1": "ok", "3": "ok", "4": "ok", "5": "ok"}, "ptrs": {}}, "words": {"type": "kv", "rows": [["google", "g o o g l e", "命中"], ["google", "（重复）", "去重"]], "hi": [], "marks": {"google": "ok"}, "cols": ["词", "已经对上的字母", "结果"]}}}]}, {"name": "主解：压缩 + Trie + 活跃集合", "intro": "trail = \"gokgle\"，words = [google, go, gogo, leg]。先建 Trie，再一个字母一个字母读 trail。", "panels": [{"id": "trie", "type": "tree", "title": "Trie：children 表（#编号是节点下标，★ 后面是 endings 里的原词）", "note": "黄 = 正在建/走的节点；蓝 = 已经活跃（active_nodes）；绿 = 这一轮新加入的，或最后命中的终点。", "wide": true}, {"id": "trail", "type": "array", "title": "trail，character 指针", "note": "蓝 = 已读过，黄 = 正在读。"}, {"id": "words", "type": "kv", "title": "words 和它们在 Trie 里的终点", "note": "还没建的词显示 …；绿 = 最终命中。"}], "frames": [{"line": 48, "say": "建 <b>google<\/b>：字母 <b>g<\/b>，节点 #0 下面没有 g 边，新建节点 #1。", "stats": {"Trie 节点 V": 2, "读到第几个字母": 0, "活跃节点": 1, "get 次数": 0}, "views": {"trie": {"type": "tree", "nodes": [{"id": 0, "label": "root", "sub": "#0", "parent": null}, {"id": 1, "label": "g", "sub": "#1", "parent": 0}], "hi": [], "marks": {"1": "cur"}}, "words": {"type": "kv", "rows": [["google", "…", "", ""], ["go", "…", "", ""], ["gogo", "…", "", ""], ["leg", "…", "", ""]], "hi": [], "marks": {"google": "dim", "go": "dim", "gogo": "dim", "leg": "dim"}, "cols": ["原词 word", "压缩后（Trie 路径）", "终点", "状态"]}, "trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 48, "say": "建 <b>google<\/b>：字母 <b>o<\/b>，节点 #1 下面没有 o 边，新建节点 #2。", "stats": {"Trie 节点 V": 3, "读到第几个字母": 0, "活跃节点": 1, "get 次数": 0}, "views": {"trie": {"type": "tree", "nodes": [{"id": 0, "label": "root", "sub": "#0", "parent": null}, {"id": 1, "label": "g", "sub": "#1", "parent": 0}, {"id": 2, "label": "o", "sub": "#2", "parent": 1}], "hi": [], "marks": {"2": "cur"}}, "words": {"type": "kv", "rows": [["google", "…", "", ""], ["go", "…", "", ""], ["gogo", "…", "", ""], ["leg", "…", "", ""]], "hi": [], "marks": {"google": "dim", "go": "dim", "gogo": "dim", "leg": "dim"}, "cols": ["原词 word", "压缩后（Trie 路径）", "终点", "状态"]}, "trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 41, "say": "建 <b>google<\/b>：又是一个 <b>o<\/b>，和上一个字母相同，<b>continue<\/b>，不往下建节点。连续相同字母可以复用 trail 里同一个字符，所以 oo 和 o 完全等价：<b>先压缩，问题就变回普通子序列<\/b>。", "stats": {"Trie 节点 V": 3, "读到第几个字母": 0, "活跃节点": 1, "get 次数": 0}, "views": {"trie": {"type": "tree", "nodes": [{"id": 0, "label": "root", "sub": "#0", "parent": null}, {"id": 1, "label": "g", "sub": "#1", "parent": 0}, {"id": 2, "label": "o", "sub": "#2", "parent": 1}], "hi": [], "marks": {"2": "cur"}}, "words": {"type": "kv", "rows": [["google", "…", "", ""], ["go", "…", "", ""], ["gogo", "…", "", ""], ["leg", "…", "", ""]], "hi": [], "marks": {"google": "dim", "go": "dim", "gogo": "dim", "leg": "dim"}, "cols": ["原词 word", "压缩后（Trie 路径）", "终点", "状态"]}, "trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 48, "say": "建 <b>google<\/b>：字母 <b>g<\/b>，节点 #2 下面没有 g 边，新建节点 #3。", "stats": {"Trie 节点 V": 4, "读到第几个字母": 0, "活跃节点": 1, "get 次数": 0}, "views": {"trie": {"type": "tree", "nodes": [{"id": 0, "label": "root", "sub": "#0", "parent": null}, {"id": 1, "label": "g", "sub": "#1", "parent": 0}, {"id": 2, "label": "o", "sub": "#2", "parent": 1}, {"id": 3, "label": "g", "sub": "#3", "parent": 2}], "hi": [], "marks": {"3": "cur"}}, "words": {"type": "kv", "rows": [["google", "…", "", ""], ["go", "…", "", ""], ["gogo", "…", "", ""], ["leg", "…", "", ""]], "hi": [], "marks": {"google": "dim", "go": "dim", "gogo": "dim", "leg": "dim"}, "cols": ["原词 word", "压缩后（Trie 路径）", "终点", "状态"]}, "trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 48, "say": "建 <b>google<\/b>：字母 <b>l<\/b>，节点 #3 下面没有 l 边，新建节点 #4。", "stats": {"Trie 节点 V": 5, "读到第几个字母": 0, "活跃节点": 1, "get 次数": 0}, "views": {"trie": {"type": "tree", "nodes": [{"id": 0, "label": "root", "sub": "#0", "parent": null}, {"id": 1, "label": "g", "sub": "#1", "parent": 0}, {"id": 2, "label": "o", "sub": "#2", "parent": 1}, {"id": 3, "label": "g", "sub": "#3", "parent": 2}, {"id": 4, "label": "l", "sub": "#4", "parent": 3}], "hi": [], "marks": {"4": "cur"}}, "words": {"type": "kv", "rows": [["google", "…", "", ""], ["go", "…", "", ""], ["gogo", "…", "", ""], ["leg", "…", "", ""]], "hi": [], "marks": {"google": "dim", "go": "dim", "gogo": "dim", "leg": "dim"}, "cols": ["原词 word", "压缩后（Trie 路径）", "终点", "状态"]}, "trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 48, "say": "建 <b>google<\/b>：字母 <b>e<\/b>，节点 #4 下面没有 e 边，新建节点 #5。", "stats": {"Trie 节点 V": 6, "读到第几个字母": 0, "活跃节点": 1, "get 次数": 0}, "views": {"trie": {"type": "tree", "nodes": [{"id": 0, "label": "root", "sub": "#0", "parent": null}, {"id": 1, "label": "g", "sub": "#1", "parent": 0}, {"id": 2, "label": "o", "sub": "#2", "parent": 1}, {"id": 3, "label": "g", "sub": "#3", "parent": 2}, {"id": 4, "label": "l", "sub": "#4", "parent": 3}, {"id": 5, "label": "e", "sub": "#5", "parent": 4}], "hi": [], "marks": {"5": "cur"}}, "words": {"type": "kv", "rows": [["google", "…", "", ""], ["go", "…", "", ""], ["gogo", "…", "", ""], ["leg", "…", "", ""]], "hi": [], "marks": {"google": "dim", "go": "dim", "gogo": "dim", "leg": "dim"}, "cols": ["原词 word", "压缩后（Trie 路径）", "终点", "状态"]}, "trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 49, "say": "<b>google<\/b> 走完，在终点 #5 的 endings 里记下原词。endings 是<b>列表<\/b>：google 和 gogle 压缩后是同一个终点，不能互相覆盖。", "stats": {"Trie 节点 V": 6, "读到第几个字母": 0, "活跃节点": 1, "get 次数": 0}, "views": {"trie": {"type": "tree", "nodes": [{"id": 0, "label": "root", "sub": "#0", "parent": null}, {"id": 1, "label": "g", "sub": "#1", "parent": 0}, {"id": 2, "label": "o", "sub": "#2", "parent": 1}, {"id": 3, "label": "g", "sub": "#3", "parent": 2}, {"id": 4, "label": "l", "sub": "#4", "parent": 3}, {"id": 5, "label": "e", "sub": "★google", "parent": 4}], "hi": [], "marks": {"5": "ok"}}, "words": {"type": "kv", "rows": [["google", "gogle", "#5", ""], ["go", "…", "", ""], ["gogo", "…", "", ""], ["leg", "…", "", ""]], "hi": [], "marks": {"go": "dim", "gogo": "dim", "leg": "dim"}, "cols": ["原词 word", "压缩后（Trie 路径）", "终点", "状态"]}, "trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 48, "say": "建 <b>go<\/b>：字母 <b>g<\/b>，#0 下面已经有 g 边（<b>共享前缀<\/b>），直接走到 #1。", "stats": {"Trie 节点 V": 6, "读到第几个字母": 0, "活跃节点": 1, "get 次数": 0}, "views": {"trie": {"type": "tree", "nodes": [{"id": 0, "label": "root", "sub": "#0", "parent": null}, {"id": 1, "label": "g", "sub": "#1", "parent": 0}, {"id": 2, "label": "o", "sub": "#2", "parent": 1}, {"id": 3, "label": "g", "sub": "#3", "parent": 2}, {"id": 4, "label": "l", "sub": "#4", "parent": 3}, {"id": 5, "label": "e", "sub": "★google", "parent": 4}], "hi": [], "marks": {"1": "cur"}}, "words": {"type": "kv", "rows": [["google", "gogle", "#5", ""], ["go", "…", "", ""], ["gogo", "…", "", ""], ["leg", "…", "", ""]], "hi": [], "marks": {"go": "dim", "gogo": "dim", "leg": "dim"}, "cols": ["原词 word", "压缩后（Trie 路径）", "终点", "状态"]}, "trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 48, "say": "建 <b>go<\/b>：字母 <b>o<\/b>，#1 下面已经有 o 边（<b>共享前缀<\/b>），直接走到 #2。", "stats": {"Trie 节点 V": 6, "读到第几个字母": 0, "活跃节点": 1, "get 次数": 0}, "views": {"trie": {"type": "tree", "nodes": [{"id": 0, "label": "root", "sub": "#0", "parent": null}, {"id": 1, "label": "g", "sub": "#1", "parent": 0}, {"id": 2, "label": "o", "sub": "#2", "parent": 1}, {"id": 3, "label": "g", "sub": "#3", "parent": 2}, {"id": 4, "label": "l", "sub": "#4", "parent": 3}, {"id": 5, "label": "e", "sub": "★google", "parent": 4}], "hi": [], "marks": {"2": "cur"}}, "words": {"type": "kv", "rows": [["google", "gogle", "#5", ""], ["go", "…", "", ""], ["gogo", "…", "", ""], ["leg", "…", "", ""]], "hi": [], "marks": {"go": "dim", "gogo": "dim", "leg": "dim"}, "cols": ["原词 word", "压缩后（Trie 路径）", "终点", "状态"]}, "trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 49, "say": "<b>go<\/b> 走完，在终点 #2 的 endings 里记下原词。endings 是<b>列表<\/b>：google 和 gogle 压缩后是同一个终点，不能互相覆盖。", "stats": {"Trie 节点 V": 6, "读到第几个字母": 0, "活跃节点": 1, "get 次数": 0}, "views": {"trie": {"type": "tree", "nodes": [{"id": 0, "label": "root", "sub": "#0", "parent": null}, {"id": 1, "label": "g", "sub": "#1", "parent": 0}, {"id": 2, "label": "o", "sub": "★go", "parent": 1}, {"id": 3, "label": "g", "sub": "#3", "parent": 2}, {"id": 4, "label": "l", "sub": "#4", "parent": 3}, {"id": 5, "label": "e", "sub": "★google", "parent": 4}], "hi": [], "marks": {"2": "ok"}}, "words": {"type": "kv", "rows": [["google", "gogle", "#5", ""], ["go", "go", "#2", ""], ["gogo", "…", "", ""], ["leg", "…", "", ""]], "hi": [], "marks": {"gogo": "dim", "leg": "dim"}, "cols": ["原词 word", "压缩后（Trie 路径）", "终点", "状态"]}, "trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 48, "say": "建 <b>gogo<\/b>：字母 <b>g<\/b>，#0 下面已经有 g 边（<b>共享前缀<\/b>），直接走到 #1。", "stats": {"Trie 节点 V": 6, "读到第几个字母": 0, "活跃节点": 1, "get 次数": 0}, "views": {"trie": {"type": "tree", "nodes": [{"id": 0, "label": "root", "sub": "#0", "parent": null}, {"id": 1, "label": "g", "sub": "#1", "parent": 0}, {"id": 2, "label": "o", "sub": "★go", "parent": 1}, {"id": 3, "label": "g", "sub": "#3", "parent": 2}, {"id": 4, "label": "l", "sub": "#4", "parent": 3}, {"id": 5, "label": "e", "sub": "★google", "parent": 4}], "hi": [], "marks": {"1": "cur"}}, "words": {"type": "kv", "rows": [["google", "gogle", "#5", ""], ["go", "go", "#2", ""], ["gogo", "…", "", ""], ["leg", "…", "", ""]], "hi": [], "marks": {"gogo": "dim", "leg": "dim"}, "cols": ["原词 word", "压缩后（Trie 路径）", "终点", "状态"]}, "trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 48, "say": "建 <b>gogo<\/b>：字母 <b>o<\/b>，#1 下面已经有 o 边（<b>共享前缀<\/b>），直接走到 #2。", "stats": {"Trie 节点 V": 6, "读到第几个字母": 0, "活跃节点": 1, "get 次数": 0}, "views": {"trie": {"type": "tree", "nodes": [{"id": 0, "label": "root", "sub": "#0", "parent": null}, {"id": 1, "label": "g", "sub": "#1", "parent": 0}, {"id": 2, "label": "o", "sub": "★go", "parent": 1}, {"id": 3, "label": "g", "sub": "#3", "parent": 2}, {"id": 4, "label": "l", "sub": "#4", "parent": 3}, {"id": 5, "label": "e", "sub": "★google", "parent": 4}], "hi": [], "marks": {"2": "cur"}}, "words": {"type": "kv", "rows": [["google", "gogle", "#5", ""], ["go", "go", "#2", ""], ["gogo", "…", "", ""], ["leg", "…", "", ""]], "hi": [], "marks": {"gogo": "dim", "leg": "dim"}, "cols": ["原词 word", "压缩后（Trie 路径）", "终点", "状态"]}, "trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 48, "say": "建 <b>gogo<\/b>：字母 <b>g<\/b>，#2 下面已经有 g 边（<b>共享前缀<\/b>），直接走到 #3。", "stats": {"Trie 节点 V": 6, "读到第几个字母": 0, "活跃节点": 1, "get 次数": 0}, "views": {"trie": {"type": "tree", "nodes": [{"id": 0, "label": "root", "sub": "#0", "parent": null}, {"id": 1, "label": "g", "sub": "#1", "parent": 0}, {"id": 2, "label": "o", "sub": "★go", "parent": 1}, {"id": 3, "label": "g", "sub": "#3", "parent": 2}, {"id": 4, "label": "l", "sub": "#4", "parent": 3}, {"id": 5, "label": "e", "sub": "★google", "parent": 4}], "hi": [], "marks": {"3": "cur"}}, "words": {"type": "kv", "rows": [["google", "gogle", "#5", ""], ["go", "go", "#2", ""], ["gogo", "…", "", ""], ["leg", "…", "", ""]], "hi": [], "marks": {"gogo": "dim", "leg": "dim"}, "cols": ["原词 word", "压缩后（Trie 路径）", "终点", "状态"]}, "trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 48, "say": "建 <b>gogo<\/b>：字母 <b>o<\/b>，节点 #3 下面没有 o 边，新建节点 #6。", "stats": {"Trie 节点 V": 7, "读到第几个字母": 0, "活跃节点": 1, "get 次数": 0}, "views": {"trie": {"type": "tree", "nodes": [{"id": 0, "label": "root", "sub": "#0", "parent": null}, {"id": 1, "label": "g", "sub": "#1", "parent": 0}, {"id": 2, "label": "o", "sub": "★go", "parent": 1}, {"id": 3, "label": "g", "sub": "#3", "parent": 2}, {"id": 4, "label": "l", "sub": "#4", "parent": 3}, {"id": 5, "label": "e", "sub": "★google", "parent": 4}, {"id": 6, "label": "o", "sub": "#6", "parent": 3}], "hi": [], "marks": {"6": "cur"}}, "words": {"type": "kv", "rows": [["google", "gogle", "#5", ""], ["go", "go", "#2", ""], ["gogo", "…", "", ""], ["leg", "…", "", ""]], "hi": [], "marks": {"gogo": "dim", "leg": "dim"}, "cols": ["原词 word", "压缩后（Trie 路径）", "终点", "状态"]}, "trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 49, "say": "<b>gogo<\/b> 走完，在终点 #6 的 endings 里记下原词。endings 是<b>列表<\/b>：google 和 gogle 压缩后是同一个终点，不能互相覆盖。", "stats": {"Trie 节点 V": 7, "读到第几个字母": 0, "活跃节点": 1, "get 次数": 0}, "views": {"trie": {"type": "tree", "nodes": [{"id": 0, "label": "root", "sub": "#0", "parent": null}, {"id": 1, "label": "g", "sub": "#1", "parent": 0}, {"id": 2, "label": "o", "sub": "★go", "parent": 1}, {"id": 3, "label": "g", "sub": "#3", "parent": 2}, {"id": 4, "label": "l", "sub": "#4", "parent": 3}, {"id": 5, "label": "e", "sub": "★google", "parent": 4}, {"id": 6, "label": "o", "sub": "★gogo", "parent": 3}], "hi": [], "marks": {"6": "ok"}}, "words": {"type": "kv", "rows": [["google", "gogle", "#5", ""], ["go", "go", "#2", ""], ["gogo", "gogo", "#6", ""], ["leg", "…", "", ""]], "hi": [], "marks": {"leg": "dim"}, "cols": ["原词 word", "压缩后（Trie 路径）", "终点", "状态"]}, "trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 48, "say": "建 <b>leg<\/b>：字母 <b>l<\/b>，节点 #0 下面没有 l 边，新建节点 #7。", "stats": {"Trie 节点 V": 8, "读到第几个字母": 0, "活跃节点": 1, "get 次数": 0}, "views": {"trie": {"type": "tree", "nodes": [{"id": 0, "label": "root", "sub": "#0", "parent": null}, {"id": 1, "label": "g", "sub": "#1", "parent": 0}, {"id": 2, "label": "o", "sub": "★go", "parent": 1}, {"id": 3, "label": "g", "sub": "#3", "parent": 2}, {"id": 4, "label": "l", "sub": "#4", "parent": 3}, {"id": 5, "label": "e", "sub": "★google", "parent": 4}, {"id": 6, "label": "o", "sub": "★gogo", "parent": 3}, {"id": 7, "label": "l", "sub": "#7", "parent": 0}], "hi": [], "marks": {"7": "cur"}}, "words": {"type": "kv", "rows": [["google", "gogle", "#5", ""], ["go", "go", "#2", ""], ["gogo", "gogo", "#6", ""], ["leg", "…", "", ""]], "hi": [], "marks": {"leg": "dim"}, "cols": ["原词 word", "压缩后（Trie 路径）", "终点", "状态"]}, "trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 48, "say": "建 <b>leg<\/b>：字母 <b>e<\/b>，节点 #7 下面没有 e 边，新建节点 #8。", "stats": {"Trie 节点 V": 9, "读到第几个字母": 0, "活跃节点": 1, "get 次数": 0}, "views": {"trie": {"type": "tree", "nodes": [{"id": 0, "label": "root", "sub": "#0", "parent": null}, {"id": 1, "label": "g", "sub": "#1", "parent": 0}, {"id": 2, "label": "o", "sub": "★go", "parent": 1}, {"id": 3, "label": "g", "sub": "#3", "parent": 2}, {"id": 4, "label": "l", "sub": "#4", "parent": 3}, {"id": 5, "label": "e", "sub": "★google", "parent": 4}, {"id": 6, "label": "o", "sub": "★gogo", "parent": 3}, {"id": 7, "label": "l", "sub": "#7", "parent": 0}, {"id": 8, "label": "e", "sub": "#8", "parent": 7}], "hi": [], "marks": {"8": "cur"}}, "words": {"type": "kv", "rows": [["google", "gogle", "#5", ""], ["go", "go", "#2", ""], ["gogo", "gogo", "#6", ""], ["leg", "…", "", ""]], "hi": [], "marks": {"leg": "dim"}, "cols": ["原词 word", "压缩后（Trie 路径）", "终点", "状态"]}, "trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 48, "say": "建 <b>leg<\/b>：字母 <b>g<\/b>，节点 #8 下面没有 g 边，新建节点 #9。", "stats": {"Trie 节点 V": 10, "读到第几个字母": 0, "活跃节点": 1, "get 次数": 0}, "views": {"trie": {"type": "tree", "nodes": [{"id": 0, "label": "root", "sub": "#0", "parent": null}, {"id": 1, "label": "g", "sub": "#1", "parent": 0}, {"id": 2, "label": "o", "sub": "★go", "parent": 1}, {"id": 3, "label": "g", "sub": "#3", "parent": 2}, {"id": 4, "label": "l", "sub": "#4", "parent": 3}, {"id": 5, "label": "e", "sub": "★google", "parent": 4}, {"id": 6, "label": "o", "sub": "★gogo", "parent": 3}, {"id": 7, "label": "l", "sub": "#7", "parent": 0}, {"id": 8, "label": "e", "sub": "#8", "parent": 7}, {"id": 9, "label": "g", "sub": "#9", "parent": 8}], "hi": [], "marks": {"9": "cur"}}, "words": {"type": "kv", "rows": [["google", "gogle", "#5", ""], ["go", "go", "#2", ""], ["gogo", "gogo", "#6", ""], ["leg", "…", "", ""]], "hi": [], "marks": {"leg": "dim"}, "cols": ["原词 word", "压缩后（Trie 路径）", "终点", "状态"]}, "trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 49, "say": "<b>leg<\/b> 走完，在终点 #9 的 endings 里记下原词。endings 是<b>列表<\/b>：google 和 gogle 压缩后是同一个终点，不能互相覆盖。", "stats": {"Trie 节点 V": 10, "读到第几个字母": 0, "活跃节点": 1, "get 次数": 0}, "views": {"trie": {"type": "tree", "nodes": [{"id": 0, "label": "root", "sub": "#0", "parent": null}, {"id": 1, "label": "g", "sub": "#1", "parent": 0}, {"id": 2, "label": "o", "sub": "★go", "parent": 1}, {"id": 3, "label": "g", "sub": "#3", "parent": 2}, {"id": 4, "label": "l", "sub": "#4", "parent": 3}, {"id": 5, "label": "e", "sub": "★google", "parent": 4}, {"id": 6, "label": "o", "sub": "★gogo", "parent": 3}, {"id": 7, "label": "l", "sub": "#7", "parent": 0}, {"id": 8, "label": "e", "sub": "#8", "parent": 7}, {"id": 9, "label": "g", "sub": "★leg", "parent": 8}], "hi": [], "marks": {"9": "ok"}}, "words": {"type": "kv", "rows": [["google", "gogle", "#5", ""], ["go", "go", "#2", ""], ["gogo", "gogo", "#6", ""], ["leg", "leg", "#9", ""]], "hi": [], "marks": {}, "cols": ["原词 word", "压缩后（Trie 路径）", "终点", "状态"]}, "trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 62, "say": "Trie 建好了，10 个节点。查询开始时 active_nodes = {0}：根 = 空前缀，任何 trail 都能匹配空串。读 trail[0] = <b>g<\/b>：扫全部 1 个旧活跃节点，各做一次 children[node].get(g)。能走的：「空」→「g」，新节点<b>先放进 next_nodes<\/b>，这一轮结束再并进来。旧节点<b>一个都不删<\/b>：保留它们 = 「跳过这个字母」。", "stats": {"Trie 节点 V": 10, "读到第几个字母": 1, "活跃节点": 2, "get 次数": 1}, "views": {"trie": {"type": "tree", "nodes": [{"id": 0, "label": "root", "sub": "#0", "parent": null}, {"id": 1, "label": "g", "sub": "#1", "parent": 0}, {"id": 2, "label": "o", "sub": "★go", "parent": 1}, {"id": 3, "label": "g", "sub": "#3", "parent": 2}, {"id": 4, "label": "l", "sub": "#4", "parent": 3}, {"id": 5, "label": "e", "sub": "★google", "parent": 4}, {"id": 6, "label": "o", "sub": "★gogo", "parent": 3}, {"id": 7, "label": "l", "sub": "#7", "parent": 0}, {"id": 8, "label": "e", "sub": "#8", "parent": 7}, {"id": 9, "label": "g", "sub": "★leg", "parent": 8}], "hi": [], "marks": {"0": "done", "1": "ok"}}, "words": {"type": "kv", "rows": [["google", "gogle", "#5", ""], ["go", "go", "#2", ""], ["gogo", "gogo", "#6", ""], ["leg", "leg", "#9", ""]], "hi": [], "marks": {}, "cols": ["原词 word", "压缩后（Trie 路径）", "终点", "状态"]}, "trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"character": 0}}}}, {"line": 62, "say": "读 trail[1] = <b>o<\/b>：扫全部 2 个旧活跃节点，各做一次 children[node].get(o)。能走的：「g」→「go」，新节点<b>先放进 next_nodes<\/b>，这一轮结束再并进来。旧节点<b>一个都不删<\/b>：保留它们 = 「跳过这个字母」。", "stats": {"Trie 节点 V": 10, "读到第几个字母": 2, "活跃节点": 3, "get 次数": 3}, "views": {"trie": {"type": "tree", "nodes": [{"id": 0, "label": "root", "sub": "#0", "parent": null}, {"id": 1, "label": "g", "sub": "#1", "parent": 0}, {"id": 2, "label": "o", "sub": "★go", "parent": 1}, {"id": 3, "label": "g", "sub": "#3", "parent": 2}, {"id": 4, "label": "l", "sub": "#4", "parent": 3}, {"id": 5, "label": "e", "sub": "★google", "parent": 4}, {"id": 6, "label": "o", "sub": "★gogo", "parent": 3}, {"id": 7, "label": "l", "sub": "#7", "parent": 0}, {"id": 8, "label": "e", "sub": "#8", "parent": 7}, {"id": 9, "label": "g", "sub": "★leg", "parent": 8}], "hi": [], "marks": {"0": "done", "1": "done", "2": "ok"}}, "words": {"type": "kv", "rows": [["google", "gogle", "#5", ""], ["go", "go", "#2", "可达"], ["gogo", "gogo", "#6", ""], ["leg", "leg", "#9", ""]], "hi": [], "marks": {}, "cols": ["原词 word", "压缩后（Trie 路径）", "终点", "状态"]}, "trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {"character": 1}}}}, {"line": 62, "say": "读 trail[2] = <b>k<\/b>：3 个活跃节点都没有 k 边，什么都不加。<b>跳过这个字母<\/b>就是滑动时路过的多余键。", "stats": {"Trie 节点 V": 10, "读到第几个字母": 3, "活跃节点": 3, "get 次数": 6}, "views": {"trie": {"type": "tree", "nodes": [{"id": 0, "label": "root", "sub": "#0", "parent": null}, {"id": 1, "label": "g", "sub": "#1", "parent": 0}, {"id": 2, "label": "o", "sub": "★go", "parent": 1}, {"id": 3, "label": "g", "sub": "#3", "parent": 2}, {"id": 4, "label": "l", "sub": "#4", "parent": 3}, {"id": 5, "label": "e", "sub": "★google", "parent": 4}, {"id": 6, "label": "o", "sub": "★gogo", "parent": 3}, {"id": 7, "label": "l", "sub": "#7", "parent": 0}, {"id": 8, "label": "e", "sub": "#8", "parent": 7}, {"id": 9, "label": "g", "sub": "★leg", "parent": 8}], "hi": [], "marks": {"0": "done", "1": "done", "2": "done"}}, "words": {"type": "kv", "rows": [["google", "gogle", "#5", ""], ["go", "go", "#2", "可达"], ["gogo", "gogo", "#6", ""], ["leg", "leg", "#9", ""]], "hi": [], "marks": {}, "cols": ["原词 word", "压缩后（Trie 路径）", "终点", "状态"]}, "trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {"character": 2}}}}, {"line": 62, "say": "读 trail[3] = <b>g<\/b>：扫全部 3 个旧活跃节点，各做一次 children[node].get(g)。能走的：「go」→「gog」，新节点<b>先放进 next_nodes<\/b>，这一轮结束再并进来。旧节点<b>一个都不删<\/b>：保留它们 = 「跳过这个字母」。", "stats": {"Trie 节点 V": 10, "读到第几个字母": 4, "活跃节点": 4, "get 次数": 9}, "views": {"trie": {"type": "tree", "nodes": [{"id": 0, "label": "root", "sub": "#0", "parent": null}, {"id": 1, "label": "g", "sub": "#1", "parent": 0}, {"id": 2, "label": "o", "sub": "★go", "parent": 1}, {"id": 3, "label": "g", "sub": "#3", "parent": 2}, {"id": 4, "label": "l", "sub": "#4", "parent": 3}, {"id": 5, "label": "e", "sub": "★google", "parent": 4}, {"id": 6, "label": "o", "sub": "★gogo", "parent": 3}, {"id": 7, "label": "l", "sub": "#7", "parent": 0}, {"id": 8, "label": "e", "sub": "#8", "parent": 7}, {"id": 9, "label": "g", "sub": "★leg", "parent": 8}], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "ok"}}, "words": {"type": "kv", "rows": [["google", "gogle", "#5", ""], ["go", "go", "#2", "可达"], ["gogo", "gogo", "#6", ""], ["leg", "leg", "#9", ""]], "hi": [], "marks": {}, "cols": ["原词 word", "压缩后（Trie 路径）", "终点", "状态"]}, "trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "cur"}, "ptrs": {"character": 3}}}}, {"line": 62, "say": "读 trail[4] = <b>l<\/b>：扫全部 4 个旧活跃节点，各做一次 children[node].get(l)。能走的：「gog」→「gogl」、「空」→「l」，新节点<b>先放进 next_nodes<\/b>，这一轮结束再并进来。旧节点<b>一个都不删<\/b>：保留它们 = 「跳过这个字母」。", "stats": {"Trie 节点 V": 10, "读到第几个字母": 5, "活跃节点": 6, "get 次数": 13}, "views": {"trie": {"type": "tree", "nodes": [{"id": 0, "label": "root", "sub": "#0", "parent": null}, {"id": 1, "label": "g", "sub": "#1", "parent": 0}, {"id": 2, "label": "o", "sub": "★go", "parent": 1}, {"id": 3, "label": "g", "sub": "#3", "parent": 2}, {"id": 4, "label": "l", "sub": "#4", "parent": 3}, {"id": 5, "label": "e", "sub": "★google", "parent": 4}, {"id": 6, "label": "o", "sub": "★gogo", "parent": 3}, {"id": 7, "label": "l", "sub": "#7", "parent": 0}, {"id": 8, "label": "e", "sub": "#8", "parent": 7}, {"id": 9, "label": "g", "sub": "★leg", "parent": 8}], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "ok", "7": "ok"}}, "words": {"type": "kv", "rows": [["google", "gogle", "#5", ""], ["go", "go", "#2", "可达"], ["gogo", "gogo", "#6", ""], ["leg", "leg", "#9", ""]], "hi": [], "marks": {}, "cols": ["原词 word", "压缩后（Trie 路径）", "终点", "状态"]}, "trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "cur"}, "ptrs": {"character": 4}}}}, {"line": 62, "say": "读 trail[5] = <b>e<\/b>：扫全部 6 个旧活跃节点，各做一次 children[node].get(e)。能走的：「gogl」→「gogle」、「l」→「le」，新节点<b>先放进 next_nodes<\/b>，这一轮结束再并进来。旧节点<b>一个都不删<\/b>：保留它们 = 「跳过这个字母」。", "stats": {"Trie 节点 V": 10, "读到第几个字母": 6, "活跃节点": 8, "get 次数": 19}, "views": {"trie": {"type": "tree", "nodes": [{"id": 0, "label": "root", "sub": "#0", "parent": null}, {"id": 1, "label": "g", "sub": "#1", "parent": 0}, {"id": 2, "label": "o", "sub": "★go", "parent": 1}, {"id": 3, "label": "g", "sub": "#3", "parent": 2}, {"id": 4, "label": "l", "sub": "#4", "parent": 3}, {"id": 5, "label": "e", "sub": "★google", "parent": 4}, {"id": 6, "label": "o", "sub": "★gogo", "parent": 3}, {"id": 7, "label": "l", "sub": "#7", "parent": 0}, {"id": 8, "label": "e", "sub": "#8", "parent": 7}, {"id": 9, "label": "g", "sub": "★leg", "parent": 8}], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "7": "done", "8": "ok", "5": "ok"}}, "words": {"type": "kv", "rows": [["google", "gogle", "#5", "可达"], ["go", "go", "#2", "可达"], ["gogo", "gogo", "#6", ""], ["leg", "leg", "#9", ""]], "hi": [], "marks": {}, "cols": ["原词 word", "压缩后（Trie 路径）", "终点", "状态"]}, "trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "cur"}, "ptrs": {"character": 5}}}}, {"line": 66, "say": "读完 trail，活跃集合就是「压缩前缀是 trail 子序列」的全部节点。收其中终点上的原词放进 set 去重，排序返回 <b>['go', 'google']<\/b>。gogo 卡在 gog（后面没有 o 了），leg 走到 le 就没有 g 了。每个字母扫一遍活跃节点，共 19 次 get，最多 T·V：时间 <b>O(L + W + T·V + 排序)<\/b>。", "stats": {"Trie 节点 V": 10, "读到第几个字母": 6, "活跃节点": 8, "get 次数": 19}, "views": {"trie": {"type": "tree", "nodes": [{"id": 0, "label": "root", "sub": "#0", "parent": null}, {"id": 1, "label": "g", "sub": "#1", "parent": 0}, {"id": 2, "label": "o", "sub": "★go", "parent": 1}, {"id": 3, "label": "g", "sub": "#3", "parent": 2}, {"id": 4, "label": "l", "sub": "#4", "parent": 3}, {"id": 5, "label": "e", "sub": "★google", "parent": 4}, {"id": 6, "label": "o", "sub": "★gogo", "parent": 3}, {"id": 7, "label": "l", "sub": "#7", "parent": 0}, {"id": 8, "label": "e", "sub": "#8", "parent": 7}, {"id": 9, "label": "g", "sub": "★leg", "parent": 8}], "hi": [], "marks": {"0": "done", "1": "done", "2": "ok", "3": "done", "4": "done", "5": "ok", "7": "done", "8": "done"}}, "words": {"type": "kv", "rows": [["google", "gogle", "#5", "命中"], ["go", "go", "#2", "命中"], ["gogo", "gogo", "#6", ""], ["leg", "leg", "#9", ""]], "hi": [], "marks": {"google": "ok", "go": "ok"}, "cols": ["原词 word", "压缩后（Trie 路径）", "终点", "状态"]}, "trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "done"}, "ptrs": {}}}}]}, {"name": "Follow-up 1：逐词双指针", "intro": "同样的输入，换成 find_words_with_reuse：每个词先压缩，再单独拿指针把 trail 从头扫一遍。", "panels": [{"id": "trail", "type": "array", "title": "trail（每个词都从头扫）", "note": "黄 = 正在比较的 trail 字母。"}, {"id": "word", "type": "array", "title": "compressed（当前词压缩后），word_index 指针", "note": "蓝 = 已匹配的字母，黄 = 正在等的字母。"}, {"id": "res", "type": "list", "title": "matched_words", "wide": true}], "frames": [{"line": 83, "say": "下一个词 <b>google<\/b>：先压缩成 <b>gogle<\/b>（compressed[-1] 等于当前字母就不追加，这就是 🔴 改动1）。然后拿 word_index 从 trail 开头<b>重新扫一遍<\/b>。", "stats": {"比较次数": 0, "已检查词数": 0, "命中": 0}, "views": {"trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {}, "ptrs": {}}, "word": {"type": "array", "items": ["g", "o", "g", "l", "e"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"word_index": 0}}, "res": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": false}}}, {"line": 87, "say": "trail 字母 <b>g<\/b> vs 词的第 0 个 <b>g<\/b>：相等，word_index 前进一格。", "stats": {"比较次数": 1, "已检查词数": 0, "命中": 0}, "views": {"trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"character": 0}}, "word": {"type": "array", "items": ["g", "o", "g", "l", "e"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"word_index": 0}}, "res": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": false}}}, {"line": 87, "say": "trail 字母 <b>o<\/b> vs 词的第 1 个 <b>o<\/b>：相等，word_index 前进一格。", "stats": {"比较次数": 2, "已检查词数": 0, "命中": 0}, "views": {"trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {"character": 1}}, "word": {"type": "array", "items": ["g", "o", "g", "l", "e"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {"word_index": 1}}, "res": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": false}}}, {"line": 87, "say": "trail 字母 <b>k<\/b> vs 词的第 2 个 <b>g<\/b>：不等，跳过 trail 这个字母。", "stats": {"比较次数": 3, "已检查词数": 0, "命中": 0}, "views": {"trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {"character": 2}}, "word": {"type": "array", "items": ["g", "o", "g", "l", "e"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {"word_index": 2}}, "res": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": false}}}, {"line": 87, "say": "trail 字母 <b>g<\/b> vs 词的第 2 个 <b>g<\/b>：相等，word_index 前进一格。", "stats": {"比较次数": 4, "已检查词数": 0, "命中": 0}, "views": {"trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "cur"}, "ptrs": {"character": 3}}, "word": {"type": "array", "items": ["g", "o", "g", "l", "e"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {"word_index": 2}}, "res": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": false}}}, {"line": 87, "say": "trail 字母 <b>l<\/b> vs 词的第 3 个 <b>l<\/b>：相等，word_index 前进一格。", "stats": {"比较次数": 5, "已检查词数": 0, "命中": 0}, "views": {"trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "cur"}, "ptrs": {"character": 4}}, "word": {"type": "array", "items": ["g", "o", "g", "l", "e"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "cur"}, "ptrs": {"word_index": 3}}, "res": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": false}}}, {"line": 87, "say": "trail 字母 <b>e<\/b> vs 词的第 4 个 <b>e<\/b>：相等，word_index 前进一格。", "stats": {"比较次数": 6, "已检查词数": 0, "命中": 0}, "views": {"trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "cur"}, "ptrs": {"character": 5}}, "word": {"type": "array", "items": ["g", "o", "g", "l", "e"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "cur"}, "ptrs": {"word_index": 4}}, "res": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": false}}}, {"line": 89, "say": "<b>google<\/b> 整词都匹配上了（word_index = 5 = 长度），放进结果。", "stats": {"比较次数": 6, "已检查词数": 1, "命中": 1}, "views": {"trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "done"}, "ptrs": {}}, "word": {"type": "array", "items": ["g", "o", "g", "l", "e"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done"}, "ptrs": {}}, "res": {"type": "list", "items": ["google"], "hi": [0], "marks": {}, "vertical": false}}}, {"line": 83, "say": "下一个词 <b>go<\/b>：先压缩成 <b>go<\/b>（compressed[-1] 等于当前字母就不追加，这就是 🔴 改动1）。然后拿 word_index 从 trail 开头<b>重新扫一遍<\/b>。", "stats": {"比较次数": 6, "已检查词数": 1, "命中": 1}, "views": {"trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {}, "ptrs": {}}, "word": {"type": "array", "items": ["g", "o"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"word_index": 0}}, "res": {"type": "list", "items": ["google"], "hi": [], "marks": {}, "vertical": false}}}, {"line": 87, "say": "trail 字母 <b>g<\/b> vs 词的第 0 个 <b>g<\/b>：相等，word_index 前进一格。", "stats": {"比较次数": 7, "已检查词数": 1, "命中": 1}, "views": {"trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"character": 0}}, "word": {"type": "array", "items": ["g", "o"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"word_index": 0}}, "res": {"type": "list", "items": ["google"], "hi": [], "marks": {}, "vertical": false}}}, {"line": 87, "say": "trail 字母 <b>o<\/b> vs 词的第 1 个 <b>o<\/b>：相等，word_index 前进一格。", "stats": {"比较次数": 8, "已检查词数": 1, "命中": 1}, "views": {"trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {"character": 1}}, "word": {"type": "array", "items": ["g", "o"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {"word_index": 1}}, "res": {"type": "list", "items": ["google"], "hi": [], "marks": {}, "vertical": false}}}, {"line": 89, "say": "<b>go<\/b> 整词都匹配上了（word_index = 2 = 长度），放进结果。", "stats": {"比较次数": 8, "已检查词数": 2, "命中": 2}, "views": {"trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "done"}, "ptrs": {}}, "word": {"type": "array", "items": ["g", "o"], "hi": [], "marks": {"0": "done", "1": "done"}, "ptrs": {}}, "res": {"type": "list", "items": ["google", "go"], "hi": [1], "marks": {}, "vertical": false}}}, {"line": 83, "say": "下一个词 <b>gogo<\/b>：先压缩成 <b>gogo<\/b>（compressed[-1] 等于当前字母就不追加，这就是 🔴 改动1）。然后拿 word_index 从 trail 开头<b>重新扫一遍<\/b>。", "stats": {"比较次数": 8, "已检查词数": 2, "命中": 2}, "views": {"trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {}, "ptrs": {}}, "word": {"type": "array", "items": ["g", "o", "g", "o"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"word_index": 0}}, "res": {"type": "list", "items": ["google", "go"], "hi": [], "marks": {}, "vertical": false}}}, {"line": 87, "say": "trail 字母 <b>g<\/b> vs 词的第 0 个 <b>g<\/b>：相等，word_index 前进一格。", "stats": {"比较次数": 9, "已检查词数": 2, "命中": 2}, "views": {"trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"character": 0}}, "word": {"type": "array", "items": ["g", "o", "g", "o"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"word_index": 0}}, "res": {"type": "list", "items": ["google", "go"], "hi": [], "marks": {}, "vertical": false}}}, {"line": 87, "say": "trail 字母 <b>o<\/b> vs 词的第 1 个 <b>o<\/b>：相等，word_index 前进一格。", "stats": {"比较次数": 10, "已检查词数": 2, "命中": 2}, "views": {"trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {"character": 1}}, "word": {"type": "array", "items": ["g", "o", "g", "o"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {"word_index": 1}}, "res": {"type": "list", "items": ["google", "go"], "hi": [], "marks": {}, "vertical": false}}}, {"line": 87, "say": "trail 字母 <b>k<\/b> vs 词的第 2 个 <b>g<\/b>：不等，跳过 trail 这个字母。", "stats": {"比较次数": 11, "已检查词数": 2, "命中": 2}, "views": {"trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {"character": 2}}, "word": {"type": "array", "items": ["g", "o", "g", "o"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {"word_index": 2}}, "res": {"type": "list", "items": ["google", "go"], "hi": [], "marks": {}, "vertical": false}}}, {"line": 87, "say": "trail 字母 <b>g<\/b> vs 词的第 2 个 <b>g<\/b>：相等，word_index 前进一格。", "stats": {"比较次数": 12, "已检查词数": 2, "命中": 2}, "views": {"trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "cur"}, "ptrs": {"character": 3}}, "word": {"type": "array", "items": ["g", "o", "g", "o"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {"word_index": 2}}, "res": {"type": "list", "items": ["google", "go"], "hi": [], "marks": {}, "vertical": false}}}, {"line": 87, "say": "trail 字母 <b>l<\/b> vs 词的第 3 个 <b>o<\/b>：不等，跳过 trail 这个字母。", "stats": {"比较次数": 13, "已检查词数": 2, "命中": 2}, "views": {"trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "cur"}, "ptrs": {"character": 4}}, "word": {"type": "array", "items": ["g", "o", "g", "o"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "cur"}, "ptrs": {"word_index": 3}}, "res": {"type": "list", "items": ["google", "go"], "hi": [], "marks": {}, "vertical": false}}}, {"line": 87, "say": "trail 字母 <b>e<\/b> vs 词的第 3 个 <b>o<\/b>：不等，跳过 trail 这个字母。", "stats": {"比较次数": 14, "已检查词数": 2, "命中": 2}, "views": {"trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "cur"}, "ptrs": {"character": 5}}, "word": {"type": "array", "items": ["g", "o", "g", "o"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "cur"}, "ptrs": {"word_index": 3}}, "res": {"type": "list", "items": ["google", "go"], "hi": [], "marks": {}, "vertical": false}}}, {"line": 89, "say": "<b>gogo<\/b> 只匹配到前 3 个字母 gog，trail 用完了，<b>不命中<\/b>。", "stats": {"比较次数": 14, "已检查词数": 3, "命中": 2}, "views": {"trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "done"}, "ptrs": {}}, "word": {"type": "array", "items": ["g", "o", "g", "o"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done"}, "ptrs": {"word_index": 3}}, "res": {"type": "list", "items": ["google", "go"], "hi": [], "marks": {}, "vertical": false}}}, {"line": 83, "say": "下一个词 <b>leg<\/b>：先压缩成 <b>leg<\/b>（compressed[-1] 等于当前字母就不追加，这就是 🔴 改动1）。然后拿 word_index 从 trail 开头<b>重新扫一遍<\/b>。", "stats": {"比较次数": 14, "已检查词数": 3, "命中": 2}, "views": {"trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {}, "ptrs": {}}, "word": {"type": "array", "items": ["l", "e", "g"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"word_index": 0}}, "res": {"type": "list", "items": ["google", "go"], "hi": [], "marks": {}, "vertical": false}}}, {"line": 87, "say": "trail 字母 <b>g<\/b> vs 词的第 0 个 <b>l<\/b>：不等，跳过 trail 这个字母。", "stats": {"比较次数": 15, "已检查词数": 3, "命中": 2}, "views": {"trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"character": 0}}, "word": {"type": "array", "items": ["l", "e", "g"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"word_index": 0}}, "res": {"type": "list", "items": ["google", "go"], "hi": [], "marks": {}, "vertical": false}}}, {"line": 87, "say": "trail 字母 <b>o<\/b> vs 词的第 0 个 <b>l<\/b>：不等，跳过 trail 这个字母。", "stats": {"比较次数": 16, "已检查词数": 3, "命中": 2}, "views": {"trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {"character": 1}}, "word": {"type": "array", "items": ["l", "e", "g"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"word_index": 0}}, "res": {"type": "list", "items": ["google", "go"], "hi": [], "marks": {}, "vertical": false}}}, {"line": 87, "say": "trail 字母 <b>k<\/b> vs 词的第 0 个 <b>l<\/b>：不等，跳过 trail 这个字母。", "stats": {"比较次数": 17, "已检查词数": 3, "命中": 2}, "views": {"trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {"character": 2}}, "word": {"type": "array", "items": ["l", "e", "g"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"word_index": 0}}, "res": {"type": "list", "items": ["google", "go"], "hi": [], "marks": {}, "vertical": false}}}, {"line": 87, "say": "trail 字母 <b>g<\/b> vs 词的第 0 个 <b>l<\/b>：不等，跳过 trail 这个字母。", "stats": {"比较次数": 18, "已检查词数": 3, "命中": 2}, "views": {"trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "cur"}, "ptrs": {"character": 3}}, "word": {"type": "array", "items": ["l", "e", "g"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"word_index": 0}}, "res": {"type": "list", "items": ["google", "go"], "hi": [], "marks": {}, "vertical": false}}}, {"line": 87, "say": "trail 字母 <b>l<\/b> vs 词的第 0 个 <b>l<\/b>：相等，word_index 前进一格。", "stats": {"比较次数": 19, "已检查词数": 3, "命中": 2}, "views": {"trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "cur"}, "ptrs": {"character": 4}}, "word": {"type": "array", "items": ["l", "e", "g"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"word_index": 0}}, "res": {"type": "list", "items": ["google", "go"], "hi": [], "marks": {}, "vertical": false}}}, {"line": 87, "say": "trail 字母 <b>e<\/b> vs 词的第 1 个 <b>e<\/b>：相等，word_index 前进一格。", "stats": {"比较次数": 20, "已检查词数": 3, "命中": 2}, "views": {"trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "cur"}, "ptrs": {"character": 5}}, "word": {"type": "array", "items": ["l", "e", "g"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {"word_index": 1}}, "res": {"type": "list", "items": ["google", "go"], "hi": [], "marks": {}, "vertical": false}}}, {"line": 89, "say": "<b>leg<\/b> 只匹配到前 2 个字母 le，trail 用完了，<b>不命中<\/b>。", "stats": {"比较次数": 20, "已检查词数": 4, "命中": 2}, "views": {"trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "done"}, "ptrs": {}}, "word": {"type": "array", "items": ["l", "e", "g"], "hi": [], "marks": {"0": "done", "1": "done"}, "ptrs": {"word_index": 2}}, "res": {"type": "list", "items": ["google", "go"], "hi": [], "marks": {}, "vertical": false}}}, {"line": 91, "say": "返回 <b>['go', 'google']<\/b>，和主解一样。但这里每个词都从头扫 trail：共 20 次比较；共享前缀 go 被 google、go、gogo 各匹配了一遍。时间 <b>O(W·T + L + 排序)<\/b>，词表一大就输给 Trie 共享前缀。", "stats": {"比较次数": 20, "已检查词数": 4, "命中": 2}, "views": {"trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "done"}, "ptrs": {}}, "word": {"type": "array", "items": [], "hi": [], "marks": {}, "ptrs": {}}, "res": {"type": "list", "items": ["go", "google"], "hi": [], "marks": {}, "vertical": false}}}]}], "why": {"title": "为什么先压缩，为什么用 Trie + 只增不减的活跃集合", "nav": "为什么这样做", "intro": ["两个关键选择。<b>第一，重复字母先压缩<\/b>：规则是相邻相同字母可以落在 trail 同一个位置，所以一段 oo 和一个 o 完全等价；压缩后就是普通子序列，不用在匹配时特判「复用」。", "<b>第二，Trie + 活跃集合<\/b>而不是最自然的「每个词拿双指针扫一遍 trail」：很多词共享前缀，Trie 让共享前缀只匹配一次；活跃集合只增不减，因为子序列匹配越早到达一个前缀越好，没理由丢掉。"], "boxes": [{"win": true, "tag": "主解：压缩 + Trie + 活跃集合", "title": "一个节点 = 一个已经能匹配上的压缩前缀", "items": ["读字母 c：每个旧活跃节点试 children[node].get(c)，O(1)；旧节点保留 = 跳过 c。", "共享前缀 go 只走一次（场景 1 里 google、go、gogo 共用 #1、#2）。", "天然支持流式：trail 边划边来，每来一个字母更新一次活跃集合。", "代价：活跃节点只增不减，后半段每个字母都扫全部活跃节点，O(T·V)，最坏不比逐词快。"]}, {"win": false, "tag": "不压缩", "title": "直接拿 google 建 Trie", "items": ["google 需要两个 o，gokgle 只有一个，实跑返回 []，正确是 [google]。", "想在匹配时「允许停在原地」也行，但要记上一个字母，状态翻倍；压缩一步就消掉了。"]}, {"win": false, "tag": "最自然的替代：逐词双指针", "title": "每个词把 trail 从头扫一遍", "items": ["O(W·T + L)：W 个词扫 W 遍 trail（场景 2 实跑 20 次比较，主解 19 次 get）。", "共享前缀反复匹配；但代码最短，适合小词表或当对拍基准。", "sol 的 follow-up 1/2 就是这个写法，只多了压缩和 set 去重。"]}, {"win": true, "tag": "更快：按字母的等待表", "title": "每条 Trie 边只触发一次", "items": ["waiting[c] 放「有一条 c 边还没走」的节点；读到 c 只处理这个桶，处理完清空。", "每条边只被走一次：O(L + W + T + V)，是 LC 792 的套路搬到 Trie 上（sol 没写代码）。"]}]}, "scale": {"title": "词表和 trail 一变，谁先扛不住", "intro": ["滑块调词数 W、trail 长度 T，以及词之间的前缀共享程度（Trie 节点数 V 占总字符 L 的比例）。词长按 8 估，条长是基本操作次数。"], "params": [{"id": "W", "label": "词数 W", "min": 1, "max": 6, "val": 4, "log": true}, {"id": "T", "label": "trail 长度 T", "min": 1, "max": 3, "val": 1.5, "log": true}, {"id": "r", "label": "V / L（%，越小越共享）", "min": 5, "max": 100, "val": 30}], "groups": [{"title": "匹配阶段（不含建树和排序）", "unit": " 次", "rows": [["逐词双指针 W·T", "W*T", "c"], ["Trie 活跃集合 最坏 T·V", "T*(W*8*r/100+1)", ""], ["Trie + 等待表 T + V", "T+W*8*r/100+1", "g"]]}, {"title": "内存", "unit": " 格", "rows": [["词表本身 L", "W*8", ""], ["Trie 节点 V", "W*8*r/100+1", ""], ["活跃集合最多", "W*8*r/100+1", ""]]}], "note": "T·V 是上界：活跃节点只在 trail 后半段才可能接近 V。前缀共享越多（r 越小）V 越小，Trie 的优势越大；r = 100（毫不共享）时 T·V ≈ T·L，比逐词的 W·T 还大 8 倍，这就是注释里「最坏不一定更快」的意思。等待表把每条边的代价摊成一次，和共享程度无关。"}, "ops": {"title": "每个操作到底花多少", "intro": ["Trie 的一个节点 = 一个压缩后的前缀；活跃集合 = 当前已经能在 trail 里按顺序找到的前缀。下面是代码里每种动作的代价。"], "cols": ["操作", "代码", "做了什么", "代价", "动画里在哪"], "code_col": 1, "cost_col": 3, "rows": [["压缩", "if character == previous_character: continue", "相邻重复字母不建节点", "O(1)", "场景 1 建 google 的第二个 o"], ["建 / 走边", "children[node_index][character]", "没有就新建节点，有就共享", "O(1)，总 O(L)", "树上黄色节点往下长"], ["记终点", "endings[node_index].append(word)", "列表存原词，同终点不覆盖", "O(1)，总 O(W)", "节点出现 ★"], ["试走一步", "children[node_index].get(character)", "活跃节点有没有这个字母的边", "O(1)，每字母 O(V)", "场景 1 统计「get 次数」"], ["合并新节点", "active_nodes.update(next_nodes)", "一轮结束才并进来", "平均 O(新节点数)", "树上绿色节点"], ["收结果", "found.update(endings[node_index])", "set 去重后排序", "O(F·M·log F)", "最后一帧"], ["逐词比较", "character == compressed[word_index]", "follow-up 版每个词扫一遍 trail", "O(1)，总 O(W·T)", "场景 2 统计「比较次数」"]]}, "cmp_note": "T = trail 长度，L = 词表总字符数，W = 词数，V = Trie 节点数，F = 命中词数，M = 最长词长。面试先说「压缩重复字母 → 多词子序列」，写 Trie + 活跃集合，再主动讲它最坏 O(T·V) 不一定比逐词快，想要稳定线性就上等待表。", "extra": [{"id": "proof", "title": "为什么答案一定对（不变量）", "nav": "为什么一定对", "html": "<ol><li><b>压缩等价<\/b>：相邻相同字母可以复用 trail 的同一个位置，所以一段 xx…x 能匹配的位置集合和单个 x 完全相同。压缩不改变「能不能匹配」。<\/li><li><b>不变量<\/b>：读完 trail[:i] 后，active_nodes 恰好是「压缩前缀是 trail[:i] 的子序列」的那些 Trie 节点。<\/li><li><b>保持<\/b>：读字母 c 时，前缀 p+x 是 trail[:i+1] 的子序列只有两种可能：p+x 本来就是 trail[:i] 的子序列（不用 c，对应旧节点全部保留），或 p 是而且 x == c（对应旧节点 get(c) 走一步）。代码正好覆盖这两种，没有第三种。<\/li><li><b>结束<\/b>：读完整条 trail，带 endings 的活跃节点就是命中的压缩词；一个终点可能对应多个原词（google、gogle），endings 存列表，全收进 set 去重。<\/li><li><b>关于 next_nodes<\/b>：sol 注释说「先收集新节点再加入，防止同一字符走多步」。在压缩后的 Trie 上 c 边下面不会再有 c 边，本来就走不出两步；真正必须分开的原因是 Python 不许边遍历 set 边往里加（实跑 RuntimeError: Set changed size during iteration）。<\/li><\/ol>"}, {"id": "pitfalls", "title": "易错现场（都实跑过）", "nav": "易错现场", "html": "<ol><li><b>不压缩<\/b>：find_words(\"gokgle\", [\"google\"]) 返回 []，正确是 [\"google\"]。<\/li><li><b>边遍历 active_nodes 边往里加<\/b>：RuntimeError: Set changed size during iteration。<\/li><li><b>endings 每个节点只存一个词<\/b>：google 和 gogle 同一个终点，后来的覆盖前面的，find_words(\"gokgle\", [\"google\", \"gogle\"]) 只返回 [\"gogle\"]。<\/li><li><b>结果不去重<\/b>：[\"google\", \"google\"] 返回两个 google。<\/li><li><b>每轮把旧节点清掉<\/b>（以为每个字母都要用上）：就变成「trail 必须连续」，gokgle 里 k 那一步会把所有前缀清空，什么都找不到。<\/li><\/ol>"}], "uml": [{"title": "类图：函数和数据结构", "src": "classDiagram\n  class build_graph {\n    +words list\n    +返回 children, endings\n  }\n  class TrieArrays {\n    +children list of dict 字母到节点号\n    +endings list of list 原词\n  }\n  class find_words {\n    +trail str\n    +active_nodes set\n    +next_nodes set\n    +found set\n  }\n  class find_words_with_reuse {\n    +compressed list\n    +word_index int\n  }\n  class find_words_deduplicated {\n    +matched_words set\n  }\n  build_graph ..> TrieArrays : 建\n  find_words ..> build_graph : 调用\n  find_words ..> TrieArrays : 读\n  find_words_with_reuse <.. find_words_deduplicated : 复制后改 set"}, {"title": "主流程", "src": "flowchart TD\n  A[每个词压缩重复字母 建 Trie] --> B[active_nodes = 根]\n  B --> C[读 trail 下一个字母 c]\n  C --> D[每个活跃节点 get c]\n  D --> E[能走的放进 next_nodes]\n  E --> F[active_nodes 并上 next_nodes 旧节点不删]\n  F --> C\n  C -- 读完 --> G[收活跃终点的原词 set 去重]\n  G --> H[排序返回]"}], "understand": {"plain": ["给你手指划过的字母串 <b>trail<\/b>（比如 cxsasert）和一个词表 <b>words<\/b>。", "找出所有「字母能在 trail 里<b>按顺序<\/b>找到」的词：中间路过的字母可以跳过；词里<b>紧挨着的相同字母<\/b>（google 的 oo）可以共用 trail 里的同一个字母。", "结果<b>去重<\/b>，按字典序返回。"], "examples": [{"name": "样例 1", "input": {"trail": {"type": "array", "items": ["c", "x", "s", "a", "s", "e", "r", "t"], "hi": [], "marks": {}, "ptrs": {}}, "words": {"type": "array", "items": ["cat", "sat"], "hi": [], "marks": {}, "ptrs": {}}}, "output": {"命中的词": {"type": "array", "items": ["cat", "sat"], "hi": [], "marks": {"0": "ok", "1": "ok"}, "ptrs": {}}}, "why": "cat = c(第 0 格) a(第 3 格) t(第 7 格)，sat = s(第 2 格) a(第 3 格) t(第 7 格)，都能按顺序找到，跳过的字母不管。"}, {"name": "样例 2（重复字母共用）", "input": {"trail": {"type": "array", "items": ["g", "o", "k", "g", "l", "e"], "hi": [], "marks": {}, "ptrs": {}}, "words": {"type": "array", "items": ["google", "google"], "hi": [], "marks": {}, "ptrs": {}}}, "output": {"命中的词": {"type": "array", "items": ["google"], "hi": [], "marks": {"0": "ok"}, "ptrs": {}}}, "why": "google 的 oo 紧挨着，共用第 1 格的 o；g、l、e 依次在第 3、4、5 格。词表里两份 google，结果去重只留一个。"}], "rules": [{"rule": "必须按顺序，不能倒着用。", "eg": "find_words('ab', ['ba']) -> []。"}, {"rule": "只有紧挨着的相同字母能共用；隔开的要各用一个。", "eg": "find_words('ab', ['aba']) -> []；find_words('aba', ['aba']) -> ['aba']。"}, {"rule": "紧挨着的重复共用次数不限。", "eg": "find_words('a', ['aaaa']) -> ['aaaa']。"}, {"rule": "空词算命中，大小写按原样比。", "eg": "find_words('', ['']) -> ['']；find_words('A', ['a']) -> []。"}], "idea": {"signals": ["「按顺序出现、路过的可以跳过」：这就是<b>子序列<\/b>判断，一根指针在 trail 上只往后走就够。", "「oo 共用一个 o」：紧挨着的重复字母和一个字母等价 -> 先把词<b>压缩<\/b>（google -> gogle），之后就是普通子序列。", "「一个词表、很多词」，而且词常共享前缀（sat、sa...）-> 把词放进 <b>Trie<\/b>，共享前缀只匹配一次（LC 212 的套路）。"], "derive": ["手算时我们给每个词一根指针，在 trail 上只往后找下一个字母，找到就前进，trail 读完时指针到词尾就命中。", "同一个前缀（比如 sa）的几个词，指针走的路完全一样 -> 合进一棵 Trie，一个 Trie 节点代表一个已经对上的前缀。", "所有词一起找 = 维护「已经能到的 Trie 节点集合」：每读一个 trail 字母，让每个节点试着沿这个字母往下走一步；旧节点留着，表示「跳过这个字母」。", "读完 trail，集合里凡是词尾节点，挂在上面的原词就命中；用 set 去重再排序。"], "why": ["<b>压缩不改答案<\/b>：紧挨着的 oo 能落在同一个位置，所以能匹配 oo 的地方 o 也能，反之亦然。", "<b>集合 = 所有能对上的前缀<\/b>：一个前缀能对上，当且仅当它的父前缀先对上、之后又读到它的最后一个字母；每读一个字母都把这一步补全，所以不会漏。", "<b>不会多走<\/b>：每个字母先收集新节点再合并，一个字母最多让前缀长一格。", "详细的不变量和 trace 见下文「不变量」「为什么要先收集 next_nodes 再合并」。"], "not": ["「不压缩，直接判子序列」：样例 2 google 要两个 o，trail 只有一个，认不出来，返回 []（实跑）。", "「当成连续子串」：cat、sat 都不是 cxsasert 里连续的一段，样例 1 会返回 []（实跑）。"]}, "ask": ["是子序列（可跳过）还是连续子串？（子序列）", "哪些重复字母能共用？（只有紧挨着的，次数不限）", "空词算不算？（算）", "大小写要不要归一？（不归一）", "结果要不要去重、排序？（要）", "词的首尾要不要和 trail 首尾对上？（真实键盘常要求；样例 1 的 sat 从第 2 格开始也算，本题不要求）"], "card": "<p><b>题目<\/b>：滑动轨迹 trail + 词表 words，找出能按顺序在 trail 里找到的词（可跳过路过的字母，紧挨着的重复字母可共用一个）。<\/p><p><b>样例 1<\/b>：trail = cxsasert，words = [cat, sat] -> <b>[cat, sat]<\/b>。<\/p><p><b>样例 2<\/b>：trail = gokgle，words = [google, google] -> <b>[google]<\/b>。<\/p><p>左边先像人一样手算一遍，不看代码。<\/p>"}, "code": "# ===== 题目理解 =====\n# 给定滑动轨迹 trail 和词表 words，找出能按顺序匹配轨迹的词，允许跳过字母。\n# 假设：只有词中连续相同的字母可无限复用同一个轨迹字符；结果去重并排序。\n# 假设：空词也是合法子序列，匹配任何轨迹；字符按原样比较，区分大小写。\n# ===== 样例答案 =====\n# trail='cxsasert', words=['cat', 'sat'] -> ['cat', 'sat']\n# trail='gokgle', words=['google', 'google'] -> ['google']\n# ===== 核心思路（分步骤）=====\n# 1. 把每个词的连续重复字符压缩：google -> gogle，aaa -> a。\n#    一个重复段可以复用一个字符，因此压缩后的词只需做普通子序列匹配。\n# 2. 建立压缩词的 Trie（前缀树），终点保存原词；不同原词可能共享终点。\n# 3. 活跃集合起初只有根节点。依次读取轨迹字符，让旧活跃节点向下匹配一步。\n#    保留旧节点表示跳过该字符；先收集新节点再加入，防止同一字符走多步。\n# 4. 每个节点首次到达后一直保留，无须再次加入；未来字符足以完成它的后缀。\n# 5. 收集可达终点中的原词，用集合去重，再按字典序返回。\n# ===== 代码结构 =====\n# - build_graph(words)：构建压缩词的 Trie，用节点编号表示状态。\n# - find_words(trail, words)：合同接口，维护可达节点并返回排序后的匹配词。\n# - find_words_with_reuse / find_words_deduplicated：独立展示两个追问的朴素实现。\n# - main：初始化样例并运行断言，不在 import 时执行测试。\n# ===== 复杂度 =====\n# T 是轨迹长度，L 是词表总字符数，W 是词数，V 是 Trie 节点数，F 是命中词数，\n# M 是最长词长（至少记为 1，涵盖字符串比较开销）。\n# 主解时间 O(L + W + T*V + F*M*log(F+1))：建树、扫描活跃节点、排序贡献。\n# 主解空间 O(L + W + V)：Trie、终点原词引用、活跃集合与结果集合贡献。\n# 朴素逐词扫描 O(W*T + L + F*M*log(F+1))；前缀共享多时 Trie 减少重复扫描。\n# ===== 解法对比 =====\n# - 逐词双指针：时间 O(W*T+L+F*M*log(F+1))，空间 O(L+W)。\n#   优势：简单；劣势：反复扫描轨迹；适合小词表（空间计入压缩词和结果）。\n# - Trie 活跃集合：时间 O(L+W+T*V+F*M*log(F+1))，空间 O(L+W+V)。\n#   优势：共享前缀状态；劣势：建树占内存，最坏不一定更快；适合前缀重复多的词表。\n\n\ndef build_graph(words: list[str]) -> tuple[list[dict[str, int]], list[list[str]]]:\n    children = [{}]  # 子节点表 child maps，列表下标就是节点编号 node index\n    endings = [[]]  # 终点原词 terminal original words，与节点编号对应\n    for word in words:  # 原词 original word\n        node_index = 0  # 当前节点 current node，从根开始\n        previous_character = None  # 上一个词字符 previous word character\n        for character in word:  # 当前字符 current character\n            if character == previous_character:\n                continue\n            previous_character = character\n            if character not in children[node_index]:\n                children[node_index][character] = len(children)\n                children.append({})\n                endings.append([])\n            node_index = children[node_index][character]\n        endings[node_index].append(word)\n    return children, endings\n\n\ndef find_words(trail: str, words: list[str]) -> list[str]:\n    children, endings = build_graph(words)\n    active_nodes = {0}  # 已可达节点 reachable nodes，根对应空前缀\n    for character in trail:  # 轨迹字符 trail character\n        next_nodes = set()  # 本轮新增节点 newly reachable nodes\n        for node_index in active_nodes:\n            next_index = children[node_index].get(character)\n            if next_index is not None:\n                next_nodes.add(next_index)\n        active_nodes.update(next_nodes)\n    found = set()  # 去重命中词 unique matched words\n    for node_index in active_nodes:\n        found.update(endings[node_index])\n    return sorted(found)\n\n\n# ===== Follow-up 1：重复字母复用 =====\n# 主解已经支持；下面从逐词子序列扫描出发，展示重复段压缩这一改动。\n# 复杂度：时间 O(W*T+L+F*M*log(F+1))，因为逐词扫描并排序；\n# 空间 O(L+W)，因为压缩字符列表及返回词列表；此版本保留词表里的重复项。\n# 大词表可分片后分别调用主解，合并结果；radix tree 可压缩单分支路径。\n\ndef find_words_with_reuse(trail: str, words: list[str]) -> list[str]:\n    matched_words = []  # 命中词列表 matched words，暂不去重\n    for word in words:\n        compressed = []  # 压缩后的字符 compressed characters\n        for character in word:\n            # 🔴 改动1：连续相同字符只保留一个，因为允许无限复用一个轨迹字符。\n            if not compressed or compressed[-1] != character:\n                compressed.append(character)\n        word_index = 0  # 下一个待匹配位置 next unmatched position\n        for character in trail:\n            if word_index == len(compressed):\n                break\n            if character == compressed[word_index]:\n                word_index += 1\n        if word_index == len(compressed):\n            matched_words.append(word)\n    return sorted(matched_words)\n\n\n# ===== Follow-up 2：结果去重 =====\n# 复制前一个逐词版本，仅改变结果容器和添加操作；主解也使用相同集合策略。\n# 复杂度：时间 O(W*T+L+F*M*log(F+1))，因为逐词匹配并排序唯一结果；\n# 空间 O(L+W)，因为压缩列表和唯一词集合；F 在此表示唯一命中词数。\n\ndef find_words_deduplicated(trail: str, words: list[str]) -> list[str]:\n    # 🔴 改动2：结果容器改为集合，避免重复词出现多次。\n    matched_words = set()  # 去重命中词 unique matched words\n    for word in words:\n        compressed = []  # 压缩后的字符 compressed characters\n        for character in word:\n            if not compressed or compressed[-1] != character:\n                compressed.append(character)\n        word_index = 0  # 下一个待匹配位置 next unmatched position\n        for character in trail:\n            if word_index == len(compressed):\n                break\n            if character == compressed[word_index]:\n                word_index += 1\n        if word_index == len(compressed):\n            # 🔴 改动3：用 add 插入集合，重复命中不会增加结果。\n            matched_words.add(word)\n    return sorted(matched_words)\n\n\n# ===== 常见追问 =====\n# 流式轨迹：保留主解的 active_nodes，每收到一个字符执行一次更新，返回新增终点。\n# 复杂度：每字符时间 O(V)，空间 O(L+W+V)，因为扫描活跃节点并持久保存 Trie 状态。\n# 按词频取前 k：终点保存频率，命中后按 (-频率, 原词) 排序取前 k。\n# 复杂度：主解匹配开销之外时间 O(F*M*log(F+1))，空间 O(F)，因为排序命中候选。\n\nif __name__ == '__main__':\n    # 初始化输入 init input\n    sample_trail = 'cxsasert'  # 样例轨迹 sample trail\n    sample_words = ['cat', 'sat']  # 样例词表 sample dictionary\n    # 测试用例 test cases：空输入、边界、重复、顺序与容易误判的合法输入。\n    assert find_words(sample_trail, sample_words) == ['cat', 'sat']\n    assert find_words('gokgle', ['google', 'google']) == ['google']\n    assert find_words('', []) == []\n    assert find_words('', ['', '', 'a']) == ['']\n    assert find_words('a', ['a', 'aa', 'aaaa', 'aba']) == ['a', 'aa', 'aaaa']\n    assert find_words('ab', ['aba', 'abba', 'aabb', 'ba']) == ['aabb']\n    assert find_words('aba', ['abba', 'aba', 'aa', 'bbb']) == ['aa', 'aba', 'abba', 'bbb']\n    assert find_words('A!', ['A!!', 'a', '!A', '']) == ['', 'A!!']\n    assert find_words_with_reuse('a', ['aa', 'aa']) == ['aa', 'aa']\n    assert find_words_deduplicated('a', ['aa', 'aa']) == ['aa']\n\n    # 暴力对拍 brute-force cross-check：枚举非递减匹配位置，相邻不同字母必须前进。\n    from itertools import product\n\n    def brute_matches(trail: str, word: str) -> bool:\n        positions = {(-1, None)}  # 可行末位置及末字符 feasible last positions and characters\n        for character in word:\n            next_positions = set()  # 当前词前缀的可行状态 feasible prefix states\n            for last_index, last_character in positions:\n                for trail_index in range(len(trail)):\n                    if trail[trail_index] != character:\n                        continue\n                    if trail_index > last_index or (\n                        trail_index == last_index and character == last_character\n                    ):\n                        next_positions.add((trail_index, character))\n            positions = next_positions\n        return bool(positions)\n\n    test_words = ['']  # 穷举词表 exhaustive dictionary\n    for length in range(1, 5):\n        test_words.extend(''.join(characters) for characters in product('ab', repeat=length))\n    for length in range(5):\n        for characters in product('ab', repeat=length):\n            test_trail = ''.join(characters)  # 穷举轨迹 exhaustive trail\n            expected = sorted(word for word in test_words if brute_matches(test_trail, word))\n            assert find_words(test_trail, test_words + test_words) == expected\n            assert find_words_deduplicated(test_trail, test_words) == expected\n    print('ok')\n"};
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const SRC = D.code, LINES = SRC.split('\n');
+const HLL = pyHL(SRC);
+const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { RED.add(i); if (/^\s*#/.test(l) && i + 1 < LINES.length && LINES[i + 1].trim()) RED.add(i + 1); } });
+
+/* ---------- 静态部分 ---------- */
+$('lead').innerHTML = D.lead;
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+$('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
+$('whyT').textContent = D.why.title;
+$('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('whyB').innerHTML = D.why.boxes.map(b => '<div class="box ' + (b.win ? 'win' : 'lose') + '"><span class="tag">' + esc(b.tag) + '</span><h3>' + b.title + '</h3><ol>' + b.items.map(x => '<li>' + x + '</li>').join('') + '</ol></div>').join('');
+
+/* 规模滑块：rows 的 expr 是参数的 JS 表达式 */
+const S = D.scale;
+$('scT').textContent = S.title;
+$('scI').innerHTML = (S.intro || []).map(p => '<p>' + p + '</p>').join('');
+const fmt = n => n >= 1e12 ? (n / 1e12).toFixed(1) + ' 万亿' : n >= 1e8 ? (n / 1e8).toFixed(1) + ' 亿' : n >= 1e4 ? (n / 1e4).toFixed(1) + ' 万' : (Math.round(n * 10) / 10).toString();
+$('scS').innerHTML = S.params.map(p => '<div class="sl"><label for="sp_' + p.id + '">' + esc(p.label) + '</label><input id="sp_' + p.id + '" type="range" min="' + p.min + '" max="' + p.max + '" step="' + (p.step || (p.log ? 0.1 : 1)) + '" value="' + p.val + '"><span class="big" id="spv_' + p.id + '"></span></div>').join('');
+const exprs = S.groups.map(g => g.rows.map(r => new Function(...S.params.map(p => p.id), 'const lg=x=>Math.max(1,Math.log2(Math.max(1,x)));return (' + r[1] + ');')));
+function scaleDraw() {
+  const vals = S.params.map(p => { const raw = +$('sp_' + p.id).value; let v = p.log ? Math.round(10 ** raw) : raw; if (p.min_of) v = Math.min(v, vals_tmp[p.min_of] ?? v); vals_tmp[p.id] = v; return v; });
+  S.params.forEach((p, i) => $('spv_' + p.id).textContent = fmt(vals[i]));
+  $('scB').innerHTML = S.groups.map((g, gi) => {
+    const v = g.rows.map((r, ri) => Math.max(0, exprs[gi][ri](...vals))); const mx = Math.max(...v, 1e-9);
+    return '<div class="bars"><h3>' + esc(g.title) + '</h3>' + g.rows.map((r, ri) => '<div class="row"><span>' + esc(r[0]) + '</span><div class="bar ' + (r[2] || '') + '" style="width:' + Math.max(1.5, v[ri] / mx * 100) + '%"></div><span class="v">' + fmt(v[ri]) + esc(g.unit || '') + '</span></div>').join('') + '</div>';
+  }).join('');
+}
+const vals_tmp = {};
+S.params.forEach(p => $('sp_' + p.id).oninput = scaleDraw); scaleDraw();
+$('scN').textContent = S.note || '';
+
+$('opT').textContent = D.ops.title;
+$('opI').innerHTML = (D.ops.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('opH').innerHTML = '<tr>' + D.ops.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>';
+$('opR').innerHTML = D.ops.rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + c + '</b>' : D.ops.code_col === i ? '<code>' + esc(c) + '</code>' : D.ops.cost_col === i ? '<span class="big">' + c + '</span>' : c) + '</td>').join('') + '</tr>').join('');
+
+/* 解法对比：解析代码里的「===== 解法对比 =====」注释 */
+{
+  const a = LINES.findIndex(l => /^# =+ 解法对比/.test(l)); const out = [];
+  if (a >= 0) {
+    let cur = null;
+    for (let i = a + 1; i < LINES.length && LINES[i].startsWith('#') && !/^# =+/.test(LINES[i]); i++) {
+      const l = LINES[i].replace(/^#\s?/, '');
+      if (/^- /.test(l)) { cur = l.slice(2); out.push(cur); } else if (cur !== null) out[out.length - 1] += ' ' + l.trim();
+    }
+  }
+  const KW = /(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/g;
+  const rows = out.map(t => {
+    const ci = t.search(/[：:]/); const name = ci >= 0 ? t.slice(0, ci) : t; const body = ci >= 0 ? t.slice(ci + 1) : '';
+    const fk = body.search(/(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/);
+    const head = (fk >= 0 ? body.slice(0, fk) : body).replace(/[|；;。，,\s]+$/, '');
+    const parts = {}; let m; const re = new RegExp(KW.source, 'g'); const idx = [];
+    while ((m = re.exec(body))) idx.push([m.index, m[1], m.index + m[0].length]);
+    idx.forEach(([i, k, j], n) => { const v = body.slice(j, n + 1 < idx.length ? idx[n + 1][0] : body.length).replace(/[|；;。，,\s]+$/, '').trim(); const key = k === '优势' ? 'a' : k === '劣势' ? 'd' : 'w'; parts[key] = parts[key] ? parts[key] + '；' + v : v; });
+    const spm = head.match(/(额外|辅助)?空间/); const sp = spm ? spm.index : -1;   // 「额外空间」整个算空间列的标签，别把「额外」留在时间列
+    let tm = (sp >= 0 ? head.slice(0, sp) : head).replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim();
+    let spc = sp >= 0 ? head.slice(sp + spm[0].length).replace(/^[\s：:]+/, '').trim() : '';
+    const both = head.match(/时间\s*[\/、和]\s*空间(?:均为|都是|均)?\s*(O\([^)]*\))/);   // 「初始化时间/空间 O(S)，抽样 O(1)」：两列共用 O(S)
+    if (both) { tm = head.replace(both[0], " " + both[1]).replace(/\s+/g, " ").replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim(); spc = both[1]; }
+    if (!parts.w && parts.d) { let k = parts.d.search(/\s*\|\s*/); if (k < 0) k = parts.d.search(/[；;，,]\s*(?=适合|适用|选用)/); if (k >= 0) { parts.w = parts.d.slice(k).replace(/^[\s|；;，,]+/, ''); parts.d = parts.d.slice(0, k).trim(); } }
+    if (!parts.w && parts.a) { const k = parts.a.search(/[；;]\s*(?=适合|适用)/); if (k >= 0) { parts.w = parts.a.slice(k + 1).trim(); parts.a = parts.a.slice(0, k).trim(); } }
+    parts.w = (parts.w || '').replace(/^(适合|适用|选用)(?:于|在)?[：:]?\s*/, '')   // 「适用于…」要连「于」一起去掉.replace(/[|。\s]+$/, '');
+    return [name, tm, spc, parts.a || '', parts.d || '', parts.w || ''];
+  });
+  $('cmpR').innerHTML = rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + esc(c) + '</b>' : i < 3 ? '<span class="big">' + esc(c) + '</span>' : esc(c)) + '</td>').join('') + '</tr>').join('');
+  $('cmpN').innerHTML = D.cmp_note || '';
+}
+
+$('extra').innerHTML = (D.extra || []).map((x, i) => '<section class="band" id="' + x.id + '"' + (i % 2 ? '' : ' style="background:var(--skyp)"') + '><div class="wrap"><h2>' + esc(x.title) + '</h2><div class="extra">' + x.html + '</div></div></section>').join('');
+$('umlB').innerHTML = D.uml.map((u, i) => '<div><h3>' + esc(u.title) + '</h3><div class="mermaid" id="m' + i + '">' + esc(u.src) + '</div></div>').join('');
+$('full').innerHTML = HLL.map((h, i) => RED.has(i) ? '<span class="red">' + h + '\n</span>' : h + '\n').join('');
+const copyTo = (id, text, label) => { $(id).onclick = async () => { try { await navigator.clipboard.writeText(text); $(id).textContent = '已复制'; setTimeout(() => $(id).textContent = label, 1500); } catch (e) { $(id).textContent = '复制失败，请手动选中'; } }; };
+copyTo('copy', SRC, '复制代码'); copyTo('copymd', '```python\n' + SRC + '\n```\n', '复制 Markdown');
+
+/* ---------- 代码面板：显示当前行所在的顶层函数/类 ---------- */
+const blocks = [];
+for (let i = 0; i < LINES.length; i++) {
+  if (/^(def |class |async def |@)/.test(LINES[i]) && !(i > 0 && /^@/.test(LINES[i - 1]))) {
+    let j = i + 1; while (j < LINES.length && (LINES[j] === '' || /^\s/.test(LINES[j]) || /^@/.test(LINES[j - 1]) && /^(def|class)/.test(LINES[j]))) j++;
+    while (j > i + 1 && LINES[j - 1] === '') j--;
+    blocks.push([i, j]);
+  }
+}
+let shown = null;
+function showCode(line) {
+  const idx = line - 1; let b = blocks.find(([s, e]) => idx >= s && idx < e);
+  if (!b) b = [Math.max(0, idx - 12), Math.min(LINES.length, idx + 13)];
+  const key = b.join(',');
+  if (shown !== key) {
+    shown = key;
+    $('code').innerHTML = LINES.slice(b[0], b[1]).map((l, k) => {
+      const n = b[0] + k; const body = HLL[n];
+      return '<span class="ln' + (RED.has(n) ? ' red' : '') + '" data-n="' + (n + 1) + '">' + (body || ' ') + '</span>';
+    }).join('');
+    const hd = LINES.slice(b[0], b[1]).find(l => /^(?:async )?(?:def|class) /.test(l)) || ''; const m = hd.match(/^(?:async )?(?:def|class) (\w+)/); $('fn').textContent = m ? (hd.startsWith('class') ? 'class ' : 'def ') + m[1] + '  ·  第 ' + (b[0] + 1) + '–' + b[1] + ' 行' : '第 ' + (b[0] + 1) + '–' + b[1] + ' 行';
+  }
+  document.querySelectorAll('.codep .ln').forEach(el => el.classList.toggle('hl', +el.dataset.n === line));
+  const hl = document.querySelector('.codep .ln.hl'); if (hl) { const pre = $('code'); pre.scrollTop = Math.max(0, hl.offsetTop - pre.clientHeight / 2); }
+}
+
+/* ---------- 视图渲染器 ---------- */
+const cls = (v, k) => (v.marks && v.marks[k]) || '';
+const hasHi = (v, k) => (v.hi || []).some(h => String(h) === String(k));
+const R = {
+  array(v) {
+    const ptr = {}; for (const [n, i] of Object.entries(v.ptrs || {})) { if (Array.isArray(i)) (ptr[n] = ptr[n] || []).push(...i); else if (i !== null && i !== undefined) (ptr[i] = ptr[i] || []).push(n); }
+    return '<div class="arr">' + v.items.map((x, i) => '<div class="c ' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '"><span class="i">' + esc(v.labels ? v.labels[i] : i) + '</span><div class="v">' + esc(x) + '</div><span class="p">' + esc((ptr[i] || []).join(' ')) + '</span></div>').join('') + (v.items.length ? '' : '<span class="note">空</span>') + '</div>';
+  },
+  grid(v) {
+    const rl = v.rowlab, cl = v.collab;
+    return '<div class="scroll"><table class="grid">' + (cl ? '<tr>' + (rl ? '<th></th>' : '') + cl.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + v.cells.map((row, r) => '<tr>' + (rl ? '<th>' + esc(rl[r]) + '</th>' : '') + row.map((x, c) => '<td><div class="' + cls(v, r + ',' + c) + (hasHi(v, r + ',' + c) ? ' hi' : '') + '">' + esc(x) + '</div></td>').join('') + '</tr>').join('') + '</table></div>';
+  },
+  list(v) {
+    return '<div class="lst' + (v.vertical ? ' vert' : '') + '">' + (v.items.length ? v.items.map((x, i) => '<span class="' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '">' + esc(x) + '</span>').join('') : '<span class="dim">空</span>') + '</div>';
+  },
+  kv(v) {
+    return '<div class="scroll"><table class="kv">' + (v.cols ? '<tr>' + v.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + (v.rows.length ? v.rows.map(r => '<tr class="' + cls(v, r[0]) + (hasHi(v, r[0]) ? ' cur' : '') + '">' + r.map(c => '<td>' + esc(c) + '</td>').join('') + '</tr>').join('') : '<tr><td class="note">空</td></tr>') + '</table></div>';
+  },
+  intervals(v) {
+    const lo = v.lo, hi = v.hi_x, span = Math.max(1e-9, hi - lo), x = t => (t - lo) / span * 100;
+    const rows = {}; v.bars.forEach(b => (rows[b.row ?? b.label] = rows[b.row ?? b.label] || []).push(b));
+    return '<div class="ivs">' + Object.entries(rows).map(([r, bs]) => '<div class="row"><span>' + esc(r) + '</span><div class="lane">' + bs.map(b => '<div class="b ' + (b.cls || '') + '" style="left:' + x(b.s) + '%;width:' + Math.max(1, x(b.e) - x(b.s)) + '%" title="' + esc(b.s + '–' + b.e) + '">' + esc(b.text ?? (b.s + '–' + b.e)) + '</div>').join('') + (v.cursor !== undefined && v.cursor !== null ? '<div class="cursor" style="left:' + x(v.cursor) + '%"></div>' : '') + '</div></div>').join('') + '<div class="axis"><span>' + esc(lo) + '</span><span>' + esc(hi) + '</span></div></div>';
+  },
+  text(v) { return '<div class="txt">' + v.html + '</div>'; },
+  heap(v) { return svgTree(v.items.map((it, i) => ({id: i, label: Array.isArray(it) ? it[0] : it, sub: Array.isArray(it) ? it[1] : '', parent: i ? (i - 1) >> 1 : null})), v, true); },
+  tree(v) { return svgTree(v.nodes, v, false); },
+  graph(v) {
+    const W = 460, H = v.height || 300, n = v.nodes.length, P = {};
+    v.nodes.forEach((nd, i) => { const a = 2 * Math.PI * i / Math.max(1, n) - Math.PI / 2; P[nd.id] = [(nd.x ?? (.5 + .4 * Math.cos(a))) * (W - 70) + 35, (nd.y ?? (.5 + .4 * Math.sin(a))) * (H - 70) + 35]; });
+    let s = '<defs><marker id="ar" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--mute)"/></marker><marker id="arh" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--coral)"/></marker></defs>';
+    for (const e of v.edges) {
+      const [a, b] = [P[e.a], P[e.b]]; if (!a || !b) continue; const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1, r = 22;
+      const x1 = a[0] + dx / L * r, y1 = a[1] + dy / L * r, x2 = b[0] - dx / L * r, y2 = b[1] - dy / L * r;
+      const col = e.cls === 'hi' || e.cls === 'cur' ? 'var(--coral)' : e.cls === 'ok' ? 'var(--good)' : e.cls === 'dim' ? 'var(--line)' : e.cls === 'bad' ? 'var(--coral)' : 'var(--mute)';
+      s += '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" stroke="' + col + '" stroke-width="' + (e.cls && e.cls !== 'dim' ? 4 : 2) + '"' + (e.cls === 'bad' ? ' stroke-dasharray="6 5"' : '') + (v.directed ? ' marker-end="url(#' + (e.cls === 'hi' || e.cls === 'cur' ? 'arh' : 'ar') + ')"' : '') + '/>';
+      if (e.label !== undefined && e.label !== '') s += '<text x="' + ((x1 + x2) / 2 + 4) + '" y="' + ((y1 + y2) / 2 - 4) + '" font-size="12" fill="var(--ink)">' + esc(e.label) + '</text>';
+    }
+    for (const nd of v.nodes) s += node(P[nd.id][0], P[nd.id][1], nd.label ?? nd.id, nd.sub, cls(v, nd.id), hasHi(v, nd.id), 22);
+    return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="图">' + s + '</svg>';
+  },
+};
+function node(x, y, label, sub, c, h, r) {
+  const fill = {cur: 'var(--sun)', ok: 'var(--good)', bad: 'var(--coral)', done: 'var(--sky)', sel: '#a78bfa', dim: 'var(--card)'}[c] || 'var(--card)';
+  const ink = c === 'done' || c === 'ok' || c === 'bad' ? '#fff' : c === 'cur' || c === 'sel' ? '#14142b' : 'var(--ink)';
+  let s = '<circle cx="' + x + '" cy="' + y + '" r="' + r + '" fill="' + fill + '" stroke="' + (h ? 'var(--coral)' : 'var(--line)') + '" stroke-width="' + (h ? 5 : 2) + '"' + (c === 'dim' ? ' opacity=".45"' : '') + '/>';
+  s += '<text x="' + x + '" y="' + (y + (sub !== undefined && sub !== '' ? -2 : 5)) + '" text-anchor="middle" font-size="' + (String(label).length > 4 ? 11 : 15) + '" font-weight="600" fill="' + ink + '">' + esc(String(label).slice(0, 9)) + '</text>';
+  if (sub !== undefined && sub !== '') s += '<text x="' + x + '" y="' + (y + 13) + '" text-anchor="middle" font-size="10" fill="' + ink + '">' + esc(String(sub).slice(0, 10)) + '</text>';
+  return s;
+}
+function svgTree(nodes, v, isHeap) {
+  if (!nodes.length) return '<p class="note">空</p>';
+  const kids = {}, byId = {}; let root = null;
+  nodes.forEach(n => { byId[n.id] = n; if (n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))) root = root ?? n.id; else (kids[n.parent] = kids[n.parent] || []).push(n.id); });
+  const roots = nodes.filter(n => n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))).map(n => n.id);
+  const pos = {}; let leaf = 0, maxd = 0;
+  const lay = (id, d) => { maxd = Math.max(maxd, d); const ks = kids[id] || []; if (!ks.length) { pos[id] = [leaf++, d]; return; } ks.forEach(k => lay(k, d + 1)); pos[id] = [(pos[ks[0]][0] + pos[ks[ks.length - 1]][0]) / 2, d]; };
+  roots.forEach(r => lay(r, 0));
+  const W = 460, rowH = 74, H = (maxd + 1) * rowH + 30, r = 24, X = i => (i + .5) / Math.max(1, leaf) * W, Y = d => 40 + d * rowH;
+  let s = '';
+  nodes.forEach(n => { if (pos[n.parent] && pos[n.id]) s += '<line x1="' + X(pos[n.parent][0]) + '" y1="' + Y(pos[n.parent][1]) + '" x2="' + X(pos[n.id][0]) + '" y2="' + Y(pos[n.id][1]) + '" stroke="var(--line)" stroke-width="3"/>'; });
+  nodes.forEach(n => { const [i, d] = pos[n.id]; s += node(X(i), Y(d), n.label ?? n.id, n.sub, cls(v, n.id), hasHi(v, n.id), r); if (isHeap) s += '<text x="' + (X(i) + r + 2) + '" y="' + (Y(d) - r + 4) + '" font-size="10" fill="var(--mute)">[' + n.id + ']</text>'; });
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="树">' + s + '</svg>';
+}
+
+/* ---------- 先把题目读懂：白话 + 样例输入输出图 + 易读错的规则 + 先问清 ---------- */
+const U = D.understand;
+const drawViews = vs => Object.entries(vs || {}).map(([lab, v]) => '<div class="lab">' + esc(lab) + '</div><div class="vw">' + (typeof v === 'string' ? '<p>' + v + '</p>' : R[v.type](v)) + '</div>').join('');
+if (U) {
+  let h = '<h2>先把题目读懂</h2>' + (U.plain || []).map(p => '<p>' + p + '</p>').join('');
+  (U.examples || []).forEach(ex => {
+    h += '<h3>' + esc(ex.name || '样例') + '</h3><div class="io"><div class="side"><h4>输入</h4>' + drawViews(ex.input) + '</div><div class="arrow" aria-hidden="true">→</div><div class="side"><h4>输出</h4>' + drawViews(ex.output) + '</div></div>' + (ex.why ? '<div class="why">' + ex.why + '</div>' : '');
+  });
+  const I = U.idea || {}; const ol = xs => '<ol>' + xs.map(x => '<li>' + x + '</li>').join('') + '</ol>';
+  if (I.signals || I.derive) h += '<h3>怎么想到这个算法</h3>' + (I.signals ? '<p><b>题目里的信号：</b></p>' + ol(I.signals) : '') + (I.derive ? '<p><b>从手算一步步推到算法：</b></p>' + ol(I.derive) : '');
+  if (I.why) h += '<h3>为什么这个算法能解这道题</h3>' + ol(I.why);
+  if (I.not) h += '<h3>直觉做法为什么不行</h3>' + ol(I.not);
+  if (U.rules && U.rules.length) h += '<h3>容易读错的规则</h3><table class="rules">' + U.rules.map(r => '<tr><td>' + r.rule + '</td><td>' + (r.eg || '') + '</td></tr>').join('') + '</table>';
+  if (U.ask && U.ask.length) h += '<h3>开写前先问清</h3><ol>' + U.ask.map(a => '<li>' + a + '</li>').join('') + '</ol>';
+  h += '<p class="note">下面第一个动画「' + esc((D.scenes.find(s => s.kind === 'read') || {}).name || '读题') + '」不跑代码，像人一样把样例手算一遍；后面的动画才跑真实代码。</p>';
+  $('und').innerHTML = h; $('und').hidden = false;
+  $('card').innerHTML = U.card || ((U.plain || []).map(p => '<p>' + p + '</p>').join(''));
+}
+
+/* ---------- 动画 ---------- */
+let SC = 0, step = -1, timer = null;
+$('scenes').innerHTML = D.scenes.length > 1 ? D.scenes.map((s, i) => '<button data-i="' + i + '" aria-pressed="' + (i === 0) + '">' + esc(s.name) + '</button>').join('') : '';
+$('scenes').onclick = e => { const b = e.target.closest('button'); if (!b) return; stop(); SC = +b.dataset.i; step = -1; document.querySelectorAll('#scenes button').forEach(x => x.setAttribute('aria-pressed', x === b)); build(); render(); };
+function build() {
+  const sc = D.scenes[SC];
+  $('views').className = 'views' + (sc.panels.length > 1 && sc.panels.every(p => !p.wide) && sc.panels.length % 2 === 0 ? ' two-col' : '');
+  $('views').innerHTML = sc.panels.map(p => '<div class="panel' + (p.wide ? ' wide' : '') + '"><h3>' + esc(p.title) + '</h3><div class="vw" id="v_' + p.id + '"></div>' + (p.note ? '<div class="note">' + esc(p.note) + '</div>' : '') + '</div>').join('');
+  shown = null;
+}
+function render() {
+  const sc = D.scenes[SC], F = sc.frames, st = step < 0 ? sc.start || F[0] : F[step];
+  for (const p of sc.panels) { const v = st.views[p.id]; $('v_' + p.id).innerHTML = v ? R[v.type || p.type](v) : '<p class="note">（这一步没用到）</p>'; }
+  const rd = sc.kind === 'read';
+  $('code').hidden = rd; $('card').hidden = !rd; $('codeT').textContent = rd ? '题目卡（读题，不跑代码）' : '正在执行哪一行';
+  if (rd) { $('fn').textContent = '照题意手算样例'; shown = null; } else showCode(st.line);
+  $('say').innerHTML = step < 0 ? (sc.intro || '点「下一步」开始。') : st.say;
+  $('stats').innerHTML = Object.entries(st.stats || {}).map(([k, v]) => '<span>' + esc(k) + ' <b>' + esc(v) + '</b></span>').join('');
+  $('bar').style.width = ((step + 1) / F.length * 100) + '%';
+}
+const go = d => { step = Math.max(-1, Math.min(D.scenes[SC].frames.length - 1, step + d)); render(); if (step === D.scenes[SC].frames.length - 1) stop(); };
+const stop = () => { clearInterval(timer); timer = null; $('play').textContent = '自动播放'; };
+$('next').onclick = () => go(1); $('prev').onclick = () => go(-1);
+$('reset').onclick = () => { stop(); step = -1; render(); };
+$('play').onclick = () => { if (timer) return stop(); if (step === D.scenes[SC].frames.length - 1) step = -1; $('play').textContent = '暂停'; timer = setInterval(() => go(1), +$('speed').value); };
+$('speed').onchange = () => { if (timer) { stop(); $('play').click(); } };
+document.addEventListener('keydown', e => { if (e.target.closest('input,select')) return; if (e.key === 'ArrowRight') go(1); if (e.key === 'ArrowLeft') go(-1); });
+build(); render();
+window.__viz = {scenes: D.scenes.length, frames: D.scenes.map(s => s.frames.length), go, pick: i => $('scenes').querySelectorAll('button')[i]?.click()};
+
+try { mermaid.initialize({startOnLoad: false, theme: matchMedia('(prefers-color-scheme: dark)').matches || document.documentElement.dataset.theme === 'dark' ? 'dark' : 'default'}); mermaid.run({nodes: document.querySelectorAll('.mermaid')}); } catch (e) {}
+}
+</script>
+</body>
+</html>

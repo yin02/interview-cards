@@ -1,0 +1,532 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 21 题 · 统计 1..N 的 Perfect Wake 数</title>
+<meta name="claude:search" content="一个讲解 Perfect Wake 数计数（数位 DP，Count Perfect Wake Numbers up to N，类似 LC 2376 Count Special Integers）的交互动画页：先看为什么「没有山谷」等于「先升后降」，再一步步看 search(position, mask, last, descending, tight) 怎么枚举每一位、mask 去重、下降后禁止上升、tight 贴上界、last=0 表示前导空位，以及 lru_cache 命中。页面对比暴力、数位 DP、枚举全部 9841 个合法数再二分的时间空间，有规模滑块、操作代价表、流程图和类图、完整 Python 代码。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=ZCOOL+KuaiLe&family=Noto+Sans+SC:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0e1020);--ink:light-dark(#14142b,#f1f1fa);--mute:light-dark(#5b5b78,#a9a9c4);
+--sky:light-dark(#2b6fff,#4d86ff);--skyp:light-dark(#e8efff,#161c3a);--coral:light-dark(#ff4f6d,#ff6b85);--sun:#ffc93c;
+--card:light-dark(#f6f7fb,#171a30);--line:light-dark(#dcdff0,#2a2e4c);--good:light-dark(#0f9d6b,#34d399);--code:light-dark(#0f1226,#0a0c1a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Noto Sans SC",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"ZCOOL KuaiLe","Noto Sans SC",sans-serif;font-weight:400;line-height:1.1;margin:0 0 .4em}
+h1{font-size:clamp(32px,5vw,50px)}h2{font-size:clamp(26px,3.4vw,38px)}h3{font-size:22px}
+p{margin:.3em 0 .8em;max-width:70ch}
+.band{padding-block:clamp(28px,4vw,60px);padding-inline:max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.hero{background:var(--sky);color:#fff}
+.hero p{color:#eaf0ff;font-size:17px}
+.hero b{color:var(--sun)}
+pre,.scroll{overflow-x:auto}
+code,pre{font-family:"JetBrains Mono",ui-monospace,monospace}
+nav.scroll{display:flex;gap:8px;flex-wrap:nowrap;margin-top:14px}
+nav.scroll a{flex:none;color:#fff;background:rgba(255,255,255,.16);padding:8px 14px;border-radius:999px;text-decoration:none;font-size:14px}
+/* stage */
+.stage{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.25fr) minmax(0,1.15fr);gap:14px;margin-top:18px}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.codep{grid-column:1/-1}}
+@media(max-width:640px){.stage{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.panel h3{font-size:19px;margin-bottom:8px}
+.tree div{display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:8px;font-size:14px;transition:background .25s}
+.tree .sz{margin-left:auto;font:600 13px "JetBrains Mono",monospace;padding:1px 7px;border-radius:999px;background:var(--card)}
+.tree .cur{background:var(--sun);color:#14142b}
+.tree .inheap .sz{background:var(--sky);color:#fff}
+.tree .gone{opacity:.45;text-decoration:line-through}
+.tree .queued{outline:2px dashed var(--sky)}
+.q{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;min-height:30px}
+.q span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:2px 8px}
+.qlab{font-size:13px;color:var(--mute);margin-top:10px}
+svg text{font-family:"JetBrains Mono",monospace}
+#heap{width:100%;height:300px;display:block}
+.incoming{display:flex;align-items:center;gap:10px;min-height:46px;font-size:15px}
+.chip{font:600 14px "JetBrains Mono",monospace;padding:6px 12px;border-radius:12px;background:var(--coral);color:#fff}
+.chip.ok{background:var(--good)}.chip.no{background:var(--mute)}
+.codep pre{margin:0;background:var(--code);color:#dfe3ff;border-radius:12px;padding:10px 0;font-size:12.5px;line-height:1.55;max-height:430px}
+.codep .ln{display:block;padding:0 12px;white-space:pre}
+.codep .ln.hl{background:rgba(255,201,60,.28);box-shadow:inset 4px 0 0 var(--sun)}
+.codep .cm{color:#8f97c9}
+.say{grid-column:1/-1;display:grid;grid-template-columns:auto minmax(0,1fr);gap:14px;align-items:center}
+.bubble{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px 18px;font-size:17px;position:relative;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.bubble:before{content:"";position:absolute;left:-12px;top:22px;border:8px solid transparent;border-right:12px solid var(--bg)}
+.ctl{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button,select{font:600 16px "Noto Sans SC",sans-serif;min-height:44px;padding:0 18px;border-radius:12px;border:0;background:#fff;color:#14142b;cursor:pointer}
+button.main{background:var(--sun)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--sun);outline-offset:2px}
+.stats{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}
+.stats span{background:rgba(255,255,255,.16);padding:6px 12px;border-radius:10px;font-size:14px}
+.stats b{font:600 16px "JetBrains Mono",monospace;color:var(--sun)}
+.prog{flex:1 1 160px;height:8px;background:rgba(255,255,255,.25);border-radius:9px;overflow:hidden}
+.prog i{display:block;height:100%;background:var(--sun);width:0}
+/* sections */
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}
+@media(max-width:760px){.two{grid-template-columns:minmax(0,1fr)}}
+.box{background:var(--card);border-radius:18px;padding:18px}
+.box.win{box-shadow:inset 0 0 0 3px var(--good)}
+.box.lose{box-shadow:inset 0 0 0 3px var(--coral)}
+.tag{display:inline-block;font-size:13px;font-weight:800;padding:2px 10px;border-radius:999px;color:#fff;background:var(--good);margin-bottom:8px}
+.box.lose .tag{background:var(--coral)}
+ol,ul{padding-left:1.3em;margin:.3em 0}li{margin:.25em 0}
+.bars .row{display:grid;grid-template-columns:7.5em minmax(0,1fr) 9em;gap:10px;align-items:center;margin:8px 0;font-size:15px}
+.bars .bar{height:22px;border-radius:7px;background:var(--sky);transition:width .3s}
+.bars .bar.c{background:var(--coral)}.bars .bar.g{background:var(--good)}
+.bars .v{font:13px "JetBrains Mono",monospace;color:var(--mute);text-align:right}
+.sl{display:grid;grid-template-columns:7.5em minmax(0,1fr) 6em;gap:10px;align-items:center;margin:10px 0}
+input[type=range]{width:100%;accent-color:var(--sky);height:32px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:800}
+td code{font-size:13px;background:var(--card);padding:1px 6px;border-radius:6px}
+.big{font:600 15px "JetBrains Mono",monospace;color:var(--sky)}
+.mermaid{background:var(--card);border-radius:18px;padding:14px;overflow-x:auto}
+.full pre{background:var(--code);color:#dfe3ff;border-radius:14px;padding:16px;font-size:13px;line-height:1.55;max-height:640px}
+.copy{float:right;margin-bottom:8px}
+.note{font-size:13px;color:var(--mute)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:800}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* Python 高亮配色（深色代码底，两种主题都用同一套） */
+pre .kw{color:#c792ea}pre .bi{color:#82aaff}pre .fn{color:#ffcb6b;font-weight:600}pre .ca{color:#89ddff}
+pre .st{color:#c3e88d}pre .nu{color:#f78c6c}pre .dc{color:#f07178}pre .cm{color:#8f97c9;font-style:italic}
+pre .red{display:block;background:rgba(255,80,80,.16);box-shadow:inset 3px 0 #ff5a5a}
+code,pre{font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0}
+.copyrow{display:flex;gap:8px;margin:0 0 10px}
+
+/* ---- 通用视图 ---- */
+.stage{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr)}}
+.views{display:grid;gap:14px;align-content:start}
+.views.two-col{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+@media(max-width:640px){.views.two-col{grid-template-columns:minmax(0,1fr)}}
+.panel.wide{grid-column:1/-1}
+.panel .note{margin-top:6px}
+.vw svg{width:100%;display:block}
+.arr{display:flex;flex-wrap:wrap;gap:6px 4px}
+.arr .c{display:flex;flex-direction:column;align-items:center;min-width:42px}
+.arr .v{min-width:42px;min-height:40px;padding:0 8px;display:grid;place-items:center;border-radius:10px;background:var(--card);border:2px solid var(--line);font:600 15px "JetBrains Mono",monospace;transition:background .2s}
+.arr .i{font:11px "JetBrains Mono",monospace;color:var(--mute)}
+.arr .p{font:600 11px "Noto Sans SC",sans-serif;color:var(--coral);min-height:15px;text-align:center;line-height:1.2}
+.grid{border-collapse:separate;border-spacing:4px;width:auto}
+.grid td,.grid th{padding:0;border:0;text-align:center;font:600 14px "JetBrains Mono",monospace}
+.grid td>div{min-width:38px;height:38px;padding:0 4px;display:grid;place-items:center;border-radius:9px;background:var(--card);border:2px solid var(--line);transition:background .2s}
+.grid th{font:11px "JetBrains Mono",monospace;color:var(--mute);font-weight:400;padding:0 4px}
+.kv{width:100%;font-size:14px}
+.kv td,.kv th{padding:6px 8px}
+.kv td:first-child{font:600 13px "JetBrains Mono",monospace}
+.kv tr.cur td{background:var(--sun);color:#14142b}
+.kv tr.ok td{background:color-mix(in srgb,var(--good) 22%,transparent)}
+.kv tr.bad td{background:color-mix(in srgb,var(--coral) 22%,transparent)}
+.kv tr.dim td{opacity:.45}
+.lst{display:flex;flex-wrap:wrap;gap:6px;min-height:30px}
+.lst span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:3px 9px;border:2px solid transparent}
+.lst.vert{flex-direction:column;align-items:stretch}
+.ivs .row{display:grid;grid-template-columns:6.5em minmax(0,1fr);gap:8px;align-items:center;margin:5px 0;font-size:13px}
+.ivs .lane{position:relative;height:24px;background:var(--card);border-radius:7px}
+.ivs .b{position:absolute;top:2px;bottom:2px;border-radius:6px;background:var(--sky);color:#fff;font:600 11px "JetBrains Mono",monospace;display:grid;place-items:center;overflow:hidden;white-space:nowrap}
+.ivs .cursor{position:absolute;top:-4px;bottom:-4px;width:3px;background:var(--coral);border-radius:2px}
+.ivs .axis{display:flex;justify-content:space-between;font:11px "JetBrains Mono",monospace;color:var(--mute);margin-left:calc(6.5em + 8px)}
+.txt{font-size:15px}
+/* 标记颜色 */
+.cur{--mk:var(--sun)}.ok{--mk:var(--good)}.bad{--mk:var(--coral)}.done{--mk:var(--sky)}.sel{--mk:#a78bfa}
+.arr .cur .v,.arr .ok .v,.arr .bad .v,.arr .done .v,.arr .sel .v,.grid td>div.cur,.grid td>div.ok,.grid td>div.bad,.grid td>div.done,.grid td>div.sel,.lst span.cur,.lst span.ok,.lst span.bad,.lst span.done,.lst span.sel{background:var(--mk);border-color:var(--mk);color:#14142b}
+.arr .done .v,.grid td>div.done,.lst span.done,.ivs .b.done{color:#fff}
+.arr .hi .v,.grid td>div.hi,.lst span.hi{border-color:var(--coral);box-shadow:0 0 0 3px color-mix(in srgb,var(--coral) 35%,transparent)}
+.arr .dim,.grid td>div.dim,.lst span.dim{opacity:.4}
+.ivs .b.ok{background:var(--good)}.ivs .b.bad{background:var(--coral)}.ivs .b.cur{background:var(--sun);color:#14142b}.ivs .b.dim{opacity:.35}.ivs .b.sel{background:#a78bfa}
+.scenes{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.scenes button{background:rgba(255,255,255,.16);color:#fff}
+.scenes button[aria-pressed=true]{background:#fff;color:#14142b}
+.fnname{font:600 12px "JetBrains Mono",monospace;color:var(--mute);margin:-4px 0 6px}
+.extra{max-width:900px}
+.codep pre{position:relative}
+.und{background:var(--bg);color:var(--ink);border-radius:22px;padding:18px 20px;margin:16px 0 18px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.und h2{margin:0 0 8px;font-size:22px}.und h3{margin:16px 0 8px;font-size:17px}
+.und p,.und li{color:var(--ink);font-size:15.5px;line-height:1.7}.und p{margin:4px 0}
+.und .io{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:12px;align-items:center;margin:8px 0}
+.und .io .side{background:var(--card);border-radius:14px;padding:10px 12px;min-width:0}
+.und .io .side h4{margin:0 0 6px;font-size:13px;color:var(--mute);letter-spacing:.04em}
+.und .io .arrow{font-size:28px;font-weight:700;color:var(--sky)}
+.und .io .lab{font-size:12.5px;color:var(--mute);margin:6px 0 2px}
+.und .why{background:color-mix(in srgb,var(--sun) 22%,transparent);border-radius:12px;padding:8px 12px;margin:6px 0 4px}
+.und table.rules{width:100%;border-collapse:collapse;font-size:14.5px}.und table.rules td{border-top:1px solid var(--line);padding:7px 6px;vertical-align:top}
+.und table.rules td:first-child{width:46%;font-weight:600}
+@media(max-width:640px){.und .io{grid-template-columns:minmax(0,1fr)}.und .io .arrow{transform:rotate(90deg);justify-self:center}.und table.rules td{display:block;width:auto!important}}
+.codep .card{background:var(--bg);color:var(--ink);border-radius:12px;padding:12px 14px;font-size:14px;line-height:1.7;max-height:430px;overflow:auto}
+.codep .card p{margin:4px 0;color:var(--ink)}
+.und b,.codep .card b{color:var(--ink);background:color-mix(in srgb,var(--sun) 45%,transparent);padding:0 3px;border-radius:4px}
+td code{overflow-wrap:anywhere;word-break:break-all}
+.kv tr.sel td{background:color-mix(in srgb,#a78bfa 30%,transparent)}
+.kv tr.done td{background:color-mix(in srgb,var(--sky) 25%,transparent)}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<section class="band hero" id="top">
+<div class="wrap">
+<h1 id="h1">第 21 题 · 统计 1..N 的 Perfect Wake 数</h1>
+<p id="lead"></p>
+<div class="und" id="und" hidden></div>
+<nav class="scroll" id="nav"></nav>
+<div class="scenes" id="scenes"></div>
+<div class="stage" id="stage">
+  <div class="views" id="views"></div>
+  <div class="panel codep">
+    <h3 id="codeT">正在执行哪一行</h3>
+    <div class="fnname" id="fn"></div>
+    <pre id="code"></pre>
+    <div class="card" id="card" hidden></div>
+  </div>
+  <div class="say">
+    <svg width="74" height="84" viewBox="0 0 74 84" aria-hidden="true">
+      <ellipse cx="37" cy="80" rx="22" ry="4" fill="rgba(0,0,0,.18)"/>
+      <path d="M14 70 Q37 46 60 70 Z" fill="#ff4f6d"/>
+      <circle cx="37" cy="36" r="24" fill="#ffe1cf"/>
+      <path d="M13 34 Q14 10 37 9 Q61 10 61 34 Q52 22 37 24 Q22 22 13 34Z" fill="#2a2350"/>
+      <path d="M24 8 L30 0 L37 7 L44 0 L50 8 Z" fill="#ffc93c"/>
+      <circle cx="28" cy="38" r="4.5" fill="#2a2350"/><circle cx="46" cy="38" r="4.5" fill="#2a2350"/>
+      <circle cx="29.5" cy="36.5" r="1.6" fill="#fff"/><circle cx="47.5" cy="36.5" r="1.6" fill="#fff"/>
+      <ellipse cx="22" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/><ellipse cx="52" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/>
+      <path d="M32 48 Q37 52 42 48" stroke="#2a2350" stroke-width="2" fill="none" stroke-linecap="round"/>
+    </svg>
+    <div class="bubble" id="say">点「下一步」开始。</div>
+  </div>
+  <div class="ctl">
+    <button id="prev">上一步</button>
+    <button id="next" class="main">下一步</button>
+    <button id="play">自动播放</button>
+    <select id="speed" aria-label="播放速度"><option value="1700">慢</option><option value="1050" selected>中</option><option value="550">快</option></select>
+    <button id="reset">重来</button>
+    <div class="prog" aria-hidden="true"><i id="bar"></i></div>
+    <div class="stats" id="stats"></div>
+  </div>
+</div>
+</div>
+</section>
+
+<section class="band" id="why">
+<div class="wrap">
+<h2 id="whyT"></h2>
+<div id="whyI"></div>
+<div class="two" id="whyB"></div>
+</div>
+</section>
+
+<section class="band" id="scale">
+<div class="wrap">
+<h2 id="scT"></h2>
+<div id="scI"></div>
+<div id="scS"></div>
+<div id="scB"></div>
+<p class="note" id="scN"></p>
+</div>
+</section>
+
+<section class="band" id="ops" style="background:var(--skyp)">
+<div class="wrap">
+<h2 id="opT"></h2>
+<div id="opI"></div>
+<table class="stack"><thead id="opH"></thead><tbody id="opR"></tbody></table>
+</div>
+</section>
+
+<section class="band" id="cmp">
+<div class="wrap">
+<h2>各解法的优势和劣势</h2>
+<p>下表直接取自题解文件里的「解法对比」注释，和代码同一处维护。</p>
+<table class="stack">
+<thead><tr><th>做法</th><th>时间</th><th>空间</th><th>优势</th><th>劣势</th><th>什么时候选</th></tr></thead>
+<tbody id="cmpR"></tbody>
+</table>
+<p class="note" id="cmpN"></p>
+</div>
+</section>
+
+<div id="extra"></div>
+
+<section class="band" id="uml" style="background:var(--card)">
+<div class="wrap">
+<h2>UML 与流程图</h2>
+<div class="two" id="umlB"></div>
+</div>
+</section>
+
+<section class="band full" id="code-all">
+<div class="wrap">
+<h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
+<div class="copyrow"><button class="copy" id="copy">复制代码</button><button class="copy" id="copymd">复制 Markdown</button></div>
+<pre id="full"></pre>
+</div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<script>
+{
+/* 12-14 用户要求「我要高亮的」：Python 语法高亮。整段源码一次切 token（三引号字符串可跨行），再按行拆，
+   这样逐行渲染的代码框和完整代码共用同一套。返回每行一段 HTML。🔴 所在行整行加红底。 */
+function pyHL(src) {
+  const KW = 'False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case';
+  const BI = 'abs all any bool dict enumerate filter float frozenset getattr hasattr heapq int isinstance len list map max min next object print range repr reversed round self set sorted str sum super tuple type zip deque defaultdict Counter bisect_left bisect_right heappush heappop heapify heappushpop heapreplace cls';
+  const kw = new Set(KW.split(' ')), bi = new Set(BI.split(' '));
+  const re = /(#[^\n]*)|([rRbBuUfF]{0,2}(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'))|(@[\w.]+)|\b(\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)\b|([A-Za-z_]\w*)/g;
+  const out = []; let last = 0, m, prevWord = '';
+  const push = (cls, t) => out.push([cls, t]);
+  while ((m = re.exec(src))) {
+    if (m.index > last) push('', src.slice(last, m.index));
+    if (m[1]) push('cm', m[1]);
+    else if (m[2]) push('st', m[2]);
+    else if (m[3]) push('dc', m[3]);
+    else if (m[4]) push('nu', m[4]);
+    else {
+      const w = m[5];
+      if (prevWord === 'def' || prevWord === 'class') push('fn', w);
+      else if (kw.has(w)) push('kw', w);
+      else if (bi.has(w)) push('bi', w);
+      else if (src[re.lastIndex] === '(') push('ca', w);
+      else push('', w);
+      prevWord = w;
+      last = re.lastIndex; continue;
+    }
+    prevWord = '';
+    last = re.lastIndex;
+  }
+  if (last < src.length) push('', src.slice(last));
+  const e = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const lines = [''];
+  for (const [cls, t] of out) {
+    t.split('\n').forEach((piece, i) => {
+      if (i > 0) lines.push('');
+      if (piece) lines[lines.length - 1] += cls ? '<span class="' + cls + '">' + e(piece) + '</span>' : e(piece);
+    });
+  }
+  return lines;
+}
+
+const D = {"sol": "p_wake", "title": "第 21 题 · 统计 1..N 的 Perfect Wake 数", "search": "一个讲解 Perfect Wake 数计数（数位 DP，Count Perfect Wake Numbers up to N，类似 LC 2376 Count Special Integers）的交互动画页：先看为什么「没有山谷」等于「先升后降」，再一步步看 search(position, mask, last, descending, tight) 怎么枚举每一位、mask 去重、下降后禁止上升、tight 贴上界、last=0 表示前导空位，以及 lru_cache 命中。页面对比暴力、数位 DP、枚举全部 9841 个合法数再二分的时间空间，有规模滑块、操作代价表、流程图和类图、完整 Python 代码。", "lead": "骨架一句话：<b>没有山谷 = 先升后降<\/b>（数位互不相同，每一步非升即降，降了再升的拐点就是谷）。所以从高位往低位填数，用 <b>mask<\/b> 管互不相同、<b>descending<\/b> 管单峰、<b>tight<\/b> 管不超过 n、<b>last == 0<\/b> 管前导空位，相同状态用 lru_cache 只算一次。下面的动画跑的是 Codex 写的真实代码，每一步都是执行时记录下来的。", "scenes": [{"name": "读题：手算样例 1", "kind": "read", "intro": "先不看代码，像人一样判断几个数，再把 [1, 20] 一个个数一遍。点「下一步」开始。", "panels": [{"id": "shape", "type": "grid", "title": "把数字的每一位画成柱子（柱高 = 这一位的数字；中间位：红 = 山谷，绿 = 峰顶；其余紫）", "wide": true, "note": "柱顶的格子写着这一位的数字；含 0 时底下那格标红。"}, {"id": "nums", "type": "array", "title": "1..20 逐个看（绿 = 算，红 = 不算，黄 = 正在看）", "wide": true}], "frames": [{"line": 0, "say": "先看清题目：一个正整数叫 <b>Perfect Wake<\/b>，要同时满足三条：① 各位数字<b>互不相同<\/b>；② <b>不含 0<\/b>；③ 中间的数位<b>不能比左右两个邻居都小<\/b>（不能是「山谷」）。先用这个规则判断几个数。", "stats": {"规则": "不同 + 无 0 + 无山谷"}, "views": {"shape": {"type": "grid", "cells": [["3", "", ""], ["", "", "2"], ["", "1", ""]], "hi": [], "marks": {"0,0": "sel", "0,1": "dim", "0,2": "dim", "1,0": "sel", "1,1": "dim", "1,2": "sel", "2,0": "sel", "2,1": "bad", "2,2": "sel"}, "rowlab": ["3", "2", "1"], "collab": ["第 1 位", "第 2 位", "第 3 位"]}, "nums": {"type": "array", "items": ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "dim", "5": "dim", "6": "dim", "7": "dim", "8": "dim", "9": "dim", "10": "dim", "11": "dim", "12": "dim", "13": "dim", "14": "dim", "15": "dim", "16": "dim", "17": "dim", "18": "dim", "19": "dim"}, "ptrs": {}, "labels": [" ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " "]}}}, {"line": 0, "say": "<b>312<\/b>：把每一位画成柱子 3、1、2。中间的 1 比左边 3 小、也比右边 2 小 -> 是<b>山谷<\/b>（红）-> <b>不是<\/b> Perfect Wake。", "stats": {"is_wake(312)": "False"}, "views": {"shape": {"type": "grid", "cells": [["3", "", ""], ["", "", "2"], ["", "1", ""]], "hi": [], "marks": {"0,0": "sel", "0,1": "dim", "0,2": "dim", "1,0": "sel", "1,1": "dim", "1,2": "sel", "2,0": "sel", "2,1": "bad", "2,2": "sel"}, "rowlab": ["3", "2", "1"], "collab": ["第 1 位", "第 2 位", "第 3 位"]}, "nums": {"type": "array", "items": ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "dim", "5": "dim", "6": "dim", "7": "dim", "8": "dim", "9": "dim", "10": "dim", "11": "dim", "12": "dim", "13": "dim", "14": "dim", "15": "dim", "16": "dim", "17": "dim", "18": "dim", "19": "dim"}, "ptrs": {}, "labels": [" ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " "]}}}, {"line": 0, "say": "<b>132<\/b>：柱子 1、3、2。中间的 3 比两边都大，是<b>峰顶<\/b>（绿），不是山谷；数字不重复、没有 0 -> <b>是<\/b>。", "stats": {"is_wake(132)": "True"}, "views": {"shape": {"type": "grid", "cells": [["", "3", ""], ["", "", "2"], ["1", "", ""]], "hi": [], "marks": {"0,0": "dim", "0,1": "ok", "0,2": "dim", "1,0": "dim", "1,1": "ok", "1,2": "sel", "2,0": "sel", "2,1": "ok", "2,2": "sel"}, "rowlab": ["3", "2", "1"], "collab": ["第 1 位", "第 2 位", "第 3 位"]}, "nums": {"type": "array", "items": ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "dim", "5": "dim", "6": "dim", "7": "dim", "8": "dim", "9": "dim", "10": "dim", "11": "dim", "12": "dim", "13": "dim", "14": "dim", "15": "dim", "16": "dim", "17": "dim", "18": "dim", "19": "dim"}, "ptrs": {}, "labels": [" ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " "]}}}, {"line": 0, "say": "再看长一点的 <b>1352<\/b>：1 -> 3 -> 5 上坡，5 -> 2 下坡，像一座山，没有谷 -> <b>是<\/b>。<b>5231<\/b>：5 -> 2 下去、2 -> 3 又上来，2 夹在中间就是谷 -> <b>不是<\/b>。规律：合法数只能<b>先升后降<\/b>。", "stats": {"is_wake(1352)": "True", "is_wake(5231)": "False"}, "views": {"shape": {"type": "grid", "cells": [["", "", "5", ""], ["", "", "", ""], ["", "3", "", ""], ["", "", "", "2"], ["1", "", "", ""]], "hi": [], "marks": {"0,0": "dim", "0,1": "dim", "0,2": "ok", "0,3": "dim", "1,0": "dim", "1,1": "dim", "1,2": "ok", "1,3": "dim", "2,0": "dim", "2,1": "sel", "2,2": "ok", "2,3": "dim", "3,0": "dim", "3,1": "sel", "3,2": "ok", "3,3": "sel", "4,0": "sel", "4,1": "sel", "4,2": "ok", "4,3": "sel"}, "rowlab": ["5", "4", "3", "2", "1"], "collab": ["第 1 位", "第 2 位", "第 3 位", "第 4 位"]}, "nums": {"type": "array", "items": ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "dim", "5": "dim", "6": "dim", "7": "dim", "8": "dim", "9": "dim", "10": "dim", "11": "dim", "12": "dim", "13": "dim", "14": "dim", "15": "dim", "16": "dim", "17": "dim", "18": "dim", "19": "dim"}, "ptrs": {}, "labels": [" ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " "]}}}, {"line": 0, "say": "第二问：数 [1, n] 里有几个。样例 n = <b>20<\/b>。先看 1..9：一位数没有左右邻居，不可能是山谷，没有 0、不重复 -> <b>9 个全算<\/b>（绿）。", "stats": {"已数到": 9, "合法": 9}, "views": {"shape": {"type": "grid", "cells": [["7"], [""], [""], [""], [""], [""], [""]], "hi": [], "marks": {"0,0": "sel", "1,0": "sel", "2,0": "sel", "3,0": "sel", "4,0": "sel", "5,0": "sel", "6,0": "sel"}, "rowlab": ["7", "6", "5", "4", "3", "2", "1"], "collab": ["第 1 位"]}, "nums": {"type": "array", "items": ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20"], "hi": [0, 1, 2, 3, 4, 5, 6, 7, 8], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok", "4": "ok", "5": "ok", "6": "ok", "7": "ok", "8": "ok", "9": "dim", "10": "dim", "11": "dim", "12": "dim", "13": "dim", "14": "dim", "15": "dim", "16": "dim", "17": "dim", "18": "dim", "19": "dim"}, "ptrs": {}, "labels": [" ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " "]}}}, {"line": 0, "say": "<b>10<\/b>：含 0 -> 不算（红）。", "stats": {"已数到": 10, "合法": 9}, "views": {"shape": {"type": "grid", "cells": [["", ""], ["", ""], ["1", "0"]], "hi": [], "marks": {"0,0": "dim", "0,1": "dim", "1,0": "dim", "1,1": "dim", "2,0": "sel", "2,1": "bad"}, "rowlab": ["3", "2", "1"], "collab": ["第 1 位", "第 2 位"]}, "nums": {"type": "array", "items": ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20"], "hi": [9], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok", "4": "ok", "5": "ok", "6": "ok", "7": "ok", "8": "ok", "9": "bad", "10": "dim", "11": "dim", "12": "dim", "13": "dim", "14": "dim", "15": "dim", "16": "dim", "17": "dim", "18": "dim", "19": "dim"}, "ptrs": {}, "labels": [" ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " "]}}}, {"line": 0, "say": "<b>11<\/b>：两个 1 重复 -> 不算。", "stats": {"已数到": 11, "合法": 9}, "views": {"shape": {"type": "grid", "cells": [["", ""], ["", ""], ["1", "1"]], "hi": [], "marks": {"0,0": "dim", "0,1": "dim", "1,0": "dim", "1,1": "dim", "2,0": "sel", "2,1": "sel"}, "rowlab": ["3", "2", "1"], "collab": ["第 1 位", "第 2 位"]}, "nums": {"type": "array", "items": ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20"], "hi": [10], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok", "4": "ok", "5": "ok", "6": "ok", "7": "ok", "8": "ok", "9": "bad", "10": "bad", "11": "dim", "12": "dim", "13": "dim", "14": "dim", "15": "dim", "16": "dim", "17": "dim", "18": "dim", "19": "dim"}, "ptrs": {}, "labels": [" ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " "]}}}, {"line": 0, "say": "<b>12..19<\/b>：两位数只有首尾、没有中间位，不会有山谷；数字不同、没有 0 -> <b>8 个全算<\/b>。", "stats": {"已数到": 19, "合法": 17}, "views": {"shape": {"type": "grid", "cells": [["", "9"], ["", ""], ["", ""], ["", ""], ["", ""], ["", ""], ["", ""], ["", ""], ["1", ""]], "hi": [], "marks": {"0,0": "dim", "0,1": "sel", "1,0": "dim", "1,1": "sel", "2,0": "dim", "2,1": "sel", "3,0": "dim", "3,1": "sel", "4,0": "dim", "4,1": "sel", "5,0": "dim", "5,1": "sel", "6,0": "dim", "6,1": "sel", "7,0": "dim", "7,1": "sel", "8,0": "sel", "8,1": "sel"}, "rowlab": ["9", "8", "7", "6", "5", "4", "3", "2", "1"], "collab": ["第 1 位", "第 2 位"]}, "nums": {"type": "array", "items": ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20"], "hi": [11, 12, 13, 14, 15, 16, 17, 18], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok", "4": "ok", "5": "ok", "6": "ok", "7": "ok", "8": "ok", "9": "bad", "10": "bad", "11": "ok", "12": "ok", "13": "ok", "14": "ok", "15": "ok", "16": "ok", "17": "ok", "18": "ok", "19": "dim"}, "ptrs": {}, "labels": [" ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " "]}}}, {"line": 0, "say": "<b>20<\/b>：含 0 -> 不算。所以 count_wake(20) = 9 + 8 = <b>17<\/b>。", "stats": {"count_wake(20)": 17}, "views": {"shape": {"type": "grid", "cells": [["", ""], ["2", ""], ["", "0"]], "hi": [], "marks": {"0,0": "dim", "0,1": "dim", "1,0": "sel", "1,1": "dim", "2,0": "sel", "2,1": "bad"}, "rowlab": ["3", "2", "1"], "collab": ["第 1 位", "第 2 位"]}, "nums": {"type": "array", "items": ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20"], "hi": [19], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok", "4": "ok", "5": "ok", "6": "ok", "7": "ok", "8": "ok", "9": "bad", "10": "bad", "11": "ok", "12": "ok", "13": "ok", "14": "ok", "15": "ok", "16": "ok", "17": "ok", "18": "ok", "19": "bad"}, "ptrs": {}, "labels": [" ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " "]}}}, {"line": 0, "say": "再验一个：count_wake(<b>100<\/b>)。一位数 9 个；两位数首位 9 种、第二位不能是 0 也不能和首位一样，8 种 -> 72 个；100 含 0。一共 9 + 72 = <b>81<\/b>。", "stats": {"count_wake(100)": 81}, "views": {"shape": {"type": "grid", "cells": [["9", ""], ["", "8"], ["", ""], ["", ""], ["", ""], ["", ""], ["", ""], ["", ""], ["", ""]], "hi": [], "marks": {"0,0": "sel", "0,1": "dim", "1,0": "sel", "1,1": "sel", "2,0": "sel", "2,1": "sel", "3,0": "sel", "3,1": "sel", "4,0": "sel", "4,1": "sel", "5,0": "sel", "5,1": "sel", "6,0": "sel", "6,1": "sel", "7,0": "sel", "7,1": "sel", "8,0": "sel", "8,1": "sel"}, "rowlab": ["9", "8", "7", "6", "5", "4", "3", "2", "1"], "collab": ["第 1 位", "第 2 位"]}, "nums": {"type": "array", "items": ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok", "4": "ok", "5": "ok", "6": "ok", "7": "ok", "8": "ok", "9": "bad", "10": "bad", "11": "ok", "12": "ok", "13": "ok", "14": "ok", "15": "ok", "16": "ok", "17": "ok", "18": "ok", "19": "bad"}, "ptrs": {}, "labels": [" ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " "]}}}, {"line": 0, "say": "手算的套路：一个一个数地判断。可 n 能大到 10^100，不能逐个试。好在合法数只能「先升后降」、最多 9 位：<b>从高位往低位一位一位填<\/b>，记住用过哪些数字、上一位是几、是不是已经开始下降、是不是还贴着 n 的上界——这就是数位 DP。后面的动画看代码怎么填。", "stats": {"答案": "count_wake(20) = 17"}, "views": {"shape": {"type": "grid", "cells": [["", "", "5", ""], ["", "", "", ""], ["", "3", "", ""], ["", "", "", "2"], ["1", "", "", ""]], "hi": [], "marks": {"0,0": "dim", "0,1": "dim", "0,2": "ok", "0,3": "dim", "1,0": "dim", "1,1": "dim", "1,2": "ok", "1,3": "dim", "2,0": "dim", "2,1": "sel", "2,2": "ok", "2,3": "dim", "3,0": "dim", "3,1": "sel", "3,2": "ok", "3,3": "sel", "4,0": "sel", "4,1": "sel", "4,2": "ok", "4,3": "sel"}, "rowlab": ["5", "4", "3", "2", "1"], "collab": ["第 1 位", "第 2 位", "第 3 位", "第 4 位"]}, "nums": {"type": "array", "items": ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok", "4": "ok", "5": "ok", "6": "ok", "7": "ok", "8": "ok", "9": "bad", "10": "bad", "11": "ok", "12": "ok", "13": "ok", "14": "ok", "15": "ok", "16": "ok", "17": "ok", "18": "ok", "19": "bad"}, "ptrs": {}, "labels": [" ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " "]}}}]}, {"name": "主解：count_wake(20) 逐个状态", "intro": "n = 20，答案 17。每个非叶状态看「进入」和「算完」两帧；叶子每组只看前两个和全空那个。", "panels": [{"id": "bound", "type": "array", "title": "digits（n 的各位，黄色是当前 position）"}, {"id": "state", "type": "kv", "title": "当前状态 search(position, mask, last, descending, tight)"}, {"id": "cand", "type": "array", "title": "这一位的候选数字 0..9 各自的结局", "note": "绿色 = 递归下去得到的个数，蓝色 = 缓存命中，紫色 = 0 当空位，红色 = 剪掉（用过 / 会成谷），半透明 = 不能选（超上界 / 已开始不许 0）。"}, {"id": "path", "type": "list", "title": "递归栈（从根到当前状态）", "note": "前缀里 _ 表示前导空位。"}], "frames": [{"line": 62, "say": "n = 20，上界数位 digits = (2, 0)。从最高位开始填：<b>search(0, {}, 0, F, T)<\/b>。last=0 表示「还没开始」，tight=T 表示前缀贴着 n，这一位最多填 <b>2<\/b>。", "stats": {"进入的状态": 1, "缓存命中": 0, "下降剪枝": 0, "重复剪枝": 0}, "views": {"bound": {"type": "array", "items": ["2", "0"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"position": 0}}, "state": {"type": "kv", "rows": [["position", "0"], ["mask（用过的数字）", "{}"], ["last", "0（还没开始）"], ["descending", "False"], ["tight", "True"], ["limit", "2"]], "hi": [], "marks": {}, "cols": ["状态变量", "值"]}, "cand": {"type": "array", "items": ["?", "?", "?", "?", "?", "?", "?", "?", "?", "?"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]}, "path": {"type": "list", "items": ["search(0, {}, 0, F, T)  前缀「·」"], "hi": [0], "marks": {}, "vertical": true}}}, {"line": 62, "say": "进入 <b>search(1, {}, 0, False, False)<\/b>，前缀「_」。前缀已经比 n 小了，tight=F，这一位 0..9 随便试（limit=9）。 last 还是 0：前面全是<b>空位<\/b>，这一位也可以继续空着（选 0），所以位数比 n 少的数也会被数到。", "stats": {"进入的状态": 2, "缓存命中": 0, "下降剪枝": 0, "重复剪枝": 0}, "views": {"bound": {"type": "array", "items": ["2", "0"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {"position": 1}}, "state": {"type": "kv", "rows": [["position", "1"], ["mask（用过的数字）", "{}"], ["last", "0（还没开始）"], ["descending", "False"], ["tight", "False"], ["limit", "9"]], "hi": [], "marks": {}, "cols": ["状态变量", "值"]}, "cand": {"type": "array", "items": ["?", "?", "?", "?", "?", "?", "?", "?", "?", "?"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]}, "path": {"type": "list", "items": ["search(0, {}, 0, F, T)  前缀「·」", "search(1, {}, 0, F, F)  前缀「_」"], "hi": [1], "marks": {}, "vertical": true}}}, {"line": 63, "say": "走到底，但 mask = {}：一个真实数字都没填，这是全空路径，对应的是 0，<b>返回 0<\/b>。终点必须检查 mask != 0，否则会多数一个。", "stats": {"进入的状态": 3, "缓存命中": 0, "下降剪枝": 0, "重复剪枝": 0}, "views": {"bound": {"type": "array", "items": ["2", "0"], "hi": [], "marks": {"0": "done", "1": "done"}, "ptrs": {"position": null}}, "state": {"type": "kv", "rows": [["position", "2"], ["mask（用过的数字）", "{}"], ["last", "0（还没开始）"], ["descending", "False"], ["tight", "False"], ["limit", "-"]], "hi": [], "marks": {}, "cols": ["状态变量", "值"]}, "cand": {"type": "array", "items": ["-", "-", "-", "-", "-", "-", "-", "-", "-", "-"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]}, "path": {"type": "list", "items": ["search(0, {}, 0, F, T)  前缀「·」", "search(1, {}, 0, F, F)  前缀「_」", "search(2, {}, 0, F, F)  前缀「__」"], "hi": [2], "marks": {}, "vertical": true}}}, {"line": 63, "say": "走到底：前缀「_1」就是合法数 <b>1<\/b>（互不相同、无 0、先升后降、&lt;= n），返回 <b>1<\/b>。", "stats": {"进入的状态": 4, "缓存命中": 0, "下降剪枝": 0, "重复剪枝": 0}, "views": {"bound": {"type": "array", "items": ["2", "0"], "hi": [], "marks": {"0": "done", "1": "done"}, "ptrs": {"position": null}}, "state": {"type": "kv", "rows": [["position", "2"], ["mask（用过的数字）", "{1}"], ["last", "1"], ["descending", "False"], ["tight", "False"], ["limit", "-"]], "hi": [], "marks": {}, "cols": ["状态变量", "值"]}, "cand": {"type": "array", "items": ["-", "-", "-", "-", "-", "-", "-", "-", "-", "-"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]}, "path": {"type": "list", "items": ["search(0, {}, 0, F, T)  前缀「·」", "search(1, {}, 0, F, F)  前缀「_」", "search(2, {1}, 1, F, F)  前缀「_1」"], "hi": [2], "marks": {}, "vertical": true}}}, {"line": 63, "say": "走到底：前缀「_2」就是合法数 <b>2<\/b>（互不相同、无 0、先升后降、&lt;= n），返回 <b>1<\/b>。", "stats": {"进入的状态": 5, "缓存命中": 0, "下降剪枝": 0, "重复剪枝": 0}, "views": {"bound": {"type": "array", "items": ["2", "0"], "hi": [], "marks": {"0": "done", "1": "done"}, "ptrs": {"position": null}}, "state": {"type": "kv", "rows": [["position", "2"], ["mask（用过的数字）", "{2}"], ["last", "2"], ["descending", "False"], ["tight", "False"], ["limit", "-"]], "hi": [], "marks": {}, "cols": ["状态变量", "值"]}, "cand": {"type": "array", "items": ["-", "-", "-", "-", "-", "-", "-", "-", "-", "-"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]}, "path": {"type": "list", "items": ["search(0, {}, 0, F, T)  前缀「·」", "search(1, {}, 0, F, F)  前缀「_」", "search(2, {2}, 2, F, F)  前缀「_2」"], "hi": [2], "marks": {}, "vertical": true}}}, {"line": 79, "say": "状态 search(1, {}, 0, False, False)（前缀「_」）算完，返回 <b>9<\/b>。（0 留空位：0；往下递归：1,2,3,4,5,6,7,8,9）", "stats": {"进入的状态": 12, "缓存命中": 0, "下降剪枝": 0, "重复剪枝": 0}, "views": {"bound": {"type": "array", "items": ["2", "0"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {"position": 1}}, "state": {"type": "kv", "rows": [["position", "1"], ["mask（用过的数字）", "{}"], ["last", "0（还没开始）"], ["descending", "False"], ["tight", "False"], ["limit", "9"]], "hi": [], "marks": {}, "cols": ["状态变量", "值"]}, "cand": {"type": "array", "items": ["空位+0", "+1", "+1", "+1", "+1", "+1", "+1", "+1", "+1", "+1"], "hi": [], "marks": {"0": "sel", "1": "ok", "2": "ok", "3": "ok", "4": "ok", "5": "ok", "6": "ok", "7": "ok", "8": "ok", "9": "ok"}, "ptrs": {}, "labels": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]}, "path": {"type": "list", "items": ["search(0, {}, 0, F, T)  前缀「·」", "search(1, {}, 0, F, F)  前缀「_」"], "hi": [1], "marks": {}, "vertical": true}}}, {"line": 62, "say": "进入 <b>search(1, {1}, 1, False, False)<\/b>，前缀「1」。前缀已经比 n 小了，tight=F，这一位 0..9 随便试（limit=9）。", "stats": {"进入的状态": 13, "缓存命中": 0, "下降剪枝": 0, "重复剪枝": 0}, "views": {"bound": {"type": "array", "items": ["2", "0"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {"position": 1}}, "state": {"type": "kv", "rows": [["position", "1"], ["mask（用过的数字）", "{1}"], ["last", "1"], ["descending", "False"], ["tight", "False"], ["limit", "9"]], "hi": [], "marks": {}, "cols": ["状态变量", "值"]}, "cand": {"type": "array", "items": ["?", "?", "?", "?", "?", "?", "?", "?", "?", "?"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]}, "path": {"type": "list", "items": ["search(0, {}, 0, F, T)  前缀「·」", "search(1, {1}, 1, F, F)  前缀「1」"], "hi": [1], "marks": {}, "vertical": true}}}, {"line": 63, "say": "走到底：前缀「12」就是合法数 <b>12<\/b>（互不相同、无 0、先升后降、&lt;= n），返回 <b>1<\/b>。", "stats": {"进入的状态": 14, "缓存命中": 0, "下降剪枝": 0, "重复剪枝": 1}, "views": {"bound": {"type": "array", "items": ["2", "0"], "hi": [], "marks": {"0": "done", "1": "done"}, "ptrs": {"position": null}}, "state": {"type": "kv", "rows": [["position", "2"], ["mask（用过的数字）", "{1,2}"], ["last", "2"], ["descending", "False"], ["tight", "False"], ["limit", "-"]], "hi": [], "marks": {}, "cols": ["状态变量", "值"]}, "cand": {"type": "array", "items": ["-", "-", "-", "-", "-", "-", "-", "-", "-", "-"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]}, "path": {"type": "list", "items": ["search(0, {}, 0, F, T)  前缀「·」", "search(1, {1}, 1, F, F)  前缀「1」", "search(2, {1,2}, 2, F, F)  前缀「12」"], "hi": [2], "marks": {}, "vertical": true}}}, {"line": 63, "say": "走到底：前缀「13」就是合法数 <b>13<\/b>（互不相同、无 0、先升后降、&lt;= n），返回 <b>1<\/b>。", "stats": {"进入的状态": 15, "缓存命中": 0, "下降剪枝": 0, "重复剪枝": 1}, "views": {"bound": {"type": "array", "items": ["2", "0"], "hi": [], "marks": {"0": "done", "1": "done"}, "ptrs": {"position": null}}, "state": {"type": "kv", "rows": [["position", "2"], ["mask（用过的数字）", "{1,3}"], ["last", "3"], ["descending", "False"], ["tight", "False"], ["limit", "-"]], "hi": [], "marks": {}, "cols": ["状态变量", "值"]}, "cand": {"type": "array", "items": ["-", "-", "-", "-", "-", "-", "-", "-", "-", "-"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]}, "path": {"type": "list", "items": ["search(0, {}, 0, F, T)  前缀「·」", "search(1, {1}, 1, F, F)  前缀「1」", "search(2, {1,3}, 3, F, F)  前缀「13」"], "hi": [2], "marks": {}, "vertical": true}}}, {"line": 79, "say": "状态 search(1, {1}, 1, False, False)（前缀「1」）算完，返回 <b>8<\/b>。（往下递归：2,3,4,5,6,7,8,9；用过的数字：1；已开始不许填 0：0）", "stats": {"进入的状态": 21, "缓存命中": 0, "下降剪枝": 0, "重复剪枝": 1}, "views": {"bound": {"type": "array", "items": ["2", "0"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {"position": 1}}, "state": {"type": "kv", "rows": [["position", "1"], ["mask（用过的数字）", "{1}"], ["last", "1"], ["descending", "False"], ["tight", "False"], ["limit", "9"]], "hi": [], "marks": {}, "cols": ["状态变量", "值"]}, "cand": {"type": "array", "items": ["不许0", "用过", "+1", "+1", "+1", "+1", "+1", "+1", "+1", "+1"], "hi": [], "marks": {"0": "dim", "1": "bad", "2": "ok", "3": "ok", "4": "ok", "5": "ok", "6": "ok", "7": "ok", "8": "ok", "9": "ok"}, "ptrs": {}, "labels": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]}, "path": {"type": "list", "items": ["search(0, {}, 0, F, T)  前缀「·」", "search(1, {1}, 1, F, F)  前缀「1」"], "hi": [1], "marks": {}, "vertical": true}}}, {"line": 62, "say": "进入 <b>search(1, {2}, 2, False, True)<\/b>，前缀「2」。tight=T：前面每一位都等于 n 的对应位，这一位最多填 <b>0<\/b>。", "stats": {"进入的状态": 22, "缓存命中": 0, "下降剪枝": 0, "重复剪枝": 1}, "views": {"bound": {"type": "array", "items": ["2", "0"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {"position": 1}}, "state": {"type": "kv", "rows": [["position", "1"], ["mask（用过的数字）", "{2}"], ["last", "2"], ["descending", "False"], ["tight", "True"], ["limit", "0"]], "hi": [], "marks": {}, "cols": ["状态变量", "值"]}, "cand": {"type": "array", "items": ["?", "?", "?", "?", "?", "?", "?", "?", "?", "?"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]}, "path": {"type": "list", "items": ["search(0, {}, 0, F, T)  前缀「·」", "search(1, {2}, 2, F, T)  前缀「2」"], "hi": [1], "marks": {}, "vertical": true}}}, {"line": 79, "say": "状态 search(1, {2}, 2, False, True)（前缀「2」）算完，返回 <b>0<\/b>。（已开始不许填 0：0；超过 limit：1,2,3,4,5,6,7,8,9）", "stats": {"进入的状态": 22, "缓存命中": 0, "下降剪枝": 0, "重复剪枝": 1}, "views": {"bound": {"type": "array", "items": ["2", "0"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {"position": 1}}, "state": {"type": "kv", "rows": [["position", "1"], ["mask（用过的数字）", "{2}"], ["last", "2"], ["descending", "False"], ["tight", "True"], ["limit", "0"]], "hi": [], "marks": {}, "cols": ["状态变量", "值"]}, "cand": {"type": "array", "items": ["不许0", "超上界", "超上界", "超上界", "超上界", "超上界", "超上界", "超上界", "超上界", "超上界"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "dim", "5": "dim", "6": "dim", "7": "dim", "8": "dim", "9": "dim"}, "ptrs": {}, "labels": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]}, "path": {"type": "list", "items": ["search(0, {}, 0, F, T)  前缀「·」", "search(1, {2}, 2, F, T)  前缀「2」"], "hi": [1], "marks": {}, "vertical": true}}}, {"line": 79, "say": "状态 search(0, {}, 0, False, True)（前缀「·」）算完，返回 <b>17<\/b>。（0 留空位：0；往下递归：1,2；超过 limit：3,4,5,6,7,8,9） 这就是 count_wake(20) 的答案。", "stats": {"进入的状态": 22, "缓存命中": 0, "下降剪枝": 0, "重复剪枝": 1}, "views": {"bound": {"type": "array", "items": ["2", "0"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"position": 0}}, "state": {"type": "kv", "rows": [["position", "0"], ["mask（用过的数字）", "{}"], ["last", "0（还没开始）"], ["descending", "False"], ["tight", "True"], ["limit", "2"]], "hi": [], "marks": {}, "cols": ["状态变量", "值"]}, "cand": {"type": "array", "items": ["空位+9", "+8", "+0", "超上界", "超上界", "超上界", "超上界", "超上界", "超上界", "超上界"], "hi": [], "marks": {"0": "sel", "1": "ok", "2": "ok", "3": "dim", "4": "dim", "5": "dim", "6": "dim", "7": "dim", "8": "dim", "9": "dim"}, "ptrs": {}, "labels": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]}, "path": {"type": "list", "items": ["search(0, {}, 0, F, T)  前缀「·」"], "hi": [0], "marks": {}, "vertical": true}}}, {"line": 81, "say": "count_wake(20) 返回 <b>17<\/b>：一位数 9 个 + 12..19 共 8 个；20 含 0、10 含 0、11 重复都不算。这次进入了 22 个状态，n 太小，路径不重叠，没有缓存命中。复杂度不看 n 有多大，看状态数：position ≤ 9、mask 512 种、last 10 种、两个 bool，每个状态试 ≤ 10 个数字，<b>O(B·M·A²)<\/b>。", "stats": {"进入的状态": 22, "缓存命中": 0, "下降剪枝": 0, "重复剪枝": 1}, "views": {"bound": {"type": "array", "items": ["2", "0"], "hi": [], "marks": {"0": "done", "1": "done"}, "ptrs": {"position": null}}, "state": {"type": "kv", "rows": [["position", "2"], ["mask（用过的数字）", "{}"], ["last", "0（还没开始）"], ["descending", "False"], ["tight", "False"], ["limit", "-"]], "hi": [], "marks": {}, "cols": ["状态变量", "值"]}, "cand": {"type": "array", "items": ["-", "-", "-", "-", "-", "-", "-", "-", "-", "-"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]}, "path": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}]}, {"name": "主解：count_wake(1000) 剪枝与缓存", "intro": "n = 1000。状态有 400 多个，这里只看前两层每个状态的结局、前 2 次下降剪枝、前 3 次缓存命中，以及前缀 _2、_21、_3、_32 这几个状态的结局。", "panels": [{"id": "bound", "type": "array", "title": "digits（n 的各位，黄色是当前 position）"}, {"id": "state", "type": "kv", "title": "当前状态 search(position, mask, last, descending, tight)"}, {"id": "cand", "type": "array", "title": "这一位的候选数字 0..9 各自的结局", "note": "绿色 = 递归下去得到的个数，蓝色 = 缓存命中，紫色 = 0 当空位，红色 = 剪掉（用过 / 会成谷），半透明 = 不能选（超上界 / 已开始不许 0）。"}, {"id": "path", "type": "list", "title": "递归栈（从根到当前状态）", "note": "前缀里 _ 表示前导空位。"}], "frames": [{"line": 62, "say": "n = 1000，上界数位 digits = (1, 0, 0, 0)。从最高位开始填：<b>search(0, {}, 0, F, T)<\/b>。last=0 表示「还没开始」，tight=T 表示前缀贴着 n，这一位最多填 <b>1<\/b>。", "stats": {"进入的状态": 1, "缓存命中": 0, "下降剪枝": 0, "重复剪枝": 0}, "views": {"bound": {"type": "array", "items": ["1", "0", "0", "0"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"position": 0}}, "state": {"type": "kv", "rows": [["position", "0"], ["mask（用过的数字）", "{}"], ["last", "0（还没开始）"], ["descending", "False"], ["tight", "True"], ["limit", "1"]], "hi": [], "marks": {}, "cols": ["状态变量", "值"]}, "cand": {"type": "array", "items": ["?", "?", "?", "?", "?", "?", "?", "?", "?", "?"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]}, "path": {"type": "list", "items": ["search(0, {}, 0, F, T)  前缀「·」"], "hi": [0], "marks": {}, "vertical": true}}}, {"line": 76, "say": "前缀「_21」已经在<b>下坡<\/b>（descending=T），再填 <b>3 &gt; last=1<\/b> 就会「降了又升」，拐点 1 成了<b>山谷<\/b>。<b>continue 剪掉<\/b>：没有山谷 = 先升后降，这一行就是在守这个形状。", "stats": {"进入的状态": 162, "缓存命中": 0, "下降剪枝": 1, "重复剪枝": 28}, "views": {"bound": {"type": "array", "items": ["1", "0", "0", "0"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "cur"}, "ptrs": {"position": 3}}, "state": {"type": "kv", "rows": [["position", "3"], ["mask（用过的数字）", "{1,2}"], ["last", "1"], ["descending", "True"], ["tight", "False"], ["limit", "9"]], "hi": [], "marks": {}, "cols": ["状态变量", "值"]}, "cand": {"type": "array", "items": ["不许0", "用过", "用过", "会成谷", "?", "?", "?", "?", "?", "?"], "hi": [], "marks": {"0": "dim", "1": "bad", "2": "bad", "3": "cur"}, "ptrs": {}, "labels": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]}, "path": {"type": "list", "items": ["search(0, {}, 0, F, T)  前缀「·」", "search(1, {}, 0, F, F)  前缀「_」", "search(2, {2}, 2, F, F)  前缀「_2」", "search(3, {1,2}, 1, T, F)  前缀「_21」"], "hi": [3], "marks": {}, "vertical": true}}}, {"line": 76, "say": "前缀「_21」已经在<b>下坡<\/b>（descending=T），再填 <b>4 &gt; last=1<\/b> 就会「降了又升」，拐点 1 成了<b>山谷<\/b>。<b>continue 剪掉<\/b>：没有山谷 = 先升后降，这一行就是在守这个形状。", "stats": {"进入的状态": 162, "缓存命中": 0, "下降剪枝": 2, "重复剪枝": 28}, "views": {"bound": {"type": "array", "items": ["1", "0", "0", "0"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "cur"}, "ptrs": {"position": 3}}, "state": {"type": "kv", "rows": [["position", "3"], ["mask（用过的数字）", "{1,2}"], ["last", "1"], ["descending", "True"], ["tight", "False"], ["limit", "9"]], "hi": [], "marks": {}, "cols": ["状态变量", "值"]}, "cand": {"type": "array", "items": ["不许0", "用过", "用过", "会成谷", "会成谷", "?", "?", "?", "?", "?"], "hi": [], "marks": {"0": "dim", "1": "bad", "2": "bad", "3": "bad", "4": "cur"}, "ptrs": {}, "labels": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]}, "path": {"type": "list", "items": ["search(0, {}, 0, F, T)  前缀「·」", "search(1, {}, 0, F, F)  前缀「_」", "search(2, {2}, 2, F, F)  前缀「_2」", "search(3, {1,2}, 1, T, F)  前缀「_21」"], "hi": [3], "marks": {}, "vertical": true}}}, {"line": 79, "say": "状态 search(3, {1,2}, 1, True, False)（前缀「_21」）算完，返回 <b>0<\/b>。（用过的数字：1,2；会成山谷：3,4,5,6,7,8,9；已开始不许填 0：0）", "stats": {"进入的状态": 162, "缓存命中": 0, "下降剪枝": 7, "重复剪枝": 28}, "views": {"bound": {"type": "array", "items": ["1", "0", "0", "0"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "cur"}, "ptrs": {"position": 3}}, "state": {"type": "kv", "rows": [["position", "3"], ["mask（用过的数字）", "{1,2}"], ["last", "1"], ["descending", "True"], ["tight", "False"], ["limit", "9"]], "hi": [], "marks": {}, "cols": ["状态变量", "值"]}, "cand": {"type": "array", "items": ["不许0", "用过", "用过", "会成谷", "会成谷", "会成谷", "会成谷", "会成谷", "会成谷", "会成谷"], "hi": [], "marks": {"0": "dim", "1": "bad", "2": "bad", "3": "bad", "4": "bad", "5": "bad", "6": "bad", "7": "bad", "8": "bad", "9": "bad"}, "ptrs": {}, "labels": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]}, "path": {"type": "list", "items": ["search(0, {}, 0, F, T)  前缀「·」", "search(1, {}, 0, F, F)  前缀「_」", "search(2, {2}, 2, F, F)  前缀「_2」", "search(3, {1,2}, 1, T, F)  前缀「_21」"], "hi": [3], "marks": {}, "vertical": true}}}, {"line": 79, "say": "状态 search(2, {2}, 2, False, False)（前缀「_2」）算完，返回 <b>49<\/b>。（往下递归：1,3,4,5,6,7,8,9；用过的数字：2；已开始不许填 0：0）", "stats": {"进入的状态": 218, "缓存命中": 0, "下降剪枝": 7, "重复剪枝": 43}, "views": {"bound": {"type": "array", "items": ["1", "0", "0", "0"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {"position": 2}}, "state": {"type": "kv", "rows": [["position", "2"], ["mask（用过的数字）", "{2}"], ["last", "2"], ["descending", "False"], ["tight", "False"], ["limit", "9"]], "hi": [], "marks": {}, "cols": ["状态变量", "值"]}, "cand": {"type": "array", "items": ["不许0", "+0", "用过", "+7", "+7", "+7", "+7", "+7", "+7", "+7"], "hi": [], "marks": {"0": "dim", "1": "ok", "2": "bad", "3": "ok", "4": "ok", "5": "ok", "6": "ok", "7": "ok", "8": "ok", "9": "ok"}, "ptrs": {}, "labels": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]}, "path": {"type": "list", "items": ["search(0, {}, 0, F, T)  前缀「·」", "search(1, {}, 0, F, F)  前缀「_」", "search(2, {2}, 2, F, F)  前缀「_2」"], "hi": [2], "marks": {}, "vertical": true}}}, {"line": 66, "say": "前缀「_32」填 <b>1<\/b>，要进入 search(4, {1,2,3}, 1, True, False)。这个状态<b>之前已经算过<\/b>：前缀「_231」也是用 {1,2,3} 这组数字、以 1 结尾、descending=True 走到这里的。lru_cache 直接返回 <b>1<\/b>，不再递归。返回值只由状态决定，和前缀里数字的具体顺序无关，所以复用是安全的。", "stats": {"进入的状态": 221, "缓存命中": 1, "下降剪枝": 14, "重复剪枝": 45}, "views": {"bound": {"type": "array", "items": ["1", "0", "0", "0"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "cur"}, "ptrs": {"position": 3}}, "state": {"type": "kv", "rows": [["position", "3"], ["mask（用过的数字）", "{2,3}"], ["last", "2"], ["descending", "True"], ["tight", "False"], ["limit", "9"]], "hi": [], "marks": {}, "cols": ["状态变量", "值"]}, "cand": {"type": "array", "items": ["不许0", "命中+1", "?", "?", "?", "?", "?", "?", "?", "?"], "hi": [], "marks": {"0": "dim", "1": "cur"}, "ptrs": {}, "labels": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]}, "path": {"type": "list", "items": ["search(0, {}, 0, F, T)  前缀「·」", "search(1, {}, 0, F, F)  前缀「_」", "search(2, {3}, 3, F, F)  前缀「_3」", "search(3, {2,3}, 2, T, F)  前缀「_32」"], "hi": [3], "marks": {}, "vertical": true}}}, {"line": 79, "say": "状态 search(3, {2,3}, 2, True, False)（前缀「_32」）算完，返回 <b>1<\/b>。（缓存命中：1；用过的数字：2,3；会成山谷：4,5,6,7,8,9；已开始不许填 0：0） 「命中」的那几支没有真的递归：同一个 (position, mask, last, descending, tight) 之前算过，lru_cache 直接给答案。", "stats": {"进入的状态": 221, "缓存命中": 1, "下降剪枝": 20, "重复剪枝": 47}, "views": {"bound": {"type": "array", "items": ["1", "0", "0", "0"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "cur"}, "ptrs": {"position": 3}}, "state": {"type": "kv", "rows": [["position", "3"], ["mask（用过的数字）", "{2,3}"], ["last", "2"], ["descending", "True"], ["tight", "False"], ["limit", "9"]], "hi": [], "marks": {}, "cols": ["状态变量", "值"]}, "cand": {"type": "array", "items": ["不许0", "命中+1", "用过", "用过", "会成谷", "会成谷", "会成谷", "会成谷", "会成谷", "会成谷"], "hi": [], "marks": {"0": "dim", "1": "done", "2": "bad", "3": "bad", "4": "bad", "5": "bad", "6": "bad", "7": "bad", "8": "bad", "9": "bad"}, "ptrs": {}, "labels": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]}, "path": {"type": "list", "items": ["search(0, {}, 0, F, T)  前缀「·」", "search(1, {}, 0, F, F)  前缀「_」", "search(2, {3}, 3, F, F)  前缀「_3」", "search(3, {2,3}, 2, T, F)  前缀「_32」"], "hi": [3], "marks": {}, "vertical": true}}}, {"line": 79, "say": "状态 search(2, {3}, 3, False, False)（前缀「_3」）算完，返回 <b>43<\/b>。（往下递归：1,2,4,5,6,7,8,9；用过的数字：3；已开始不许填 0：0）", "stats": {"进入的状态": 269, "缓存命中": 1, "下降剪枝": 20, "重复剪枝": 60}, "views": {"bound": {"type": "array", "items": ["1", "0", "0", "0"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {"position": 2}}, "state": {"type": "kv", "rows": [["position", "2"], ["mask（用过的数字）", "{3}"], ["last", "3"], ["descending", "False"], ["tight", "False"], ["limit", "9"]], "hi": [], "marks": {}, "cols": ["状态变量", "值"]}, "cand": {"type": "array", "items": ["不许0", "+0", "+1", "用过", "+7", "+7", "+7", "+7", "+7", "+7"], "hi": [], "marks": {"0": "dim", "1": "ok", "2": "ok", "3": "bad", "4": "ok", "5": "ok", "6": "ok", "7": "ok", "8": "ok", "9": "ok"}, "ptrs": {}, "labels": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]}, "path": {"type": "list", "items": ["search(0, {}, 0, F, T)  前缀「·」", "search(1, {}, 0, F, F)  前缀「_」", "search(2, {3}, 3, F, F)  前缀「_3」"], "hi": [2], "marks": {}, "vertical": true}}}, {"line": 66, "say": "前缀「_42」填 <b>1<\/b>，要进入 search(4, {1,2,4}, 1, True, False)。这个状态<b>之前已经算过<\/b>：前缀「_241」也是用 {1,2,4} 这组数字、以 1 结尾、descending=True 走到这里的。lru_cache 直接返回 <b>1<\/b>，不再递归。返回值只由状态决定，和前缀里数字的具体顺序无关，所以复用是安全的。", "stats": {"进入的状态": 272, "缓存命中": 2, "下降剪枝": 27, "重复剪枝": 62}, "views": {"bound": {"type": "array", "items": ["1", "0", "0", "0"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "cur"}, "ptrs": {"position": 3}}, "state": {"type": "kv", "rows": [["position", "3"], ["mask（用过的数字）", "{2,4}"], ["last", "2"], ["descending", "True"], ["tight", "False"], ["limit", "9"]], "hi": [], "marks": {}, "cols": ["状态变量", "值"]}, "cand": {"type": "array", "items": ["不许0", "命中+1", "?", "?", "?", "?", "?", "?", "?", "?"], "hi": [], "marks": {"0": "dim", "1": "cur"}, "ptrs": {}, "labels": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]}, "path": {"type": "list", "items": ["search(0, {}, 0, F, T)  前缀「·」", "search(1, {}, 0, F, F)  前缀「_」", "search(2, {4}, 4, F, F)  前缀「_4」", "search(3, {2,4}, 2, T, F)  前缀「_42」"], "hi": [3], "marks": {}, "vertical": true}}}, {"line": 66, "say": "前缀「_43」填 <b>1<\/b>，要进入 search(4, {1,3,4}, 1, True, False)。这个状态<b>之前已经算过<\/b>：前缀「_341」也是用 {1,3,4} 这组数字、以 1 结尾、descending=True 走到这里的。lru_cache 直接返回 <b>1<\/b>，不再递归。返回值只由状态决定，和前缀里数字的具体顺序无关，所以复用是安全的。", "stats": {"进入的状态": 273, "缓存命中": 3, "下降剪枝": 33, "重复剪枝": 64}, "views": {"bound": {"type": "array", "items": ["1", "0", "0", "0"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "cur"}, "ptrs": {"position": 3}}, "state": {"type": "kv", "rows": [["position", "3"], ["mask（用过的数字）", "{3,4}"], ["last", "3"], ["descending", "True"], ["tight", "False"], ["limit", "9"]], "hi": [], "marks": {}, "cols": ["状态变量", "值"]}, "cand": {"type": "array", "items": ["不许0", "命中+1", "?", "?", "?", "?", "?", "?", "?", "?"], "hi": [], "marks": {"0": "dim", "1": "cur"}, "ptrs": {}, "labels": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]}, "path": {"type": "list", "items": ["search(0, {}, 0, F, T)  前缀「·」", "search(1, {}, 0, F, F)  前缀「_」", "search(2, {4}, 4, F, F)  前缀「_4」", "search(3, {3,4}, 3, T, F)  前缀「_43」"], "hi": [3], "marks": {}, "vertical": true}}}, {"line": 79, "say": "状态 search(1, {}, 0, False, False)（前缀「_」）算完，返回 <b>417<\/b>。（0 留空位：0；往下递归：1,2,3,4,5,6,7,8,9）", "stats": {"进入的状态": 428, "缓存命中": 84, "下降剪枝": 168, "重复剪枝": 162}, "views": {"bound": {"type": "array", "items": ["1", "0", "0", "0"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {"position": 1}}, "state": {"type": "kv", "rows": [["position", "1"], ["mask（用过的数字）", "{}"], ["last", "0（还没开始）"], ["descending", "False"], ["tight", "False"], ["limit", "9"]], "hi": [], "marks": {}, "cols": ["状态变量", "值"]}, "cand": {"type": "array", "items": ["空位+81", "+56", "+49", "+43", "+38", "+34", "+31", "+29", "+28", "+28"], "hi": [], "marks": {"0": "sel", "1": "ok", "2": "ok", "3": "ok", "4": "ok", "5": "ok", "6": "ok", "7": "ok", "8": "ok", "9": "ok"}, "ptrs": {}, "labels": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]}, "path": {"type": "list", "items": ["search(0, {}, 0, F, T)  前缀「·」", "search(1, {}, 0, F, F)  前缀「_」"], "hi": [1], "marks": {}, "vertical": true}}}, {"line": 79, "say": "状态 search(1, {1}, 1, False, True)（前缀「1」）算完，返回 <b>0<\/b>。（已开始不许填 0：0；超过 limit：1,2,3,4,5,6,7,8,9）", "stats": {"进入的状态": 429, "缓存命中": 84, "下降剪枝": 168, "重复剪枝": 162}, "views": {"bound": {"type": "array", "items": ["1", "0", "0", "0"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {"position": 1}}, "state": {"type": "kv", "rows": [["position", "1"], ["mask（用过的数字）", "{1}"], ["last", "1"], ["descending", "False"], ["tight", "True"], ["limit", "0"]], "hi": [], "marks": {}, "cols": ["状态变量", "值"]}, "cand": {"type": "array", "items": ["不许0", "超上界", "超上界", "超上界", "超上界", "超上界", "超上界", "超上界", "超上界", "超上界"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "dim", "5": "dim", "6": "dim", "7": "dim", "8": "dim", "9": "dim"}, "ptrs": {}, "labels": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]}, "path": {"type": "list", "items": ["search(0, {}, 0, F, T)  前缀「·」", "search(1, {1}, 1, F, T)  前缀「1」"], "hi": [1], "marks": {}, "vertical": true}}}, {"line": 79, "say": "状态 search(0, {}, 0, False, True)（前缀「·」）算完，返回 <b>417<\/b>。（0 留空位：0；往下递归：1；超过 limit：2,3,4,5,6,7,8,9） 这就是 count_wake(1000) 的答案。", "stats": {"进入的状态": 429, "缓存命中": 84, "下降剪枝": 168, "重复剪枝": 162}, "views": {"bound": {"type": "array", "items": ["1", "0", "0", "0"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"position": 0}}, "state": {"type": "kv", "rows": [["position", "0"], ["mask（用过的数字）", "{}"], ["last", "0（还没开始）"], ["descending", "False"], ["tight", "True"], ["limit", "1"]], "hi": [], "marks": {}, "cols": ["状态变量", "值"]}, "cand": {"type": "array", "items": ["空位+417", "+0", "超上界", "超上界", "超上界", "超上界", "超上界", "超上界", "超上界", "超上界"], "hi": [], "marks": {"0": "sel", "1": "ok", "2": "dim", "3": "dim", "4": "dim", "5": "dim", "6": "dim", "7": "dim", "8": "dim", "9": "dim"}, "ptrs": {}, "labels": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]}, "path": {"type": "list", "items": ["search(0, {}, 0, F, T)  前缀「·」"], "hi": [0], "marks": {}, "vertical": true}}}, {"line": 81, "say": "count_wake(1000) 返回 <b>417<\/b>（和 1..1000 逐个 is_wake 的结果一致）。一共进入 429 个状态、缓存命中 84 次、下降剪枝 168 次。n 再大也一样：n = 987654321 时只有 1 万出头个状态，因为合法数最多 9 位，上界被截到 987654321。", "stats": {"进入的状态": 429, "缓存命中": 84, "下降剪枝": 168, "重复剪枝": 162}, "views": {"bound": {"type": "array", "items": ["1", "0", "0", "0"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done"}, "ptrs": {"position": null}}, "state": {"type": "kv", "rows": [["position", "4"], ["mask（用过的数字）", "{}"], ["last", "0（还没开始）"], ["descending", "False"], ["tight", "False"], ["limit", "-"]], "hi": [], "marks": {}, "cols": ["状态变量", "值"]}, "cand": {"type": "array", "items": ["-", "-", "-", "-", "-", "-", "-", "-", "-", "-"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]}, "path": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}]}], "why": {"title": "为什么用数位 DP，为什么状态里要有 descending 而不用记上上位", "nav": "为什么这样做", "intro": ["关键一句：<b>题目条件全是「相邻数位」的局部约束 + 互不相同<\/b>。先证明「没有山谷 ⇔ 先升后降」，那么判断下一位能不能放，只需要知道：用过哪些数字（mask）、上一位（last）、是否已经在下坡（descending）、是否还贴着 n（tight）。状态和 n 的大小无关，只和位数有关。", "最自然的做法是从 1 数到 n 逐个 is_wake：n = 10^6 还行，n = 987654321 要十亿次，10^100 根本跑不完。"], "boxes": [{"win": true, "tag": "主解：数位 DP", "title": "状态数和 n 的大小几乎无关", "items": ["合法数最多 9 位（1..9 各用一次），上界截到 987654321，position ≤ 9。", "descending 一旦为真就永远为真（下一位只能更小），所以不用记上上位：「是否已下坡」就够判断会不会成谷。", "last == 0 表示还没开始：0 当空位，不进 mask；开始以后 0 一律不许选。", "时间 O(B·M·A²)：位置 × mask × last 个状态，每个试最多 10 个数字；实际可达只有 1 万出头。"]}, {"win": false, "tag": "最自然的替代：暴力逐个判断", "title": "1..n 每个数跑一遍 is_wake", "items": ["O(n·D)：n = 10^6 约 0.12 s，n = 987654321 要几分钟，10^100 不可能。", "优点：直白、不会写错，题解 main 里拿它对拍 1..3000。", "对拍要到 1000 以上：删掉下降剪枝，count_wake(132) 还是 89，count_wake(1000) 才从 417 变成 585。"]}, {"win": false, "tag": "替代：枚举全部合法数 + 二分", "title": "全集只有 9841 个", "items": ["每个非空数字子集，最大的当峰顶，其余每个数字选左或右：Σ C(9,L)·2^(L−1) = (3^9−1)/2 = 9841。", "DFS 生成全部再排序，之后每个查询 bisect，O(log W)。查询很多时最划算。", "劣势：依赖「全集很小」，规则一变（比如允许重复）全集可能爆炸；数位 DP 加约束只多一个 continue。"]}]}, "scale": {"title": "规模一变，谁先扛不住", "intro": ["左边滑块调上界 n（10 的指数）和查询数 Q。条长是按最坏情况估的基本操作数，每组按最大的那条画满。"], "params": [{"id": "n", "label": "上界 n", "min": 1, "max": 18, "val": 6, "log": true}, {"id": "Q", "label": "查询数 Q", "min": 0, "max": 6, "val": 3, "log": true}], "groups": [{"title": "单次查询（时间）", "unit": " 次", "rows": [["暴力 O(n·D)", "n*Math.ceil(lg(n+1)/lg(10))", "c"], ["数位 DP 上界 O(B·M·A²)", "Math.min(Math.ceil(lg(n+1)/lg(10)),9)*512*81", "g"]]}, {"title": "Q 次查询（时间）", "unit": " 次", "rows": [["每次数位 DP", "Q*Math.min(Math.ceil(lg(n+1)/lg(10)),9)*512*81", ""], ["枚举 9841 个 + 每次二分", "9841*lg(9841)+Q*lg(9841)", "g"]]}, {"title": "空间", "unit": " 格", "rows": [["暴力 O(D)", "Math.ceil(lg(n+1)/lg(10))", "g"], ["数位 DP 缓存上界 O(B·M·A)", "Math.min(Math.ceil(lg(n+1)/lg(10)),9)*512*9", ""], ["枚举全集 O(W)", "9841", ""]]}], "note": "D = n 的位数，B = min(D, 9)，M = 2^9 = 512，A = 9。数位 DP 那条是题解注释里的理论上界；实测 n = 987654321 只进入约 1.15 万个状态，远小于上界。n 很小时暴力反而更少，这也是对拍用暴力的原因。"}, "ops": {"title": "每个操作到底花多少", "intro": ["search 的一个状态 = 「前面已经填好、后面还有几种填法」。下面是一个状态里每种动作的代价。"], "cols": ["操作", "代码", "做了什么", "代价", "动画里在哪"], "code_col": 1, "cost_col": 3, "rows": [["算上限", "limit = digits[position] if tight else 9", "贴着上界就只能到 n 的这一位", "O(1)", "状态表 limit 一行"], ["前导空位", "if digit == 0: if last == 0: ...", "还没开始时 0 = 这一位空着，不进 mask", "O(1) + 一次递归", "候选格紫色「空位」"], ["查重", "if mask & bit: continue", "这个数字用过了", "O(1) 位运算", "候选格红色「用过」"], ["下降剪枝", "if descending and digit > last: continue", "下坡后再升就会出现山谷", "O(1)", "场景 2 红色「会成谷」"], ["递归 / 命中", "search(position + 1, mask | bit, digit, ...)", "没算过就递归，算过直接查缓存", "每个状态只真算一次，之后 O(1) 哈希", "绿色 / 蓝色「命中」"], ["终点", "return int(mask != 0)", "至少填了一个真实数字才算一个数", "O(1)", "叶子帧和全空路径帧"]]}, "cmp_note": "D 是 n 的位数，B = min(D, 9)，M = 2^9，A = 9，P 是枚举时搜索的前缀数，W = 9841 是合法数总数。面试先证明「无谷 = 先升后降」，再给状态和每个 continue 的含义；查询很多时说出「全集只有 9841 个，预处理后二分」，规则会变时说数位 DP 更好扩展。", "extra": [{"id": "proof", "title": "为什么答案一定对（不变量）", "nav": "为什么一定对", "html": "<ol><li><b>无谷 ⇔ 先升后降<\/b>：数位互不相同，相邻两位非升即降。若某处降了之后又升，「降后第一次升」的拐点左右都比它大，就是山谷；反过来先升后降的序列里每个中间位要么在上坡、要么在下坡、要么是峰顶，都不是谷。<\/li><li><b>状态含义（不变量）<\/b>：search(position, mask, last, descending, tight) = 前 position 位已填好（用过的数字恰为 mask、最后一个真实数字是 last、是否已下坡、是否贴着 n 的前缀），把剩下的位填完得到合法数的方法数。每次递归前都检查了：数字没用过（mask）、不是 0（单独拦）、下坡时不升（descending）、不超上界（limit），所以已填部分永远是某个合法数的前缀。<\/li><li><b>一一对应<\/b>：[1, n] 里每个合法数补前导空位到 len(digits) 位后，恰好对应一条根到叶的路径（空位只能在最前面，开始后 0 不许选）；每条返回 1 的路径也对应一个合法数。终点 mask != 0 去掉全空路径（对应 0）。<\/li><li><b>缓存不改答案<\/b>：返回值只由状态决定，和怎么走到这个状态无关，所以相同状态只算一次是安全的。<\/li><li><b>截断<\/b>：合法数最多 9 位，最大是 987654321，所以 n 更大时答案等于 count_wake(987654321) = 9841。<\/li><\/ol>"}, {"id": "pitfalls", "title": "易错现场", "nav": "易错", "html": "<ol><li><b>删掉下降剪枝<\/b>：等于不管山谷。count_wake(1000) 从 417 变成 585，count_wake(987654321) 从 9841 变成 986409；但 count_wake(132) 两边都是 89，小样例发现不了，对拍要到 1000 以上。<\/li><li><b>终点写成 return 1<\/b>：全空路径被多数一个，count_wake(20) 变 18、count_wake(9) 变 10。场景 1 里专门有一帧是这条全空路径。<\/li><li><b>前导空位那支传 tight 而不是 next_tight<\/b>：空着的那一位还贴着上界，count_wake(20) 变 8、count_wake(100) 变 0，正确是 17 / 81。<\/li><li><b>0 不单独拦<\/b>：让 0 落到 bit = 1 &lt;&lt; (0 − 1)，直接 ValueError: negative shift count。<\/li><li><b>题解自己改过的样例<\/b>：count_wake(20) 是 17 不是更大的数，10、11、20 都不合法（题解 🔴 改动12 记录了这次修正）。<\/li><\/ol>"}], "uml": [{"title": "一个状态里怎么试每个数字", "src": "flowchart TD\n  A[search position mask last descending tight] --> B{position == len digits?}\n  B -- 是 --> B1[返回 mask != 0]\n  B -- 否 --> C[limit = tight ? 本位 : 9]\n  C --> D[digit 从 0 到 limit]\n  D --> E{digit == 0?}\n  E -- 是 --> E1{last == 0 还没开始?}\n  E1 -- 是 --> E2[空位: 递归 mask 不变] --> D\n  E1 -- 否 --> D\n  E -- 否 --> F{mask 里有 digit?}\n  F -- 是 --> D\n  F -- 否 --> G{descending 且 digit > last?}\n  G -- 是, 会成谷 --> D\n  G -- 否 --> H[递归 mask 加 digit, descending 或 digit < last] --> D\n  D -- 试完 --> I[返回 total]"}, {"title": "类图：函数和状态", "src": "classDiagram\n  class WakeModule {\n    +is_wake(x) bool\n    +count_wake(n) int\n    +count_wake_strict(n) int\n    +count_wake_range(left, right) int\n    +count_wake_with_sum(n, target_sum, min_digits, max_digits) int\n    +count_wake_huge(n) int\n    +count_wake_many(bounds, workers) list\n  }\n  class SearchState {\n    +position int\n    +mask int 9 位\n    +last int 0 表示未开始\n    +descending bool\n    +tight bool\n  }\n  class LruCache {\n    +state 到 方法数\n  }\n  WakeModule ..> SearchState : count_wake 内部 search\n  SearchState --> LruCache : 每个状态只算一次\n  WakeModule ..> WakeModule : range 用两次前缀相减"}, {"title": "时序图：count_wake(20) 第一层", "src": "sequenceDiagram\n  participant C as count_wake\n  participant S as search\n  C->>S: search 0, 空, 0, F, T\n  S->>S: digit 0 空位, search 1 空 0 F F\n  S-->>S: 9 个一位数\n  S->>S: digit 1, search 1 含1 1 F F\n  S-->>S: 12 到 19 共 8 个\n  S->>S: digit 2, search 1 含2 2 F T\n  S-->>S: 只能填 0 不许, 返回 0\n  S-->>C: 17"}], "understand": {"plain": ["一个正整数叫 <b>Perfect Wake<\/b>：各位数字<b>互不相同<\/b>、<b>不含 0<\/b>、中间的数位<b>不能比左右邻居都小<\/b>（没有「山谷」）。一位数也算。", "先写 <b>is_wake(x)<\/b> 判断一个数，再写 <b>count_wake(n)<\/b> 数 [1, n] 里有几个；n 可以非常大，要用数位 DP。", "邻位规则有一版更严（相邻两位差至少 2），面经只说「要先问清」，sol 把它做成 follow-up。"], "examples": [{"name": "样例 1：判断一个数", "input": {"x = 312": {"type": "grid", "cells": [["3", "", ""], ["", "", "2"], ["", "1", ""]], "hi": [], "marks": {"0,0": "sel", "0,1": "dim", "0,2": "dim", "1,0": "sel", "1,1": "dim", "1,2": "sel", "2,0": "sel", "2,1": "bad", "2,2": "sel"}, "rowlab": ["3", "2", "1"], "collab": ["第 1 位", "第 2 位", "第 3 位"]}, "x = 132": {"type": "grid", "cells": [["", "3", ""], ["", "", "2"], ["1", "", ""]], "hi": [], "marks": {"0,0": "dim", "0,1": "ok", "0,2": "dim", "1,0": "dim", "1,1": "ok", "1,2": "sel", "2,0": "sel", "2,1": "ok", "2,2": "sel"}, "rowlab": ["3", "2", "1"], "collab": ["第 1 位", "第 2 位", "第 3 位"]}}, "output": {"is_wake": {"type": "kv", "rows": [["312", "False（1 是山谷）"], ["132", "True（3 是峰顶）"]], "hi": [], "marks": {"312": "bad", "132": "ok"}, "cols": ["x", "结果"]}}, "why": "312 的中间位 1 比 3 和 2 都小，是山谷；132 的中间位 3 比两边都大，是峰顶，不是谷。"}, {"name": "样例 2：数 [1, 20]", "input": {"n": {"type": "array", "items": ["20"], "hi": [], "marks": {}, "ptrs": {}}}, "output": {"count_wake(20)": {"type": "array", "items": ["17"], "hi": [], "marks": {"0": "ok"}, "ptrs": {}}, "1..20 逐个看（绿 = 算，红 = 不算）": {"type": "array", "items": ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok", "4": "ok", "5": "ok", "6": "ok", "7": "ok", "8": "ok", "9": "bad", "10": "bad", "11": "ok", "12": "ok", "13": "ok", "14": "ok", "15": "ok", "16": "ok", "17": "ok", "18": "ok", "19": "bad"}, "ptrs": {}, "labels": [" ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " "]}}, "why": "1..9 共 9 个，12..19 共 8 个；10、20 含 0，11 重复，不算。9 + 8 = <b>17<\/b>。"}], "rules": [{"rule": "一位数一定算（没有左右邻居）。", "eg": "is_wake(7) -> True；count_wake(9) -> 9。"}, {"rule": "首位、末位永远不算山谷，只看中间位。", "eg": "is_wake(21) -> True；is_wake(152) -> True；is_wake(213) -> False。"}, {"rule": "不含 0、数字不重复。", "eg": "is_wake(10) -> False；is_wake(11) -> False。"}, {"rule": "更严的版本（相邻差至少 2）答案不同，要先问清。", "eg": "count_wake(20) -> 17；count_wake_strict(20) -> 16（12 相邻差 1，被去掉）。"}], "idea": {"signals": ["「数 [1, n] 里有几个满足数位条件的数」+ n 很大：经典<b>数位 DP<\/b>（从高位往低位填，带 tight 标记）。", "「各位互不相同」：要记住用过哪些数字 -> 9 位的 <b>mask<\/b>（2^9 = 512 种）。", "「没有山谷」+ 数字互不相同：每一步不是升就是降，一降不能再升 -> 记<b>上一位<\/b>和<b>是否已经开始下降<\/b>。"], "derive": ["手算时我们逐个数判断，看 312、5231 发现：只要先降后升就会出谷，合法数一定「先升后降」。", "所以从高位往低位填数字时，填 d 之前只要问：d 用过没有（mask）？已经开始下降了吗、d 比上一位大还是小（last、descending）？会不会超过 n（tight）？", "这几样东西决定了「后面还能怎么填」，和前面具体填了什么顺序无关 -> 相同状态的答案可以缓存（lru_cache）。", "最多 9 位不同的非零数字，上界截到 987654321，n 再大也一样。"], "why": ["<b>没山谷 = 先升后降<\/b>：相邻两位不同，若先降后升，降后第一次升的拐点左右都比它大，就是谷；反过来单峰序列的中间位要么在坡上要么是峰顶。", "<b>状态够用<\/b>：下一位能不能放 d，只取决于 mask、last、descending、tight，这几个状态把所有需要的信息都带上了。", "<b>不重不漏<\/b>：每个 [1, n] 里的数对应唯一一条「从高位往低位填」的路径，DP 恰好数一次。", "状态和 trace 的细节见下文「状态为什么是这 5 个」「为什么这样做是对的」。"], "not": ["「以为只能一直升或一直降」：[1, 1000] 里只数到 <b>249<\/b> 个，正确是 417（132 这种先升后降的被漏了，实跑）。", "「忘了山谷规则」：[1, 1000] 里数位不同且无 0 的有 <b>585<\/b> 个，多算了 168 个（实跑）。", "「从 1 数到 n 逐个判断」：答案对，但 n = 10^100 时根本数不完；sol 的数位 DP 秒出 9841。"]}, "ask": ["山谷只看相邻两位吗？严格小于吗？（是，各位不同所以等号碰不到）", "一位数算不算？（算）", "邻位规则有没有更严的一版？（帖子提到过，sol 做成 follow-up：相邻差至少 2）", "n 有多大？n <= 0 返回什么？（可到 10^100，截到 987654321；n <= 0 返回 0）"], "card": "<p><b>题目<\/b>：Perfect Wake Number = 各位不同、不含 0、中间位不比左右都小。先写判断，再数 [1, n] 里有几个。<\/p><p><b>样例<\/b>：is_wake(312) = <b>False<\/b>，is_wake(132) = <b>True<\/b>；count_wake(9) = <b>9<\/b>，count_wake(20) = <b>17<\/b>，count_wake(100) = <b>81<\/b>。<\/p><p>左边先像人一样手算一遍，不看代码。<\/p>"}, "code": "# ===== 题目理解 =====\n# 判断一个正整数是否各位不同、不含 0，而且没有中间数位小于左右邻居。\n# 再统计 [1, n] 内符合条件的整数；一位数也算，端点不检查山谷。\n# 假设：山谷只看相邻数位，使用严格小于；n <= 0 时计数为 0。\n# 假设：更严版本额外要求相邻数位差至少为 2；长度范围为闭区间。\n# ===== 样例答案 =====\n# 输入 is_wake(312) -> False，1 小于两侧；is_wake(132) -> True。\n# 输入 count_wake(9) -> 9；count_wake(20) -> 17。\n# 输入 count_wake(100) -> 81：9 个一位数，加上 9 * 8 个两位数。\n# ===== 核心思路（分步骤）=====\n# 1. 判断函数用集合检查重复与 0，再检查每个中间位置是否为山谷。\n# 2. 不同数位之间只有上升或下降。出现下降后再上升，就一定产生山谷。\n#    因此合法数的走势只能先上升再下降，任一阶段都可以为空。\n# 3. 数位 DP 从高到低选数字，用 mask 记录使用过的 1..9。\n#    last 是上一位，descending 表示已经开始下降，tight 表示仍等于上界前缀。\n# 4. 用 last == 0 表示还没有开始。前导空位不占 mask，不能作为实际数字 0。\n# 5. 已下降时禁止选大于 last 的数字；每个状态缓存一次，末尾排除全空路径。\n# 6. 最多使用 9 个数字，把上界截到 987654321，超大整数也无需转字符串。\n# ===== 代码结构 =====\n# - is_wake(x)：单个整数判断。\n# - count_wake(n)：局部缓存的数位 DP，无图结构，不需要建图函数。\n# - count_wake_strict(n)：额外限制相邻差的数位 DP。\n# - count_wake_range(left, right)：前缀计数相减。\n# - count_wake_with_sum(n, target_sum, min_digits, max_digits)：和与长度限制。\n# - count_wake_huge(n)、count_wake_many(bounds)：超大上界与独立并发查询。\n# ===== 复杂度 =====\n# D 是输入位数，B = min(D, 9)，M = 2^9，A = 9，S 是目标数字和。\n# 判断：时间 O(D)，因为扫描数位；空间 O(D)，因为保存数位及集合。\n# 主解：时间 O(B * M * A^2)，因为位置、mask、last 状态各尝试 A 位。\n# 主解：空间 O(B * M * A)，因为缓存上述状态，递归栈 O(B)。\n# 暴力 O(n * D) vs 主解 O(B * M * A^2)，主解不逐个遍历整数。\n# ===== 解法对比 =====\n# - 暴力判断：时间 O(n * D)，空间 O(D) | 优势：直观 | 劣势：大 n 不可行 | 小范围对拍用。\n# - 数位 DP：时间 O(B * M * A^2)，空间 O(B * M * A) | 优势：支持大上界 | 劣势：状态较多 | 单次计数用。\n# - 枚举合法数后排序：预处理时间 O(P * A + W log W)，空间 O(W + A)，P 为搜索前缀数，W 为合法数数目。\n#   优势：多次查询可二分 O(log W) | 劣势：需要预处理和存储 | 大量查询用。\n\nfrom functools import lru_cache\nfrom concurrent.futures import ThreadPoolExecutor\n\n\ndef is_wake(x: int) -> bool:\n    if x <= 0:\n        return False\n    digits = str(x)  # 数位字符 digit characters\n    if '0' in digits or len(set(digits)) != len(digits):\n        return False\n    for i in range(1, len(digits) - 1):\n        if digits[i] < digits[i - 1] and digits[i] < digits[i + 1]:\n            return False\n    return True\n\n\ndef count_wake(n: int) -> int:\n    if n <= 0:\n        return 0\n    digits = tuple(map(int, str(min(n, 987654321))))  # 截断后的上界 bound digits\n\n    @lru_cache(None)\n    def search(position, mask, last, descending, tight):\n        # 位置 position；已用位集合 mask；上一位 last；下降阶段 descending；上界限制 tight\n        if position == len(digits):\n            return int(mask != 0)\n        limit = digits[position] if tight else 9  # 本位上限 digit limit\n        total = 0  # 当前状态方案数 count for this state\n        for digit in range(limit + 1):  # 候选数位 candidate digit\n            next_tight = tight and digit == limit  # 下一位上界约束 next bound flag\n            if digit == 0:\n                if last == 0:\n                    total += search(position + 1, mask, 0, False, next_tight)\n                continue\n            bit = 1 << (digit - 1)  # 数位对应位 digit bit\n            if mask & bit:\n                continue\n            if descending and digit > last:\n                continue\n            total += search(position + 1, mask | bit, digit,\n                            descending or (last != 0 and digit < last), next_tight)\n        return total\n\n    return search(0, 0, 0, False, True)\n\n\n# ===== Follow-up 1：相邻数位的差至少为 2 =====\n# 复杂度：时间 O(B * M * A^2)，空间 O(B * M * A)，因为状态不变，只增加常数检查。\ndef count_wake_strict(n: int) -> int:\n    if n <= 0:\n        return 0\n    digits = tuple(map(int, str(min(n, 987654321))))  # 上界数位 bound digits\n\n    @lru_cache(None)\n    def search(position, mask, last, descending, tight):\n        # 状态含义同主解 state meanings as above\n        if position == len(digits):\n            return int(mask != 0)\n        limit = digits[position] if tight else 9  # 本位上限 digit limit\n        total = 0  # 合法方案数 valid count\n        for digit in range(limit + 1):  # 候选数字 candidate digit\n            next_tight = tight and digit == limit  # 下一上界标记 next bound flag\n            if digit == 0:\n                if last == 0:\n                    total += search(position + 1, mask, 0, False, next_tight)\n                continue\n            bit = 1 << (digit - 1)  # 数位掩码 digit bit\n            if mask & bit:\n                continue\n            if descending and digit > last:\n                continue\n            # 🔴 改动1：开始后排除相邻差小于 2 的数字，last 已足够，无需新状态。\n            if last != 0 and abs(digit - last) < 2:\n                continue\n            total += search(position + 1, mask | bit, digit,\n                            descending or (last != 0 and digit < last), next_tight)\n        return total\n\n    return search(0, 0, 0, False, True)\n\n\n# ===== Follow-up 2：统计闭区间 [left, right] =====\n# 复杂度：时间 O(B * M * A^2)，空间 O(B * M * A)，因为只调用两次前缀 DP。\ndef count_wake_range(left: int, right: int) -> int:\n    if left > right:\n        return 0\n    # 🔴 改动2：两次前缀相减，去除小于 left 的整数。\n    return count_wake(right) - count_wake(left - 1)\n\n\n# ===== Follow-up 3：数字和为 target_sum，位数处于指定闭区间 =====\n# 假设：“个数在某范围”指整数的数位个数；默认允许 1..9 位。\n# 复杂度：时间 O(B * M * A^2 * (S + 1))，空间 O(B * M * A * (S + 1))，\n# 因为缓存增加当前数字和这一维；长度直接由 mask 的置位数得到，不增状态。\n# 数字和实际由 mask 唯一确定，以上是通用上界；本题也可预计算每个 mask 的和去掉该维。\ndef count_wake_with_sum(n: int, target_sum: int,\n                        min_digits: int = 1, max_digits: int = 9) -> int:\n    # 🔴 改动3：无零且互异时数字和在 1..45，先排除不可能的目标。\n    if n <= 0 or not 1 <= target_sum <= 45 or min_digits > max_digits:\n        return 0\n    digits = tuple(map(int, str(min(n, 987654321))))  # 上界数位 bound digits\n\n    @lru_cache(None)\n    # 🔴 改动4：增加 current_sum 以记录已选数位的和。\n    def search(position, mask, last, descending, tight, current_sum):\n        # 当前和 current_sum；其他状态同主解 other states as above\n        if position == len(digits):\n            # 🔴 改动5：终点同时检查数字和及数位个数，仍然排除空数。\n            return int(mask != 0 and current_sum == target_sum\n                       and min_digits <= mask.bit_count() <= max_digits)\n        limit = digits[position] if tight else 9  # 本位上限 digit limit\n        total = 0  # 合法方案数 valid count\n        for digit in range(limit + 1):  # 候选数位 candidate digit\n            next_tight = tight and digit == limit  # 下一上界标记 next bound flag\n            if digit == 0:\n                if last == 0:\n                    # 🔴 改动6：跳过前导空位时数字和保持不变。\n                    total += search(position + 1, mask, 0, False, next_tight, current_sum)\n                continue\n            bit = 1 << (digit - 1)  # 数位掩码 digit bit\n            if mask & bit:\n                continue\n            if descending and digit > last:\n                continue\n            # 🔴 改动7：全部数字为正，超过目标和后不可能恢复，可直接剪枝。\n            if current_sum + digit > target_sum:\n                continue\n            # 🔴 改动8：选入实际数位时累加数字和。\n            total += search(position + 1, mask | bit, digit,\n                            descending or (last != 0 and digit < last), next_tight,\n                            current_sum + digit)\n        return total\n\n    # 🔴 改动9：初始化数字和为 0。\n    return search(0, 0, 0, False, True, 0)\n\n\n# ===== Follow-up 4：n 大到 10^100 =====\n# 复杂度：首次时间 O(B * M * A^2)，空间 O(B * M * A)，因为最多处理 9 位。\n# 对超大上界缓存后时间、额外空间 O(1)，因为同一个总数只计算一次。\n# 这里沿用整数比较的面试模型；超大整数输入本身的存储由调用者承担。\n@lru_cache(None)\ndef _all_wake_count() -> int:\n    return count_wake(987654321)\n\n\ndef count_wake_huge(n: int) -> int:\n    # 🔴 改动10：大于最大互异非零整数的查询，直接复用全部合法数的计数。\n    if n >= 987654321:\n        return _all_wake_count()\n    return count_wake(n)\n\n\n# ===== Follow-up 5：多线程独立查询 =====\n# Q 是查询数，T 是工作线程数。\n# 复杂度：总工作时间 O(Q * B * M * A^2)，空间 O(T * B * M * A + Q)，\n# 因为最多 T 个局部 DP 缓存同时活跃，并保留 Q 个结果；CPython 的 GIL 下不保证加速。\ndef count_wake_many(bounds, workers: int = 4):\n    # 🔴 改动11：各查询调用独立的局部缓存，避免共享可变 DP 状态。\n    with ThreadPoolExecutor(max_workers=workers) as executor:\n        return list(executor.map(count_wake, bounds))\n\n\nif __name__ == '__main__':\n    # 初始化输入 init input\n    upper_bound = 100  # 查询上界 query upper bound\n    assert count_wake(upper_bound) == 81\n\n    # 测试用例 test cases：空范围、单数位、重复、零、山谷、合法峰值。\n    assert not is_wake(0)\n    assert not is_wake(-123)\n    assert is_wake(7)\n    assert not is_wake(11)\n    assert not is_wake(101)\n    assert not is_wake(312)\n    assert is_wake(132)\n    assert is_wake(987654321)\n    assert count_wake(-1) == 0\n    assert count_wake(0) == 0\n    assert count_wake(9) == 9\n    # 🔴 改动12：修正样例计数，10、11、20 均无效，只有 9 + 8 = 17 个。\n    assert count_wake(20) == 17\n    assert count_wake_range(20, 10) == 0\n    assert count_wake_range(-20, 9) == 9\n\n    # 对每个小上界做暴力前缀对拍 exhaustive prefix comparison。\n    expected = 0  # 暴力累计答案 brute-force running count\n    strict_expected = 0  # 严格版累计答案 strict running count\n    for number in range(1, 3001):  # 待检查整数 candidate integer\n        expected += int(is_wake(number))\n        characters = str(number)  # 数位字符 digit characters\n        strict_expected += int(is_wake(number) and all(\n            abs(int(characters[i]) - int(characters[i - 1])) >= 2\n            for i in range(1, len(characters))))\n        if number <= 150 or number % 137 == 0 or number == 3000:\n            assert count_wake(number) == expected\n            assert count_wake_strict(number) == strict_expected\n\n    for target in range(0, 18):  # 目标和 target sum\n        for minimum, maximum in [(1, 9), (2, 2), (3, 3), (4, 2)]:\n            expected_sum = sum(  # 暴力目标和答案 brute-force sum count\n                is_wake(number) and sum(map(int, str(number))) == target\n                and minimum <= len(str(number)) <= maximum\n                for number in range(1, 501))\n            assert count_wake_with_sum(500, target, minimum, maximum) == expected_sum\n\n    assert count_wake_with_sum(100, 46) == 0\n    assert count_wake_range(100, 500) == sum(is_wake(number) for number in range(100, 501))\n    # 每个非空数字子集：最大数作峰值，其他数字各选峰值左侧或右侧，唯一决定顺序。\n    # 总数为 sum(C(9, length) * 2^(length-1)) = (3^9 - 1) / 2。\n    assert count_wake(987654321) == (3 ** 9 - 1) // 2\n    assert count_wake(10 ** 100) == 9841\n    assert count_wake_huge(10 ** 100) == 9841\n    assert count_wake_huge(100) == 81\n    assert count_wake_many([0, 9, 20, 100]) == [0, 9, 17, 81]\n    print('ok')\n"};
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const SRC = D.code, LINES = SRC.split('\n');
+const HLL = pyHL(SRC);
+const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { RED.add(i); if (/^\s*#/.test(l) && i + 1 < LINES.length && LINES[i + 1].trim()) RED.add(i + 1); } });
+
+/* ---------- 静态部分 ---------- */
+$('lead').innerHTML = D.lead;
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+$('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
+$('whyT').textContent = D.why.title;
+$('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('whyB').innerHTML = D.why.boxes.map(b => '<div class="box ' + (b.win ? 'win' : 'lose') + '"><span class="tag">' + esc(b.tag) + '</span><h3>' + b.title + '</h3><ol>' + b.items.map(x => '<li>' + x + '</li>').join('') + '</ol></div>').join('');
+
+/* 规模滑块：rows 的 expr 是参数的 JS 表达式 */
+const S = D.scale;
+$('scT').textContent = S.title;
+$('scI').innerHTML = (S.intro || []).map(p => '<p>' + p + '</p>').join('');
+const fmt = n => n >= 1e12 ? (n / 1e12).toFixed(1) + ' 万亿' : n >= 1e8 ? (n / 1e8).toFixed(1) + ' 亿' : n >= 1e4 ? (n / 1e4).toFixed(1) + ' 万' : (Math.round(n * 10) / 10).toString();
+$('scS').innerHTML = S.params.map(p => '<div class="sl"><label for="sp_' + p.id + '">' + esc(p.label) + '</label><input id="sp_' + p.id + '" type="range" min="' + p.min + '" max="' + p.max + '" step="' + (p.step || (p.log ? 0.1 : 1)) + '" value="' + p.val + '"><span class="big" id="spv_' + p.id + '"></span></div>').join('');
+const exprs = S.groups.map(g => g.rows.map(r => new Function(...S.params.map(p => p.id), 'const lg=x=>Math.max(1,Math.log2(Math.max(1,x)));return (' + r[1] + ');')));
+function scaleDraw() {
+  const vals = S.params.map(p => { const raw = +$('sp_' + p.id).value; let v = p.log ? Math.round(10 ** raw) : raw; if (p.min_of) v = Math.min(v, vals_tmp[p.min_of] ?? v); vals_tmp[p.id] = v; return v; });
+  S.params.forEach((p, i) => $('spv_' + p.id).textContent = fmt(vals[i]));
+  $('scB').innerHTML = S.groups.map((g, gi) => {
+    const v = g.rows.map((r, ri) => Math.max(0, exprs[gi][ri](...vals))); const mx = Math.max(...v, 1e-9);
+    return '<div class="bars"><h3>' + esc(g.title) + '</h3>' + g.rows.map((r, ri) => '<div class="row"><span>' + esc(r[0]) + '</span><div class="bar ' + (r[2] || '') + '" style="width:' + Math.max(1.5, v[ri] / mx * 100) + '%"></div><span class="v">' + fmt(v[ri]) + esc(g.unit || '') + '</span></div>').join('') + '</div>';
+  }).join('');
+}
+const vals_tmp = {};
+S.params.forEach(p => $('sp_' + p.id).oninput = scaleDraw); scaleDraw();
+$('scN').textContent = S.note || '';
+
+$('opT').textContent = D.ops.title;
+$('opI').innerHTML = (D.ops.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('opH').innerHTML = '<tr>' + D.ops.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>';
+$('opR').innerHTML = D.ops.rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + c + '</b>' : D.ops.code_col === i ? '<code>' + esc(c) + '</code>' : D.ops.cost_col === i ? '<span class="big">' + c + '</span>' : c) + '</td>').join('') + '</tr>').join('');
+
+/* 解法对比：解析代码里的「===== 解法对比 =====」注释 */
+{
+  const a = LINES.findIndex(l => /^# =+ 解法对比/.test(l)); const out = [];
+  if (a >= 0) {
+    let cur = null;
+    for (let i = a + 1; i < LINES.length && LINES[i].startsWith('#') && !/^# =+/.test(LINES[i]); i++) {
+      const l = LINES[i].replace(/^#\s?/, '');
+      if (/^- /.test(l)) { cur = l.slice(2); out.push(cur); } else if (cur !== null) out[out.length - 1] += ' ' + l.trim();
+    }
+  }
+  const KW = /(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/g;
+  const rows = out.map(t => {
+    const ci = t.search(/[：:]/); const name = ci >= 0 ? t.slice(0, ci) : t; const body = ci >= 0 ? t.slice(ci + 1) : '';
+    const fk = body.search(/(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/);
+    const head = (fk >= 0 ? body.slice(0, fk) : body).replace(/[|；;。，,\s]+$/, '');
+    const parts = {}; let m; const re = new RegExp(KW.source, 'g'); const idx = [];
+    while ((m = re.exec(body))) idx.push([m.index, m[1], m.index + m[0].length]);
+    idx.forEach(([i, k, j], n) => { const v = body.slice(j, n + 1 < idx.length ? idx[n + 1][0] : body.length).replace(/[|；;。，,\s]+$/, '').trim(); const key = k === '优势' ? 'a' : k === '劣势' ? 'd' : 'w'; parts[key] = parts[key] ? parts[key] + '；' + v : v; });
+    const spm = head.match(/(额外|辅助)?空间/); const sp = spm ? spm.index : -1;   // 「额外空间」整个算空间列的标签，别把「额外」留在时间列
+    let tm = (sp >= 0 ? head.slice(0, sp) : head).replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim();
+    let spc = sp >= 0 ? head.slice(sp + spm[0].length).replace(/^[\s：:]+/, '').trim() : '';
+    const both = head.match(/时间\s*[\/、和]\s*空间(?:均为|都是|均)?\s*(O\([^)]*\))/);   // 「初始化时间/空间 O(S)，抽样 O(1)」：两列共用 O(S)
+    if (both) { tm = head.replace(both[0], " " + both[1]).replace(/\s+/g, " ").replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim(); spc = both[1]; }
+    if (!parts.w && parts.d) { let k = parts.d.search(/\s*\|\s*/); if (k < 0) k = parts.d.search(/[；;，,]\s*(?=适合|适用|选用)/); if (k >= 0) { parts.w = parts.d.slice(k).replace(/^[\s|；;，,]+/, ''); parts.d = parts.d.slice(0, k).trim(); } }
+    if (!parts.w && parts.a) { const k = parts.a.search(/[；;]\s*(?=适合|适用)/); if (k >= 0) { parts.w = parts.a.slice(k + 1).trim(); parts.a = parts.a.slice(0, k).trim(); } }
+    parts.w = (parts.w || '').replace(/^(适合|适用|选用)(?:于|在)?[：:]?\s*/, '')   // 「适用于…」要连「于」一起去掉.replace(/[|。\s]+$/, '');
+    return [name, tm, spc, parts.a || '', parts.d || '', parts.w || ''];
+  });
+  $('cmpR').innerHTML = rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + esc(c) + '</b>' : i < 3 ? '<span class="big">' + esc(c) + '</span>' : esc(c)) + '</td>').join('') + '</tr>').join('');
+  $('cmpN').innerHTML = D.cmp_note || '';
+}
+
+$('extra').innerHTML = (D.extra || []).map((x, i) => '<section class="band" id="' + x.id + '"' + (i % 2 ? '' : ' style="background:var(--skyp)"') + '><div class="wrap"><h2>' + esc(x.title) + '</h2><div class="extra">' + x.html + '</div></div></section>').join('');
+$('umlB').innerHTML = D.uml.map((u, i) => '<div><h3>' + esc(u.title) + '</h3><div class="mermaid" id="m' + i + '">' + esc(u.src) + '</div></div>').join('');
+$('full').innerHTML = HLL.map((h, i) => RED.has(i) ? '<span class="red">' + h + '\n</span>' : h + '\n').join('');
+const copyTo = (id, text, label) => { $(id).onclick = async () => { try { await navigator.clipboard.writeText(text); $(id).textContent = '已复制'; setTimeout(() => $(id).textContent = label, 1500); } catch (e) { $(id).textContent = '复制失败，请手动选中'; } }; };
+copyTo('copy', SRC, '复制代码'); copyTo('copymd', '```python\n' + SRC + '\n```\n', '复制 Markdown');
+
+/* ---------- 代码面板：显示当前行所在的顶层函数/类 ---------- */
+const blocks = [];
+for (let i = 0; i < LINES.length; i++) {
+  if (/^(def |class |async def |@)/.test(LINES[i]) && !(i > 0 && /^@/.test(LINES[i - 1]))) {
+    let j = i + 1; while (j < LINES.length && (LINES[j] === '' || /^\s/.test(LINES[j]) || /^@/.test(LINES[j - 1]) && /^(def|class)/.test(LINES[j]))) j++;
+    while (j > i + 1 && LINES[j - 1] === '') j--;
+    blocks.push([i, j]);
+  }
+}
+let shown = null;
+function showCode(line) {
+  const idx = line - 1; let b = blocks.find(([s, e]) => idx >= s && idx < e);
+  if (!b) b = [Math.max(0, idx - 12), Math.min(LINES.length, idx + 13)];
+  const key = b.join(',');
+  if (shown !== key) {
+    shown = key;
+    $('code').innerHTML = LINES.slice(b[0], b[1]).map((l, k) => {
+      const n = b[0] + k; const body = HLL[n];
+      return '<span class="ln' + (RED.has(n) ? ' red' : '') + '" data-n="' + (n + 1) + '">' + (body || ' ') + '</span>';
+    }).join('');
+    const hd = LINES.slice(b[0], b[1]).find(l => /^(?:async )?(?:def|class) /.test(l)) || ''; const m = hd.match(/^(?:async )?(?:def|class) (\w+)/); $('fn').textContent = m ? (hd.startsWith('class') ? 'class ' : 'def ') + m[1] + '  ·  第 ' + (b[0] + 1) + '–' + b[1] + ' 行' : '第 ' + (b[0] + 1) + '–' + b[1] + ' 行';
+  }
+  document.querySelectorAll('.codep .ln').forEach(el => el.classList.toggle('hl', +el.dataset.n === line));
+  const hl = document.querySelector('.codep .ln.hl'); if (hl) { const pre = $('code'); pre.scrollTop = Math.max(0, hl.offsetTop - pre.clientHeight / 2); }
+}
+
+/* ---------- 视图渲染器 ---------- */
+const cls = (v, k) => (v.marks && v.marks[k]) || '';
+const hasHi = (v, k) => (v.hi || []).some(h => String(h) === String(k));
+const R = {
+  array(v) {
+    const ptr = {}; for (const [n, i] of Object.entries(v.ptrs || {})) { if (Array.isArray(i)) (ptr[n] = ptr[n] || []).push(...i); else if (i !== null && i !== undefined) (ptr[i] = ptr[i] || []).push(n); }
+    return '<div class="arr">' + v.items.map((x, i) => '<div class="c ' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '"><span class="i">' + esc(v.labels ? v.labels[i] : i) + '</span><div class="v">' + esc(x) + '</div><span class="p">' + esc((ptr[i] || []).join(' ')) + '</span></div>').join('') + (v.items.length ? '' : '<span class="note">空</span>') + '</div>';
+  },
+  grid(v) {
+    const rl = v.rowlab, cl = v.collab;
+    return '<div class="scroll"><table class="grid">' + (cl ? '<tr>' + (rl ? '<th></th>' : '') + cl.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + v.cells.map((row, r) => '<tr>' + (rl ? '<th>' + esc(rl[r]) + '</th>' : '') + row.map((x, c) => '<td><div class="' + cls(v, r + ',' + c) + (hasHi(v, r + ',' + c) ? ' hi' : '') + '">' + esc(x) + '</div></td>').join('') + '</tr>').join('') + '</table></div>';
+  },
+  list(v) {
+    return '<div class="lst' + (v.vertical ? ' vert' : '') + '">' + (v.items.length ? v.items.map((x, i) => '<span class="' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '">' + esc(x) + '</span>').join('') : '<span class="dim">空</span>') + '</div>';
+  },
+  kv(v) {
+    return '<div class="scroll"><table class="kv">' + (v.cols ? '<tr>' + v.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + (v.rows.length ? v.rows.map(r => '<tr class="' + cls(v, r[0]) + (hasHi(v, r[0]) ? ' cur' : '') + '">' + r.map(c => '<td>' + esc(c) + '</td>').join('') + '</tr>').join('') : '<tr><td class="note">空</td></tr>') + '</table></div>';
+  },
+  intervals(v) {
+    const lo = v.lo, hi = v.hi_x, span = Math.max(1e-9, hi - lo), x = t => (t - lo) / span * 100;
+    const rows = {}; v.bars.forEach(b => (rows[b.row ?? b.label] = rows[b.row ?? b.label] || []).push(b));
+    return '<div class="ivs">' + Object.entries(rows).map(([r, bs]) => '<div class="row"><span>' + esc(r) + '</span><div class="lane">' + bs.map(b => '<div class="b ' + (b.cls || '') + '" style="left:' + x(b.s) + '%;width:' + Math.max(1, x(b.e) - x(b.s)) + '%" title="' + esc(b.s + '–' + b.e) + '">' + esc(b.text ?? (b.s + '–' + b.e)) + '</div>').join('') + (v.cursor !== undefined && v.cursor !== null ? '<div class="cursor" style="left:' + x(v.cursor) + '%"></div>' : '') + '</div></div>').join('') + '<div class="axis"><span>' + esc(lo) + '</span><span>' + esc(hi) + '</span></div></div>';
+  },
+  text(v) { return '<div class="txt">' + v.html + '</div>'; },
+  heap(v) { return svgTree(v.items.map((it, i) => ({id: i, label: Array.isArray(it) ? it[0] : it, sub: Array.isArray(it) ? it[1] : '', parent: i ? (i - 1) >> 1 : null})), v, true); },
+  tree(v) { return svgTree(v.nodes, v, false); },
+  graph(v) {
+    const W = 460, H = v.height || 300, n = v.nodes.length, P = {};
+    v.nodes.forEach((nd, i) => { const a = 2 * Math.PI * i / Math.max(1, n) - Math.PI / 2; P[nd.id] = [(nd.x ?? (.5 + .4 * Math.cos(a))) * (W - 70) + 35, (nd.y ?? (.5 + .4 * Math.sin(a))) * (H - 70) + 35]; });
+    let s = '<defs><marker id="ar" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--mute)"/></marker><marker id="arh" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--coral)"/></marker></defs>';
+    for (const e of v.edges) {
+      const [a, b] = [P[e.a], P[e.b]]; if (!a || !b) continue; const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1, r = 22;
+      const x1 = a[0] + dx / L * r, y1 = a[1] + dy / L * r, x2 = b[0] - dx / L * r, y2 = b[1] - dy / L * r;
+      const col = e.cls === 'hi' || e.cls === 'cur' ? 'var(--coral)' : e.cls === 'ok' ? 'var(--good)' : e.cls === 'dim' ? 'var(--line)' : e.cls === 'bad' ? 'var(--coral)' : 'var(--mute)';
+      s += '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" stroke="' + col + '" stroke-width="' + (e.cls && e.cls !== 'dim' ? 4 : 2) + '"' + (e.cls === 'bad' ? ' stroke-dasharray="6 5"' : '') + (v.directed ? ' marker-end="url(#' + (e.cls === 'hi' || e.cls === 'cur' ? 'arh' : 'ar') + ')"' : '') + '/>';
+      if (e.label !== undefined && e.label !== '') s += '<text x="' + ((x1 + x2) / 2 + 4) + '" y="' + ((y1 + y2) / 2 - 4) + '" font-size="12" fill="var(--ink)">' + esc(e.label) + '</text>';
+    }
+    for (const nd of v.nodes) s += node(P[nd.id][0], P[nd.id][1], nd.label ?? nd.id, nd.sub, cls(v, nd.id), hasHi(v, nd.id), 22);
+    return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="图">' + s + '</svg>';
+  },
+};
+function node(x, y, label, sub, c, h, r) {
+  const fill = {cur: 'var(--sun)', ok: 'var(--good)', bad: 'var(--coral)', done: 'var(--sky)', sel: '#a78bfa', dim: 'var(--card)'}[c] || 'var(--card)';
+  const ink = c === 'done' || c === 'ok' || c === 'bad' ? '#fff' : c === 'cur' || c === 'sel' ? '#14142b' : 'var(--ink)';
+  let s = '<circle cx="' + x + '" cy="' + y + '" r="' + r + '" fill="' + fill + '" stroke="' + (h ? 'var(--coral)' : 'var(--line)') + '" stroke-width="' + (h ? 5 : 2) + '"' + (c === 'dim' ? ' opacity=".45"' : '') + '/>';
+  s += '<text x="' + x + '" y="' + (y + (sub !== undefined && sub !== '' ? -2 : 5)) + '" text-anchor="middle" font-size="' + (String(label).length > 4 ? 11 : 15) + '" font-weight="600" fill="' + ink + '">' + esc(String(label).slice(0, 9)) + '</text>';
+  if (sub !== undefined && sub !== '') s += '<text x="' + x + '" y="' + (y + 13) + '" text-anchor="middle" font-size="10" fill="' + ink + '">' + esc(String(sub).slice(0, 10)) + '</text>';
+  return s;
+}
+function svgTree(nodes, v, isHeap) {
+  if (!nodes.length) return '<p class="note">空</p>';
+  const kids = {}, byId = {}; let root = null;
+  nodes.forEach(n => { byId[n.id] = n; if (n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))) root = root ?? n.id; else (kids[n.parent] = kids[n.parent] || []).push(n.id); });
+  const roots = nodes.filter(n => n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))).map(n => n.id);
+  const pos = {}; let leaf = 0, maxd = 0;
+  const lay = (id, d) => { maxd = Math.max(maxd, d); const ks = kids[id] || []; if (!ks.length) { pos[id] = [leaf++, d]; return; } ks.forEach(k => lay(k, d + 1)); pos[id] = [(pos[ks[0]][0] + pos[ks[ks.length - 1]][0]) / 2, d]; };
+  roots.forEach(r => lay(r, 0));
+  const W = 460, rowH = 74, H = (maxd + 1) * rowH + 30, r = 24, X = i => (i + .5) / Math.max(1, leaf) * W, Y = d => 40 + d * rowH;
+  let s = '';
+  nodes.forEach(n => { if (pos[n.parent] && pos[n.id]) s += '<line x1="' + X(pos[n.parent][0]) + '" y1="' + Y(pos[n.parent][1]) + '" x2="' + X(pos[n.id][0]) + '" y2="' + Y(pos[n.id][1]) + '" stroke="var(--line)" stroke-width="3"/>'; });
+  nodes.forEach(n => { const [i, d] = pos[n.id]; s += node(X(i), Y(d), n.label ?? n.id, n.sub, cls(v, n.id), hasHi(v, n.id), r); if (isHeap) s += '<text x="' + (X(i) + r + 2) + '" y="' + (Y(d) - r + 4) + '" font-size="10" fill="var(--mute)">[' + n.id + ']</text>'; });
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="树">' + s + '</svg>';
+}
+
+/* ---------- 先把题目读懂：白话 + 样例输入输出图 + 易读错的规则 + 先问清 ---------- */
+const U = D.understand;
+const drawViews = vs => Object.entries(vs || {}).map(([lab, v]) => '<div class="lab">' + esc(lab) + '</div><div class="vw">' + (typeof v === 'string' ? '<p>' + v + '</p>' : R[v.type](v)) + '</div>').join('');
+if (U) {
+  let h = '<h2>先把题目读懂</h2>' + (U.plain || []).map(p => '<p>' + p + '</p>').join('');
+  (U.examples || []).forEach(ex => {
+    h += '<h3>' + esc(ex.name || '样例') + '</h3><div class="io"><div class="side"><h4>输入</h4>' + drawViews(ex.input) + '</div><div class="arrow" aria-hidden="true">→</div><div class="side"><h4>输出</h4>' + drawViews(ex.output) + '</div></div>' + (ex.why ? '<div class="why">' + ex.why + '</div>' : '');
+  });
+  const I = U.idea || {}; const ol = xs => '<ol>' + xs.map(x => '<li>' + x + '</li>').join('') + '</ol>';
+  if (I.signals || I.derive) h += '<h3>怎么想到这个算法</h3>' + (I.signals ? '<p><b>题目里的信号：</b></p>' + ol(I.signals) : '') + (I.derive ? '<p><b>从手算一步步推到算法：</b></p>' + ol(I.derive) : '');
+  if (I.why) h += '<h3>为什么这个算法能解这道题</h3>' + ol(I.why);
+  if (I.not) h += '<h3>直觉做法为什么不行</h3>' + ol(I.not);
+  if (U.rules && U.rules.length) h += '<h3>容易读错的规则</h3><table class="rules">' + U.rules.map(r => '<tr><td>' + r.rule + '</td><td>' + (r.eg || '') + '</td></tr>').join('') + '</table>';
+  if (U.ask && U.ask.length) h += '<h3>开写前先问清</h3><ol>' + U.ask.map(a => '<li>' + a + '</li>').join('') + '</ol>';
+  h += '<p class="note">下面第一个动画「' + esc((D.scenes.find(s => s.kind === 'read') || {}).name || '读题') + '」不跑代码，像人一样把样例手算一遍；后面的动画才跑真实代码。</p>';
+  $('und').innerHTML = h; $('und').hidden = false;
+  $('card').innerHTML = U.card || ((U.plain || []).map(p => '<p>' + p + '</p>').join(''));
+}
+
+/* ---------- 动画 ---------- */
+let SC = 0, step = -1, timer = null;
+$('scenes').innerHTML = D.scenes.length > 1 ? D.scenes.map((s, i) => '<button data-i="' + i + '" aria-pressed="' + (i === 0) + '">' + esc(s.name) + '</button>').join('') : '';
+$('scenes').onclick = e => { const b = e.target.closest('button'); if (!b) return; stop(); SC = +b.dataset.i; step = -1; document.querySelectorAll('#scenes button').forEach(x => x.setAttribute('aria-pressed', x === b)); build(); render(); };
+function build() {
+  const sc = D.scenes[SC];
+  $('views').className = 'views' + (sc.panels.length > 1 && sc.panels.every(p => !p.wide) && sc.panels.length % 2 === 0 ? ' two-col' : '');
+  $('views').innerHTML = sc.panels.map(p => '<div class="panel' + (p.wide ? ' wide' : '') + '"><h3>' + esc(p.title) + '</h3><div class="vw" id="v_' + p.id + '"></div>' + (p.note ? '<div class="note">' + esc(p.note) + '</div>' : '') + '</div>').join('');
+  shown = null;
+}
+function render() {
+  const sc = D.scenes[SC], F = sc.frames, st = step < 0 ? sc.start || F[0] : F[step];
+  for (const p of sc.panels) { const v = st.views[p.id]; $('v_' + p.id).innerHTML = v ? R[v.type || p.type](v) : '<p class="note">（这一步没用到）</p>'; }
+  const rd = sc.kind === 'read';
+  $('code').hidden = rd; $('card').hidden = !rd; $('codeT').textContent = rd ? '题目卡（读题，不跑代码）' : '正在执行哪一行';
+  if (rd) { $('fn').textContent = '照题意手算样例'; shown = null; } else showCode(st.line);
+  $('say').innerHTML = step < 0 ? (sc.intro || '点「下一步」开始。') : st.say;
+  $('stats').innerHTML = Object.entries(st.stats || {}).map(([k, v]) => '<span>' + esc(k) + ' <b>' + esc(v) + '</b></span>').join('');
+  $('bar').style.width = ((step + 1) / F.length * 100) + '%';
+}
+const go = d => { step = Math.max(-1, Math.min(D.scenes[SC].frames.length - 1, step + d)); render(); if (step === D.scenes[SC].frames.length - 1) stop(); };
+const stop = () => { clearInterval(timer); timer = null; $('play').textContent = '自动播放'; };
+$('next').onclick = () => go(1); $('prev').onclick = () => go(-1);
+$('reset').onclick = () => { stop(); step = -1; render(); };
+$('play').onclick = () => { if (timer) return stop(); if (step === D.scenes[SC].frames.length - 1) step = -1; $('play').textContent = '暂停'; timer = setInterval(() => go(1), +$('speed').value); };
+$('speed').onchange = () => { if (timer) { stop(); $('play').click(); } };
+document.addEventListener('keydown', e => { if (e.target.closest('input,select')) return; if (e.key === 'ArrowRight') go(1); if (e.key === 'ArrowLeft') go(-1); });
+build(); render();
+window.__viz = {scenes: D.scenes.length, frames: D.scenes.map(s => s.frames.length), go, pick: i => $('scenes').querySelectorAll('button')[i]?.click()};
+
+try { mermaid.initialize({startOnLoad: false, theme: matchMedia('(prefers-color-scheme: dark)').matches || document.documentElement.dataset.theme === 'dark' ? 'dark' : 'default'}); mermaid.run({nodes: document.querySelectorAll('.mermaid')}); } catch (e) {}
+}
+</script>
+</body>
+</html>

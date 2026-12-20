@@ -1,0 +1,532 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 24 题 · 广告服务：取最高分且不能连续重复</title>
+<meta name="claude:search" content="一个讲解 Ad Service（InsertAd / GetAd，返回最高分广告、不能连续两次同一个、发出后分数减一）的交互动画页：看小根堆存负分怎么当大根堆用、上一次发出的广告怎么扣在堆外再放回；再看最近 k 次不重复的冷却队列，以及删除和改分用版本号懒删除。对比朴素扫描、弹两次再放回、平衡 BST，有规模滑块、操作代价表、UML 和完整代码。相近 LC 767 Reorganize String、LC 358。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=ZCOOL+KuaiLe&family=Noto+Sans+SC:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0e1020);--ink:light-dark(#14142b,#f1f1fa);--mute:light-dark(#5b5b78,#a9a9c4);
+--sky:light-dark(#2b6fff,#4d86ff);--skyp:light-dark(#e8efff,#161c3a);--coral:light-dark(#ff4f6d,#ff6b85);--sun:#ffc93c;
+--card:light-dark(#f6f7fb,#171a30);--line:light-dark(#dcdff0,#2a2e4c);--good:light-dark(#0f9d6b,#34d399);--code:light-dark(#0f1226,#0a0c1a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Noto Sans SC",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"ZCOOL KuaiLe","Noto Sans SC",sans-serif;font-weight:400;line-height:1.1;margin:0 0 .4em}
+h1{font-size:clamp(32px,5vw,50px)}h2{font-size:clamp(26px,3.4vw,38px)}h3{font-size:22px}
+p{margin:.3em 0 .8em;max-width:70ch}
+.band{padding-block:clamp(28px,4vw,60px);padding-inline:max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.hero{background:var(--sky);color:#fff}
+.hero p{color:#eaf0ff;font-size:17px}
+.hero b{color:var(--sun)}
+pre,.scroll{overflow-x:auto}
+code,pre{font-family:"JetBrains Mono",ui-monospace,monospace}
+nav.scroll{display:flex;gap:8px;flex-wrap:nowrap;margin-top:14px}
+nav.scroll a{flex:none;color:#fff;background:rgba(255,255,255,.16);padding:8px 14px;border-radius:999px;text-decoration:none;font-size:14px}
+/* stage */
+.stage{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.25fr) minmax(0,1.15fr);gap:14px;margin-top:18px}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.codep{grid-column:1/-1}}
+@media(max-width:640px){.stage{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.panel h3{font-size:19px;margin-bottom:8px}
+.tree div{display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:8px;font-size:14px;transition:background .25s}
+.tree .sz{margin-left:auto;font:600 13px "JetBrains Mono",monospace;padding:1px 7px;border-radius:999px;background:var(--card)}
+.tree .cur{background:var(--sun);color:#14142b}
+.tree .inheap .sz{background:var(--sky);color:#fff}
+.tree .gone{opacity:.45;text-decoration:line-through}
+.tree .queued{outline:2px dashed var(--sky)}
+.q{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;min-height:30px}
+.q span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:2px 8px}
+.qlab{font-size:13px;color:var(--mute);margin-top:10px}
+svg text{font-family:"JetBrains Mono",monospace}
+#heap{width:100%;height:300px;display:block}
+.incoming{display:flex;align-items:center;gap:10px;min-height:46px;font-size:15px}
+.chip{font:600 14px "JetBrains Mono",monospace;padding:6px 12px;border-radius:12px;background:var(--coral);color:#fff}
+.chip.ok{background:var(--good)}.chip.no{background:var(--mute)}
+.codep pre{margin:0;background:var(--code);color:#dfe3ff;border-radius:12px;padding:10px 0;font-size:12.5px;line-height:1.55;max-height:430px}
+.codep .ln{display:block;padding:0 12px;white-space:pre}
+.codep .ln.hl{background:rgba(255,201,60,.28);box-shadow:inset 4px 0 0 var(--sun)}
+.codep .cm{color:#8f97c9}
+.say{grid-column:1/-1;display:grid;grid-template-columns:auto minmax(0,1fr);gap:14px;align-items:center}
+.bubble{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px 18px;font-size:17px;position:relative;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.bubble:before{content:"";position:absolute;left:-12px;top:22px;border:8px solid transparent;border-right:12px solid var(--bg)}
+.ctl{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button,select{font:600 16px "Noto Sans SC",sans-serif;min-height:44px;padding:0 18px;border-radius:12px;border:0;background:#fff;color:#14142b;cursor:pointer}
+button.main{background:var(--sun)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--sun);outline-offset:2px}
+.stats{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}
+.stats span{background:rgba(255,255,255,.16);padding:6px 12px;border-radius:10px;font-size:14px}
+.stats b{font:600 16px "JetBrains Mono",monospace;color:var(--sun)}
+.prog{flex:1 1 160px;height:8px;background:rgba(255,255,255,.25);border-radius:9px;overflow:hidden}
+.prog i{display:block;height:100%;background:var(--sun);width:0}
+/* sections */
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}
+@media(max-width:760px){.two{grid-template-columns:minmax(0,1fr)}}
+.box{background:var(--card);border-radius:18px;padding:18px}
+.box.win{box-shadow:inset 0 0 0 3px var(--good)}
+.box.lose{box-shadow:inset 0 0 0 3px var(--coral)}
+.tag{display:inline-block;font-size:13px;font-weight:800;padding:2px 10px;border-radius:999px;color:#fff;background:var(--good);margin-bottom:8px}
+.box.lose .tag{background:var(--coral)}
+ol,ul{padding-left:1.3em;margin:.3em 0}li{margin:.25em 0}
+.bars .row{display:grid;grid-template-columns:7.5em minmax(0,1fr) 9em;gap:10px;align-items:center;margin:8px 0;font-size:15px}
+.bars .bar{height:22px;border-radius:7px;background:var(--sky);transition:width .3s}
+.bars .bar.c{background:var(--coral)}.bars .bar.g{background:var(--good)}
+.bars .v{font:13px "JetBrains Mono",monospace;color:var(--mute);text-align:right}
+.sl{display:grid;grid-template-columns:7.5em minmax(0,1fr) 6em;gap:10px;align-items:center;margin:10px 0}
+input[type=range]{width:100%;accent-color:var(--sky);height:32px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:800}
+td code{font-size:13px;background:var(--card);padding:1px 6px;border-radius:6px}
+.big{font:600 15px "JetBrains Mono",monospace;color:var(--sky)}
+.mermaid{background:var(--card);border-radius:18px;padding:14px;overflow-x:auto}
+.full pre{background:var(--code);color:#dfe3ff;border-radius:14px;padding:16px;font-size:13px;line-height:1.55;max-height:640px}
+.copy{float:right;margin-bottom:8px}
+.note{font-size:13px;color:var(--mute)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:800}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* Python 高亮配色（深色代码底，两种主题都用同一套） */
+pre .kw{color:#c792ea}pre .bi{color:#82aaff}pre .fn{color:#ffcb6b;font-weight:600}pre .ca{color:#89ddff}
+pre .st{color:#c3e88d}pre .nu{color:#f78c6c}pre .dc{color:#f07178}pre .cm{color:#8f97c9;font-style:italic}
+pre .red{display:block;background:rgba(255,80,80,.16);box-shadow:inset 3px 0 #ff5a5a}
+code,pre{font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0}
+.copyrow{display:flex;gap:8px;margin:0 0 10px}
+
+/* ---- 通用视图 ---- */
+.stage{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr)}}
+.views{display:grid;gap:14px;align-content:start}
+.views.two-col{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+@media(max-width:640px){.views.two-col{grid-template-columns:minmax(0,1fr)}}
+.panel.wide{grid-column:1/-1}
+.panel .note{margin-top:6px}
+.vw svg{width:100%;display:block}
+.arr{display:flex;flex-wrap:wrap;gap:6px 4px}
+.arr .c{display:flex;flex-direction:column;align-items:center;min-width:42px}
+.arr .v{min-width:42px;min-height:40px;padding:0 8px;display:grid;place-items:center;border-radius:10px;background:var(--card);border:2px solid var(--line);font:600 15px "JetBrains Mono",monospace;transition:background .2s}
+.arr .i{font:11px "JetBrains Mono",monospace;color:var(--mute)}
+.arr .p{font:600 11px "Noto Sans SC",sans-serif;color:var(--coral);min-height:15px;text-align:center;line-height:1.2}
+.grid{border-collapse:separate;border-spacing:4px;width:auto}
+.grid td,.grid th{padding:0;border:0;text-align:center;font:600 14px "JetBrains Mono",monospace}
+.grid td>div{min-width:38px;height:38px;padding:0 4px;display:grid;place-items:center;border-radius:9px;background:var(--card);border:2px solid var(--line);transition:background .2s}
+.grid th{font:11px "JetBrains Mono",monospace;color:var(--mute);font-weight:400;padding:0 4px}
+.kv{width:100%;font-size:14px}
+.kv td,.kv th{padding:6px 8px}
+.kv td:first-child{font:600 13px "JetBrains Mono",monospace}
+.kv tr.cur td{background:var(--sun);color:#14142b}
+.kv tr.ok td{background:color-mix(in srgb,var(--good) 22%,transparent)}
+.kv tr.bad td{background:color-mix(in srgb,var(--coral) 22%,transparent)}
+.kv tr.dim td{opacity:.45}
+.lst{display:flex;flex-wrap:wrap;gap:6px;min-height:30px}
+.lst span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:3px 9px;border:2px solid transparent}
+.lst.vert{flex-direction:column;align-items:stretch}
+.ivs .row{display:grid;grid-template-columns:6.5em minmax(0,1fr);gap:8px;align-items:center;margin:5px 0;font-size:13px}
+.ivs .lane{position:relative;height:24px;background:var(--card);border-radius:7px}
+.ivs .b{position:absolute;top:2px;bottom:2px;border-radius:6px;background:var(--sky);color:#fff;font:600 11px "JetBrains Mono",monospace;display:grid;place-items:center;overflow:hidden;white-space:nowrap}
+.ivs .cursor{position:absolute;top:-4px;bottom:-4px;width:3px;background:var(--coral);border-radius:2px}
+.ivs .axis{display:flex;justify-content:space-between;font:11px "JetBrains Mono",monospace;color:var(--mute);margin-left:calc(6.5em + 8px)}
+.txt{font-size:15px}
+/* 标记颜色 */
+.cur{--mk:var(--sun)}.ok{--mk:var(--good)}.bad{--mk:var(--coral)}.done{--mk:var(--sky)}.sel{--mk:#a78bfa}
+.arr .cur .v,.arr .ok .v,.arr .bad .v,.arr .done .v,.arr .sel .v,.grid td>div.cur,.grid td>div.ok,.grid td>div.bad,.grid td>div.done,.grid td>div.sel,.lst span.cur,.lst span.ok,.lst span.bad,.lst span.done,.lst span.sel{background:var(--mk);border-color:var(--mk);color:#14142b}
+.arr .done .v,.grid td>div.done,.lst span.done,.ivs .b.done{color:#fff}
+.arr .hi .v,.grid td>div.hi,.lst span.hi{border-color:var(--coral);box-shadow:0 0 0 3px color-mix(in srgb,var(--coral) 35%,transparent)}
+.arr .dim,.grid td>div.dim,.lst span.dim{opacity:.4}
+.ivs .b.ok{background:var(--good)}.ivs .b.bad{background:var(--coral)}.ivs .b.cur{background:var(--sun);color:#14142b}.ivs .b.dim{opacity:.35}.ivs .b.sel{background:#a78bfa}
+.scenes{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.scenes button{background:rgba(255,255,255,.16);color:#fff}
+.scenes button[aria-pressed=true]{background:#fff;color:#14142b}
+.fnname{font:600 12px "JetBrains Mono",monospace;color:var(--mute);margin:-4px 0 6px}
+.extra{max-width:900px}
+.codep pre{position:relative}
+.und{background:var(--bg);color:var(--ink);border-radius:22px;padding:18px 20px;margin:16px 0 18px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.und h2{margin:0 0 8px;font-size:22px}.und h3{margin:16px 0 8px;font-size:17px}
+.und p,.und li{color:var(--ink);font-size:15.5px;line-height:1.7}.und p{margin:4px 0}
+.und .io{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:12px;align-items:center;margin:8px 0}
+.und .io .side{background:var(--card);border-radius:14px;padding:10px 12px;min-width:0}
+.und .io .side h4{margin:0 0 6px;font-size:13px;color:var(--mute);letter-spacing:.04em}
+.und .io .arrow{font-size:28px;font-weight:700;color:var(--sky)}
+.und .io .lab{font-size:12.5px;color:var(--mute);margin:6px 0 2px}
+.und .why{background:color-mix(in srgb,var(--sun) 22%,transparent);border-radius:12px;padding:8px 12px;margin:6px 0 4px}
+.und table.rules{width:100%;border-collapse:collapse;font-size:14.5px}.und table.rules td{border-top:1px solid var(--line);padding:7px 6px;vertical-align:top}
+.und table.rules td:first-child{width:46%;font-weight:600}
+@media(max-width:640px){.und .io{grid-template-columns:minmax(0,1fr)}.und .io .arrow{transform:rotate(90deg);justify-self:center}.und table.rules td{display:block;width:auto!important}}
+.codep .card{background:var(--bg);color:var(--ink);border-radius:12px;padding:12px 14px;font-size:14px;line-height:1.7;max-height:430px;overflow:auto}
+.codep .card p{margin:4px 0;color:var(--ink)}
+.und b,.codep .card b{color:var(--ink);background:color-mix(in srgb,var(--sun) 45%,transparent);padding:0 3px;border-radius:4px}
+td code{overflow-wrap:anywhere;word-break:break-all}
+.kv tr.sel td{background:color-mix(in srgb,#a78bfa 30%,transparent)}
+.kv tr.done td{background:color-mix(in srgb,var(--sky) 25%,transparent)}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<section class="band hero" id="top">
+<div class="wrap">
+<h1 id="h1">第 24 题 · 广告服务：取最高分且不能连续重复</h1>
+<p id="lead"></p>
+<div class="und" id="und" hidden></div>
+<nav class="scroll" id="nav"></nav>
+<div class="scenes" id="scenes"></div>
+<div class="stage" id="stage">
+  <div class="views" id="views"></div>
+  <div class="panel codep">
+    <h3 id="codeT">正在执行哪一行</h3>
+    <div class="fnname" id="fn"></div>
+    <pre id="code"></pre>
+    <div class="card" id="card" hidden></div>
+  </div>
+  <div class="say">
+    <svg width="74" height="84" viewBox="0 0 74 84" aria-hidden="true">
+      <ellipse cx="37" cy="80" rx="22" ry="4" fill="rgba(0,0,0,.18)"/>
+      <path d="M14 70 Q37 46 60 70 Z" fill="#ff4f6d"/>
+      <circle cx="37" cy="36" r="24" fill="#ffe1cf"/>
+      <path d="M13 34 Q14 10 37 9 Q61 10 61 34 Q52 22 37 24 Q22 22 13 34Z" fill="#2a2350"/>
+      <path d="M24 8 L30 0 L37 7 L44 0 L50 8 Z" fill="#ffc93c"/>
+      <circle cx="28" cy="38" r="4.5" fill="#2a2350"/><circle cx="46" cy="38" r="4.5" fill="#2a2350"/>
+      <circle cx="29.5" cy="36.5" r="1.6" fill="#fff"/><circle cx="47.5" cy="36.5" r="1.6" fill="#fff"/>
+      <ellipse cx="22" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/><ellipse cx="52" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/>
+      <path d="M32 48 Q37 52 42 48" stroke="#2a2350" stroke-width="2" fill="none" stroke-linecap="round"/>
+    </svg>
+    <div class="bubble" id="say">点「下一步」开始。</div>
+  </div>
+  <div class="ctl">
+    <button id="prev">上一步</button>
+    <button id="next" class="main">下一步</button>
+    <button id="play">自动播放</button>
+    <select id="speed" aria-label="播放速度"><option value="1700">慢</option><option value="1050" selected>中</option><option value="550">快</option></select>
+    <button id="reset">重来</button>
+    <div class="prog" aria-hidden="true"><i id="bar"></i></div>
+    <div class="stats" id="stats"></div>
+  </div>
+</div>
+</div>
+</section>
+
+<section class="band" id="why">
+<div class="wrap">
+<h2 id="whyT"></h2>
+<div id="whyI"></div>
+<div class="two" id="whyB"></div>
+</div>
+</section>
+
+<section class="band" id="scale">
+<div class="wrap">
+<h2 id="scT"></h2>
+<div id="scI"></div>
+<div id="scS"></div>
+<div id="scB"></div>
+<p class="note" id="scN"></p>
+</div>
+</section>
+
+<section class="band" id="ops" style="background:var(--skyp)">
+<div class="wrap">
+<h2 id="opT"></h2>
+<div id="opI"></div>
+<table class="stack"><thead id="opH"></thead><tbody id="opR"></tbody></table>
+</div>
+</section>
+
+<section class="band" id="cmp">
+<div class="wrap">
+<h2>各解法的优势和劣势</h2>
+<p>下表直接取自题解文件里的「解法对比」注释，和代码同一处维护。</p>
+<table class="stack">
+<thead><tr><th>做法</th><th>时间</th><th>空间</th><th>优势</th><th>劣势</th><th>什么时候选</th></tr></thead>
+<tbody id="cmpR"></tbody>
+</table>
+<p class="note" id="cmpN"></p>
+</div>
+</section>
+
+<div id="extra"></div>
+
+<section class="band" id="uml" style="background:var(--card)">
+<div class="wrap">
+<h2>UML 与流程图</h2>
+<div class="two" id="umlB"></div>
+</div>
+</section>
+
+<section class="band full" id="code-all">
+<div class="wrap">
+<h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
+<div class="copyrow"><button class="copy" id="copy">复制代码</button><button class="copy" id="copymd">复制 Markdown</button></div>
+<pre id="full"></pre>
+</div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<script>
+{
+/* 12-14 用户要求「我要高亮的」：Python 语法高亮。整段源码一次切 token（三引号字符串可跨行），再按行拆，
+   这样逐行渲染的代码框和完整代码共用同一套。返回每行一段 HTML。🔴 所在行整行加红底。 */
+function pyHL(src) {
+  const KW = 'False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case';
+  const BI = 'abs all any bool dict enumerate filter float frozenset getattr hasattr heapq int isinstance len list map max min next object print range repr reversed round self set sorted str sum super tuple type zip deque defaultdict Counter bisect_left bisect_right heappush heappop heapify heappushpop heapreplace cls';
+  const kw = new Set(KW.split(' ')), bi = new Set(BI.split(' '));
+  const re = /(#[^\n]*)|([rRbBuUfF]{0,2}(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'))|(@[\w.]+)|\b(\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)\b|([A-Za-z_]\w*)/g;
+  const out = []; let last = 0, m, prevWord = '';
+  const push = (cls, t) => out.push([cls, t]);
+  while ((m = re.exec(src))) {
+    if (m.index > last) push('', src.slice(last, m.index));
+    if (m[1]) push('cm', m[1]);
+    else if (m[2]) push('st', m[2]);
+    else if (m[3]) push('dc', m[3]);
+    else if (m[4]) push('nu', m[4]);
+    else {
+      const w = m[5];
+      if (prevWord === 'def' || prevWord === 'class') push('fn', w);
+      else if (kw.has(w)) push('kw', w);
+      else if (bi.has(w)) push('bi', w);
+      else if (src[re.lastIndex] === '(') push('ca', w);
+      else push('', w);
+      prevWord = w;
+      last = re.lastIndex; continue;
+    }
+    prevWord = '';
+    last = re.lastIndex;
+  }
+  if (last < src.length) push('', src.slice(last));
+  const e = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const lines = [''];
+  for (const [cls, t] of out) {
+    t.split('\n').forEach((piece, i) => {
+      if (i > 0) lines.push('');
+      if (piece) lines[lines.length - 1] += cls ? '<span class="' + cls + '">' + e(piece) + '</span>' : e(piece);
+    });
+  }
+  return lines;
+}
+
+const D = {"sol": "p_ad_service", "title": "第 24 题 · 广告服务：取最高分且不能连续重复", "search": "一个讲解 Ad Service（InsertAd / GetAd，返回最高分广告、不能连续两次同一个、发出后分数减一）的交互动画页：看小根堆存负分怎么当大根堆用、上一次发出的广告怎么扣在堆外再放回；再看最近 k 次不重复的冷却队列，以及删除和改分用版本号懒删除。对比朴素扫描、弹两次再放回、平衡 BST，有规模滑块、操作代价表、UML 和完整代码。相近 LC 767 Reorganize String、LC 358。", "lead": "骨架一句话：<b>大根堆（存负分的 heapq）+ 把刚发过的那个扣在堆外<\/b>。GetAd 先弹堆顶、再把上一个放回、本次 −1 后扣住，堆顶永远就是合法的最高分。下面的动画跑的是 Codex 写的真实代码，每一步都是执行时记录下来的。", "scenes": [{"name": "读题：手算样例 1", "kind": "read", "intro": "先不看代码，像人一样把样例 1 手算一遍。点「下一步」开始。", "panels": [{"id": "board", "type": "kv", "title": "广告牌：每个广告的当前分数（绿 = 本次发出，红 = 刚发过、这一轮不能选）", "wide": true, "note": "红框 = 这一轮被选中的那一行。"}, {"id": "out", "type": "array", "title": "GetAd 的返回序列（#k = 第 k 次调用，绿 = 这一次的返回）", "wide": true}], "frames": [{"line": 0, "say": "先看题目给了什么：两个广告，<b>A 5 分<\/b>、<b>B 3 分<\/b>。接着连续调用 <b>GetAd 四次<\/b>。问：四次分别返回哪个广告？", "stats": {"调用": 0}, "views": {"board": {"type": "kv", "rows": [["A", "5", "可选"], ["B", "3", "可选"]], "hi": [], "marks": {}, "cols": ["广告", "当前分数", "这一轮"]}, "out": {"type": "array", "items": ["（还没调用）"], "hi": [], "marks": {"0": "dim"}, "ptrs": {}}}}, {"line": 0, "say": "三条规则：① 返回<b>分数最高<\/b>的；② <b>不能和上一次返回的是同一个<\/b>；③ 返回之后，它的分数 <b>−1<\/b>。", "stats": {"调用": 0}, "views": {"board": {"type": "kv", "rows": [["A", "5", "可选"], ["B", "3", "可选"]], "hi": [], "marks": {}, "cols": ["广告", "当前分数", "这一轮"]}, "out": {"type": "array", "items": ["（还没调用）"], "hi": [], "marks": {"0": "dim"}, "ptrs": {}}}}, {"line": 0, "say": "第 1 次：还没发过任何广告，两个都能选。A 5 分最高 -> 返回 <b>A<\/b>。A 的分数 5 -> <b>4<\/b>。", "stats": {"调用": 1}, "views": {"board": {"type": "kv", "rows": [["A", "4", "本次发出（5 -> 4）"], ["B", "3", "可选"]], "hi": ["A"], "marks": {"A": "ok"}, "cols": ["广告", "当前分数", "这一轮"]}, "out": {"type": "array", "items": ["A"], "hi": [], "marks": {"0": "ok"}, "ptrs": {}, "labels": ["#1"]}}}, {"line": 0, "say": "第 2 次：A 分数还是最高（4 > 3），但 A <b>刚发过<\/b>（红），这一轮不能选。只剩 B -> 返回 <b>B<\/b>，B 3 -> <b>2<\/b>。", "stats": {"调用": 2}, "views": {"board": {"type": "kv", "rows": [["A", "4", "刚发过，不能选"], ["B", "2", "本次发出（3 -> 2）"]], "hi": ["B"], "marks": {"B": "ok", "A": "bad"}, "cols": ["广告", "当前分数", "这一轮"]}, "out": {"type": "array", "items": ["A", "B"], "hi": [], "marks": {"0": "done", "1": "ok"}, "ptrs": {}, "labels": ["#1", "#2"]}}}, {"line": 0, "say": "注意：如果没有规则 ②，第 2 次会再发 A（4 分 > 3 分）。这条规则就是本题的难点：<b>最高分不一定能选<\/b>。", "stats": {"调用": 2}, "views": {"board": {"type": "kv", "rows": [["A", "4", "刚发过，不能选"], ["B", "2", "本次发出（3 -> 2）"]], "hi": ["B"], "marks": {"B": "ok", "A": "bad"}, "cols": ["广告", "当前分数", "这一轮"]}, "out": {"type": "array", "items": ["A", "B"], "hi": [], "marks": {"0": "done", "1": "ok"}, "ptrs": {}, "labels": ["#1", "#2"]}}}, {"line": 0, "say": "第 3 次：这回<b>刚发过的是 B<\/b>，A 解禁了。A 4 分 > B 2 分 -> 返回 <b>A<\/b>，A 4 -> <b>3<\/b>。", "stats": {"调用": 3}, "views": {"board": {"type": "kv", "rows": [["A", "3", "本次发出（4 -> 3）"], ["B", "2", "刚发过，不能选"]], "hi": ["A"], "marks": {"A": "ok", "B": "bad"}, "cols": ["广告", "当前分数", "这一轮"]}, "out": {"type": "array", "items": ["A", "B", "A"], "hi": [], "marks": {"0": "done", "1": "done", "2": "ok"}, "ptrs": {}, "labels": ["#1", "#2", "#3"]}}}, {"line": 0, "say": "第 4 次：刚发过的是 A，不能选；B 2 分 -> 返回 <b>B<\/b>，B 2 -> <b>1<\/b>。", "stats": {"调用": 4}, "views": {"board": {"type": "kv", "rows": [["A", "3", "刚发过，不能选"], ["B", "1", "本次发出（2 -> 1）"]], "hi": ["B"], "marks": {"B": "ok", "A": "bad"}, "cols": ["广告", "当前分数", "这一轮"]}, "out": {"type": "array", "items": ["A", "B", "A", "B"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "ok"}, "ptrs": {}, "labels": ["#1", "#2", "#3", "#4"]}}}, {"line": 0, "say": "四次的答案 = <b>A、B、A、B<\/b>。分数一路掉（A 5->3，B 3->1），但只有两个广告时，规则 ② 逼着它们轮流出。", "stats": {"答案": "A B A B"}, "views": {"board": {"type": "kv", "rows": [["A", "3", ""], ["B", "1", ""]], "hi": [], "marks": {}, "cols": ["广告", "当前分数", "这一轮"]}, "out": {"type": "array", "items": ["A", "B", "A", "B"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done"}, "ptrs": {}, "labels": ["#1", "#2", "#3", "#4"]}}}, {"line": 0, "say": "再想一个边角：如果<b>只有一个广告<\/b>，它刚发过，这次怎么办？没有合法的可选 -> 返回 <b>None<\/b>。样例 2 就是这种：single, None, 插入 other 之后 other, single。", "stats": {"答案": "None"}, "views": {"board": {"type": "kv", "rows": [["single", "-1", "刚发过，不能选"], ["（没有别的广告）", "", ""]], "hi": [], "marks": {"single": "bad"}, "cols": ["广告", "当前分数", "这一轮"]}, "out": {"type": "array", "items": ["single", "None"], "hi": [], "marks": {"0": "done", "1": "ok"}, "ptrs": {}, "labels": ["#1", "#2"]}}}, {"line": 0, "say": "手算的套路：每次<b>先把上一个拿开<\/b>，在剩下的里面挑最高分，发出后 −1，再把它当成「上一个」。后面的动画看代码怎么用一个堆 + 一个「扣在外面」的位置把这套手算写出来。", "stats": {"答案": "A B A B"}, "views": {"board": {"type": "kv", "rows": [["A", "3", ""], ["B", "1", ""]], "hi": [], "marks": {}, "cols": ["广告", "当前分数", "这一轮"]}, "out": {"type": "array", "items": ["A", "B", "A", "B"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done"}, "ptrs": {}, "labels": ["#1", "#2", "#3", "#4"]}}}]}, {"name": "主解：堆 + 扣住上一个", "intro": "先插 A(5)，连发两次（第二次只剩被扣住的 A → None），再插 B(3)、C(3)，连发六次。点「下一步」开始。", "panels": [{"id": "heap", "type": "heap", "title": "self.heap（小根堆，存 (-score, id, content)）", "note": "圆里上面是「广告:分数」，下面是 #id。红框 = 堆顶 / 刚放进来的那个，黄色 = 刚插入，绿色 = 刚放回的 previous。"}, {"id": "prev", "type": "kv", "title": "self.previous（扣在堆外）", "note": "紫色 = 刚扣住的本次广告；红色 = 它让这次 GetAd 返回了 None。"}, {"id": "out", "type": "array", "title": "GetAd 的返回序列", "wide": true}], "frames": [{"line": 40, "say": "InsertAd(A, 5)：存成 <b>(-5, 0, A)<\/b> 压进堆。heapq 只有小根堆，存<b>负分<\/b>就让高分浮到顶；第二位 id 是插入序号，同分时先插入的先出，也保证永远不用去比 content。上浮 O(log N)。", "stats": {"GetAd 次数": 0, "heappush": 1, "heappop": 0, "堆大小": 1}, "views": {"heap": {"type": "heap", "items": [["A:5", "#0"]], "hi": [0], "marks": {"0": "cur"}}, "prev": {"type": "kv", "rows": [["previous", "None", "还没发过"]], "hi": [], "marks": {}, "cols": ["变量", "值", "含义"]}, "out": {"type": "array", "items": [], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 45, "say": "第 1 次 GetAd。堆顶是 <b>A:5<\/b>。previous 还是 None，堆里就是全部广告。", "stats": {"GetAd 次数": 1, "heappush": 1, "heappop": 0, "堆大小": 1}, "views": {"heap": {"type": "heap", "items": [["A:5", "#0"]], "hi": [0], "marks": {}}, "prev": {"type": "kv", "rows": [["previous", "None", "还没发过"]], "hi": [], "marks": {}, "cols": ["变量", "值", "含义"]}, "out": {"type": "array", "items": [], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 46, "say": "heappop 拿走 <b>A:5<\/b>（末尾元素换到顶再下沉，O(log N)）。previous 是 None，没有要放回的。", "stats": {"GetAd 次数": 1, "heappush": 1, "heappop": 1, "堆大小": 0}, "views": {"heap": {"type": "heap", "items": [], "hi": [], "marks": {}}, "prev": {"type": "kv", "rows": [["previous", "None", "还没发过"]], "hi": [], "marks": {}, "cols": ["变量", "值", "含义"]}, "out": {"type": "array", "items": ["A"], "hi": [0], "marks": {"0": "cur"}, "ptrs": {}}}}, {"line": 49, "say": "本次的 A 分数 −1：存的是负分，所以写 <b>negative_score + 1<\/b>（-5 + 1 = -4，也就是 5 分变 4 分）。它<b>不进堆<\/b>，直接扣成新的 previous。返回 <b>A<\/b>。", "stats": {"GetAd 次数": 1, "heappush": 1, "heappop": 1, "堆大小": 0}, "views": {"heap": {"type": "heap", "items": [], "hi": [], "marks": {}}, "prev": {"type": "kv", "rows": [["previous", "A:4 #0", "上次发出的，分数已 −1，扣在堆外"]], "hi": [], "marks": {"previous": "sel"}, "cols": ["变量", "值", "含义"]}, "out": {"type": "array", "items": ["A"], "hi": [0], "marks": {"0": "ok"}, "ptrs": {}}}}, {"line": 44, "say": "堆是空的：唯一的广告 A 正被扣在 previous 里。返回 <b>None<\/b>，而且 previous <b>不放回<\/b>——这次 None 不算一次发出，限制不解除，下一次 GetAd 仍然不能发 A。", "stats": {"GetAd 次数": 2, "heappush": 1, "heappop": 1, "堆大小": 0}, "views": {"heap": {"type": "heap", "items": [], "hi": [], "marks": {}}, "prev": {"type": "kv", "rows": [["previous", "A:4 #0", "上次发出的，分数已 −1，扣在堆外"]], "hi": [], "marks": {"previous": "bad"}, "cols": ["变量", "值", "含义"]}, "out": {"type": "array", "items": ["A", "None"], "hi": [1], "marks": {"1": "bad"}, "ptrs": {}}}}, {"line": 40, "say": "InsertAd(B, 3)：存成 <b>(-3, 1, B)<\/b> 压进堆。id = 1，和已有的同分广告比，它排在后面。上浮 O(log N)。", "stats": {"GetAd 次数": 2, "heappush": 2, "heappop": 1, "堆大小": 1}, "views": {"heap": {"type": "heap", "items": [["B:3", "#1"]], "hi": [0], "marks": {"0": "cur"}}, "prev": {"type": "kv", "rows": [["previous", "A:4 #0", "上次发出的，分数已 −1，扣在堆外"]], "hi": [], "marks": {}, "cols": ["变量", "值", "含义"]}, "out": {"type": "array", "items": ["A", "None"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 40, "say": "InsertAd(C, 3)：存成 <b>(-3, 2, C)<\/b> 压进堆。id = 2，和已有的同分广告比，它排在后面。上浮 O(log N)。", "stats": {"GetAd 次数": 2, "heappush": 3, "heappop": 1, "堆大小": 2}, "views": {"heap": {"type": "heap", "items": [["B:3", "#1"], ["C:3", "#2"]], "hi": [1], "marks": {"1": "cur"}}, "prev": {"type": "kv", "rows": [["previous", "A:4 #0", "上次发出的，分数已 −1，扣在堆外"]], "hi": [], "marks": {}, "cols": ["变量", "值", "含义"]}, "out": {"type": "array", "items": ["A", "None"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 45, "say": "第 3 次 GetAd。堆顶是 <b>B:3<\/b>。上次发的 A 正扣在 previous 里、<b>不在堆里<\/b>，所以堆顶一定是「除它以外」分最高的，不用检查、不用跳过。堆顶 B 和 C 同分，比第二位 id：1 更小，先插入的先出。", "stats": {"GetAd 次数": 3, "heappush": 3, "heappop": 1, "堆大小": 2}, "views": {"heap": {"type": "heap", "items": [["B:3", "#1"], ["C:3", "#2"]], "hi": [0], "marks": {}}, "prev": {"type": "kv", "rows": [["previous", "A:4 #0", "上次发出的，分数已 −1，扣在堆外"]], "hi": [], "marks": {}, "cols": ["变量", "值", "含义"]}, "out": {"type": "array", "items": ["A", "None"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 46, "say": "heappop 拿走 <b>B:3<\/b>（末尾元素换到顶再下沉，O(log N)）。<b>先弹后放回<\/b>：弹的这一刻 A 还在堆外，不可能被选中。顺序反过来，A 正好最高时就会连发两次。", "stats": {"GetAd 次数": 3, "heappush": 3, "heappop": 2, "堆大小": 1}, "views": {"heap": {"type": "heap", "items": [["C:3", "#2"]], "hi": [], "marks": {}}, "prev": {"type": "kv", "rows": [["previous", "A:4 #0", "上次发出的，分数已 −1，扣在堆外"]], "hi": [], "marks": {}, "cols": ["变量", "值", "含义"]}, "out": {"type": "array", "items": ["A", "None", "B"], "hi": [2], "marks": {"2": "cur"}, "ptrs": {}}}}, {"line": 48, "say": "把上一轮扣住的 <b>A:4<\/b> heappush 回堆（O(log N)）：它只需要被排除<b>一轮<\/b>，下一次 GetAd 又能参加竞争。", "stats": {"GetAd 次数": 3, "heappush": 4, "heappop": 2, "堆大小": 2}, "views": {"heap": {"type": "heap", "items": [["A:4", "#0"], ["C:3", "#2"]], "hi": [0], "marks": {"0": "ok"}}, "prev": {"type": "kv", "rows": [["previous", "None", "还没发过"]], "hi": [], "marks": {}, "cols": ["变量", "值", "含义"]}, "out": {"type": "array", "items": ["A", "None", "B"], "hi": [2], "marks": {"2": "cur"}, "ptrs": {}}}}, {"line": 49, "say": "B 从 3 分变 2 分，扣成新的 previous。返回 <b>B<\/b>。", "stats": {"GetAd 次数": 3, "heappush": 4, "heappop": 2, "堆大小": 2}, "views": {"heap": {"type": "heap", "items": [["A:4", "#0"], ["C:3", "#2"]], "hi": [], "marks": {}}, "prev": {"type": "kv", "rows": [["previous", "B:2 #1", "上次发出的，分数已 −1，扣在堆外"]], "hi": [], "marks": {"previous": "sel"}, "cols": ["变量", "值", "含义"]}, "out": {"type": "array", "items": ["A", "None", "B"], "hi": [2], "marks": {"2": "ok"}, "ptrs": {}}}}, {"line": 45, "say": "第 4 次 GetAd。堆顶是 <b>A:4<\/b>。B 扣在堆外，堆顶直接就是答案。", "stats": {"GetAd 次数": 4, "heappush": 4, "heappop": 2, "堆大小": 2}, "views": {"heap": {"type": "heap", "items": [["A:4", "#0"], ["C:3", "#2"]], "hi": [0], "marks": {}}, "prev": {"type": "kv", "rows": [["previous", "B:2 #1", "上次发出的，分数已 −1，扣在堆外"]], "hi": [], "marks": {}, "cols": ["变量", "值", "含义"]}, "out": {"type": "array", "items": ["A", "None", "B"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 46, "say": "heappop 拿走 <b>A:4<\/b>（末尾元素换到顶再下沉，O(log N)）。此刻 B 仍在堆外。", "stats": {"GetAd 次数": 4, "heappush": 4, "heappop": 3, "堆大小": 1}, "views": {"heap": {"type": "heap", "items": [["C:3", "#2"]], "hi": [], "marks": {}}, "prev": {"type": "kv", "rows": [["previous", "B:2 #1", "上次发出的，分数已 −1，扣在堆外"]], "hi": [], "marks": {}, "cols": ["变量", "值", "含义"]}, "out": {"type": "array", "items": ["A", "None", "B", "A"], "hi": [3], "marks": {"3": "cur"}, "ptrs": {}}}}, {"line": 48, "say": "把上一轮扣住的 <b>B:2<\/b> heappush 回堆（O(log N)）。", "stats": {"GetAd 次数": 4, "heappush": 5, "heappop": 3, "堆大小": 2}, "views": {"heap": {"type": "heap", "items": [["C:3", "#2"], ["B:2", "#1"]], "hi": [1], "marks": {"1": "ok"}}, "prev": {"type": "kv", "rows": [["previous", "None", "还没发过"]], "hi": [], "marks": {}, "cols": ["变量", "值", "含义"]}, "out": {"type": "array", "items": ["A", "None", "B", "A"], "hi": [3], "marks": {"3": "cur"}, "ptrs": {}}}}, {"line": 49, "say": "A 从 4 分变 3 分，扣成新的 previous。返回 <b>A<\/b>。", "stats": {"GetAd 次数": 4, "heappush": 5, "heappop": 3, "堆大小": 2}, "views": {"heap": {"type": "heap", "items": [["C:3", "#2"], ["B:2", "#1"]], "hi": [], "marks": {}}, "prev": {"type": "kv", "rows": [["previous", "A:3 #0", "上次发出的，分数已 −1，扣在堆外"]], "hi": [], "marks": {"previous": "sel"}, "cols": ["变量", "值", "含义"]}, "out": {"type": "array", "items": ["A", "None", "B", "A"], "hi": [3], "marks": {"3": "ok"}, "ptrs": {}}}}, {"line": 45, "say": "第 5 次 GetAd。堆顶是 <b>C:3<\/b>。A 扣在堆外，堆顶直接就是答案。", "stats": {"GetAd 次数": 5, "heappush": 5, "heappop": 3, "堆大小": 2}, "views": {"heap": {"type": "heap", "items": [["C:3", "#2"], ["B:2", "#1"]], "hi": [0], "marks": {}}, "prev": {"type": "kv", "rows": [["previous", "A:3 #0", "上次发出的，分数已 −1，扣在堆外"]], "hi": [], "marks": {}, "cols": ["变量", "值", "含义"]}, "out": {"type": "array", "items": ["A", "None", "B", "A"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 46, "say": "heappop 拿走 <b>C:3<\/b>（末尾元素换到顶再下沉，O(log N)）。此刻 A 仍在堆外。", "stats": {"GetAd 次数": 5, "heappush": 5, "heappop": 4, "堆大小": 1}, "views": {"heap": {"type": "heap", "items": [["B:2", "#1"]], "hi": [], "marks": {}}, "prev": {"type": "kv", "rows": [["previous", "A:3 #0", "上次发出的，分数已 −1，扣在堆外"]], "hi": [], "marks": {}, "cols": ["变量", "值", "含义"]}, "out": {"type": "array", "items": ["A", "None", "B", "A", "C"], "hi": [4], "marks": {"4": "cur"}, "ptrs": {}}}}, {"line": 48, "say": "把上一轮扣住的 <b>A:3<\/b> heappush 回堆（O(log N)）。", "stats": {"GetAd 次数": 5, "heappush": 6, "heappop": 4, "堆大小": 2}, "views": {"heap": {"type": "heap", "items": [["A:3", "#0"], ["B:2", "#1"]], "hi": [0], "marks": {"0": "ok"}}, "prev": {"type": "kv", "rows": [["previous", "None", "还没发过"]], "hi": [], "marks": {}, "cols": ["变量", "值", "含义"]}, "out": {"type": "array", "items": ["A", "None", "B", "A", "C"], "hi": [4], "marks": {"4": "cur"}, "ptrs": {}}}}, {"line": 49, "say": "C 从 3 分变 2 分，扣成新的 previous。返回 <b>C<\/b>。", "stats": {"GetAd 次数": 5, "heappush": 6, "heappop": 4, "堆大小": 2}, "views": {"heap": {"type": "heap", "items": [["A:3", "#0"], ["B:2", "#1"]], "hi": [], "marks": {}}, "prev": {"type": "kv", "rows": [["previous", "C:2 #2", "上次发出的，分数已 −1，扣在堆外"]], "hi": [], "marks": {"previous": "sel"}, "cols": ["变量", "值", "含义"]}, "out": {"type": "array", "items": ["A", "None", "B", "A", "C"], "hi": [4], "marks": {"4": "ok"}, "ptrs": {}}}}, {"line": 45, "say": "第 6 次 GetAd。堆顶是 <b>A:3<\/b>。C 扣在堆外，堆顶直接就是答案。", "stats": {"GetAd 次数": 6, "heappush": 6, "heappop": 4, "堆大小": 2}, "views": {"heap": {"type": "heap", "items": [["A:3", "#0"], ["B:2", "#1"]], "hi": [0], "marks": {}}, "prev": {"type": "kv", "rows": [["previous", "C:2 #2", "上次发出的，分数已 −1，扣在堆外"]], "hi": [], "marks": {}, "cols": ["变量", "值", "含义"]}, "out": {"type": "array", "items": ["A", "None", "B", "A", "C"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 46, "say": "heappop 拿走 <b>A:3<\/b>（末尾元素换到顶再下沉，O(log N)）。此刻 C 仍在堆外。", "stats": {"GetAd 次数": 6, "heappush": 6, "heappop": 5, "堆大小": 1}, "views": {"heap": {"type": "heap", "items": [["B:2", "#1"]], "hi": [], "marks": {}}, "prev": {"type": "kv", "rows": [["previous", "C:2 #2", "上次发出的，分数已 −1，扣在堆外"]], "hi": [], "marks": {}, "cols": ["变量", "值", "含义"]}, "out": {"type": "array", "items": ["A", "None", "B", "A", "C", "A"], "hi": [5], "marks": {"5": "cur"}, "ptrs": {}}}}, {"line": 48, "say": "把上一轮扣住的 <b>C:2<\/b> heappush 回堆（O(log N)）。", "stats": {"GetAd 次数": 6, "heappush": 7, "heappop": 5, "堆大小": 2}, "views": {"heap": {"type": "heap", "items": [["B:2", "#1"], ["C:2", "#2"]], "hi": [1], "marks": {"1": "ok"}}, "prev": {"type": "kv", "rows": [["previous", "None", "还没发过"]], "hi": [], "marks": {}, "cols": ["变量", "值", "含义"]}, "out": {"type": "array", "items": ["A", "None", "B", "A", "C", "A"], "hi": [5], "marks": {"5": "cur"}, "ptrs": {}}}}, {"line": 49, "say": "A 从 3 分变 2 分，扣成新的 previous。返回 <b>A<\/b>。", "stats": {"GetAd 次数": 6, "heappush": 7, "heappop": 5, "堆大小": 2}, "views": {"heap": {"type": "heap", "items": [["B:2", "#1"], ["C:2", "#2"]], "hi": [], "marks": {}}, "prev": {"type": "kv", "rows": [["previous", "A:2 #0", "上次发出的，分数已 −1，扣在堆外"]], "hi": [], "marks": {"previous": "sel"}, "cols": ["变量", "值", "含义"]}, "out": {"type": "array", "items": ["A", "None", "B", "A", "C", "A"], "hi": [5], "marks": {"5": "ok"}, "ptrs": {}}}}, {"line": 45, "say": "第 7 次 GetAd。堆顶是 <b>B:2<\/b>。A 扣在堆外，堆顶直接就是答案。堆顶 B 和 C 同分，比第二位 id：1 更小，先插入的先出。", "stats": {"GetAd 次数": 7, "heappush": 7, "heappop": 5, "堆大小": 2}, "views": {"heap": {"type": "heap", "items": [["B:2", "#1"], ["C:2", "#2"]], "hi": [0], "marks": {}}, "prev": {"type": "kv", "rows": [["previous", "A:2 #0", "上次发出的，分数已 −1，扣在堆外"]], "hi": [], "marks": {}, "cols": ["变量", "值", "含义"]}, "out": {"type": "array", "items": ["A", "None", "B", "A", "C", "A"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 46, "say": "heappop 拿走 <b>B:2<\/b>（末尾元素换到顶再下沉，O(log N)）。此刻 A 仍在堆外。", "stats": {"GetAd 次数": 7, "heappush": 7, "heappop": 6, "堆大小": 1}, "views": {"heap": {"type": "heap", "items": [["C:2", "#2"]], "hi": [], "marks": {}}, "prev": {"type": "kv", "rows": [["previous", "A:2 #0", "上次发出的，分数已 −1，扣在堆外"]], "hi": [], "marks": {}, "cols": ["变量", "值", "含义"]}, "out": {"type": "array", "items": ["A", "None", "B", "A", "C", "A", "B"], "hi": [6], "marks": {"6": "cur"}, "ptrs": {}}}}, {"line": 48, "say": "把上一轮扣住的 <b>A:2<\/b> heappush 回堆（O(log N)）。", "stats": {"GetAd 次数": 7, "heappush": 8, "heappop": 6, "堆大小": 2}, "views": {"heap": {"type": "heap", "items": [["A:2", "#0"], ["C:2", "#2"]], "hi": [0], "marks": {"0": "ok"}}, "prev": {"type": "kv", "rows": [["previous", "None", "还没发过"]], "hi": [], "marks": {}, "cols": ["变量", "值", "含义"]}, "out": {"type": "array", "items": ["A", "None", "B", "A", "C", "A", "B"], "hi": [6], "marks": {"6": "cur"}, "ptrs": {}}}}, {"line": 49, "say": "B 从 2 分变 1 分，扣成新的 previous。返回 <b>B<\/b>。", "stats": {"GetAd 次数": 7, "heappush": 8, "heappop": 6, "堆大小": 2}, "views": {"heap": {"type": "heap", "items": [["A:2", "#0"], ["C:2", "#2"]], "hi": [], "marks": {}}, "prev": {"type": "kv", "rows": [["previous", "B:1 #1", "上次发出的，分数已 −1，扣在堆外"]], "hi": [], "marks": {"previous": "sel"}, "cols": ["变量", "值", "含义"]}, "out": {"type": "array", "items": ["A", "None", "B", "A", "C", "A", "B"], "hi": [6], "marks": {"6": "ok"}, "ptrs": {}}}}, {"line": 45, "say": "第 8 次 GetAd。堆顶是 <b>A:2<\/b>。B 扣在堆外，堆顶直接就是答案。堆顶 A 和 C 同分，比第二位 id：0 更小，先插入的先出。", "stats": {"GetAd 次数": 8, "heappush": 8, "heappop": 6, "堆大小": 2}, "views": {"heap": {"type": "heap", "items": [["A:2", "#0"], ["C:2", "#2"]], "hi": [0], "marks": {}}, "prev": {"type": "kv", "rows": [["previous", "B:1 #1", "上次发出的，分数已 −1，扣在堆外"]], "hi": [], "marks": {}, "cols": ["变量", "值", "含义"]}, "out": {"type": "array", "items": ["A", "None", "B", "A", "C", "A", "B"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 46, "say": "heappop 拿走 <b>A:2<\/b>（末尾元素换到顶再下沉，O(log N)）。此刻 B 仍在堆外。", "stats": {"GetAd 次数": 8, "heappush": 8, "heappop": 7, "堆大小": 1}, "views": {"heap": {"type": "heap", "items": [["C:2", "#2"]], "hi": [], "marks": {}}, "prev": {"type": "kv", "rows": [["previous", "B:1 #1", "上次发出的，分数已 −1，扣在堆外"]], "hi": [], "marks": {}, "cols": ["变量", "值", "含义"]}, "out": {"type": "array", "items": ["A", "None", "B", "A", "C", "A", "B", "A"], "hi": [7], "marks": {"7": "cur"}, "ptrs": {}}}}, {"line": 48, "say": "把上一轮扣住的 <b>B:1<\/b> heappush 回堆（O(log N)）。", "stats": {"GetAd 次数": 8, "heappush": 9, "heappop": 7, "堆大小": 2}, "views": {"heap": {"type": "heap", "items": [["C:2", "#2"], ["B:1", "#1"]], "hi": [1], "marks": {"1": "ok"}}, "prev": {"type": "kv", "rows": [["previous", "None", "还没发过"]], "hi": [], "marks": {}, "cols": ["变量", "值", "含义"]}, "out": {"type": "array", "items": ["A", "None", "B", "A", "C", "A", "B", "A"], "hi": [7], "marks": {"7": "cur"}, "ptrs": {}}}}, {"line": 49, "say": "A 从 2 分变 1 分，扣成新的 previous。返回 <b>A<\/b>。 全部 8 次调用的结果是 A、None、B、A、C、A、B、A。不变量：每个广告恰好在「堆」或「previous」之一；堆里恰好是本次能合法发出的全部广告。每次 GetAd 至多一次 pop + 一次 push，<b>O(log N)<\/b>；空间 <b>O(N)<\/b>。", "stats": {"GetAd 次数": 8, "heappush": 9, "heappop": 7, "堆大小": 2}, "views": {"heap": {"type": "heap", "items": [["C:2", "#2"], ["B:1", "#1"]], "hi": [], "marks": {}}, "prev": {"type": "kv", "rows": [["previous", "A:1 #0", "上次发出的，分数已 −1，扣在堆外"]], "hi": [], "marks": {"previous": "sel"}, "cols": ["变量", "值", "含义"]}, "out": {"type": "array", "items": ["A", "None", "B", "A", "C", "A", "B", "A"], "hi": [7], "marks": {"7": "ok"}, "ptrs": {}}}}]}, {"name": "Follow-up 2：最近 k 次不重复", "intro": "AdServiceWithCooldown(k = 2)，插入 A(5)、B(3)、C(1)，连发六次。previous 换成一个 deque。", "panels": [{"id": "heap", "type": "heap", "title": "self.heap（可选广告）", "note": "红框 = 堆顶，黄色 = 刚插入。"}, {"id": "recent", "type": "array", "title": "self.recent（冷却队列，左边最老）", "note": "黄色 = 刚发出的进队尾；红色 = 超过 k 个、马上 popleft 放回堆的最老那个。"}, {"id": "out", "type": "array", "title": "GetAd 的返回序列", "wide": true}], "frames": [{"line": 126, "say": "InsertAd(A, 5)：和主解一样压进堆。k = 2，冷却队列 recent 最多扣住 2 个广告。", "stats": {"GetAd 次数": 0, "heappush": 1, "heappop": 0, "冷却队列长度": 0}, "views": {"heap": {"type": "heap", "items": [["A:5", "#0"]], "hi": [0], "marks": {"0": "cur"}}, "recent": {"type": "array", "items": [], "hi": [], "marks": {}, "ptrs": {}}, "out": {"type": "array", "items": [], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 126, "say": "InsertAd(B, 3)：和主解一样压进堆。", "stats": {"GetAd 次数": 0, "heappush": 2, "heappop": 0, "冷却队列长度": 0}, "views": {"heap": {"type": "heap", "items": [["A:5", "#0"], ["B:3", "#1"]], "hi": [1], "marks": {"1": "cur"}}, "recent": {"type": "array", "items": [], "hi": [], "marks": {}, "ptrs": {}}, "out": {"type": "array", "items": [], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 126, "say": "InsertAd(C, 1)：和主解一样压进堆。", "stats": {"GetAd 次数": 0, "heappush": 3, "heappop": 0, "冷却队列长度": 0}, "views": {"heap": {"type": "heap", "items": [["A:5", "#0"], ["B:3", "#1"], ["C:1", "#2"]], "hi": [2], "marks": {"2": "cur"}}, "recent": {"type": "array", "items": [], "hi": [], "marks": {}, "ptrs": {}}, "out": {"type": "array", "items": [], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 131, "say": "第 1 次 GetAd。堆顶 <b>A:5<\/b>。还没发过任何广告。", "stats": {"GetAd 次数": 1, "heappush": 3, "heappop": 0, "冷却队列长度": 0}, "views": {"heap": {"type": "heap", "items": [["A:5", "#0"], ["B:3", "#1"], ["C:1", "#2"]], "hi": [0], "marks": {}}, "recent": {"type": "array", "items": [], "hi": [], "marks": {}, "ptrs": {}}, "out": {"type": "array", "items": [], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 133, "say": "弹出 <b>A<\/b>，分数 −1 后放进 recent 队尾（O(1)）。<b>先选后释放<\/b>：这样窗口里最老的那个在本次选择时还被扣着。", "stats": {"GetAd 次数": 1, "heappush": 3, "heappop": 1, "冷却队列长度": 0}, "views": {"heap": {"type": "heap", "items": [["B:3", "#1"], ["C:1", "#2"]], "hi": [], "marks": {}}, "recent": {"type": "array", "items": ["A:4"], "hi": [0], "marks": {"0": "cur"}, "ptrs": {}, "labels": ["最老"]}, "out": {"type": "array", "items": ["A"], "hi": [0], "marks": {"0": "cur"}, "ptrs": {}}}}, {"line": 136, "say": "返回 <b>A<\/b>。现在堆里 2 个、recent 里 1 个，合起来正好是全部 3 个广告——这就是不变量。", "stats": {"GetAd 次数": 1, "heappush": 3, "heappop": 1, "冷却队列长度": 1}, "views": {"heap": {"type": "heap", "items": [["B:3", "#1"], ["C:1", "#2"]], "hi": [], "marks": {}}, "recent": {"type": "array", "items": ["A:4"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["最老"]}, "out": {"type": "array", "items": ["A"], "hi": [0], "marks": {"0": "ok"}, "ptrs": {}}}}, {"line": 131, "say": "第 2 次 GetAd。堆顶 <b>B:3<\/b>。最近发过的 A 都扣在 recent 里，堆里全是合法候选。", "stats": {"GetAd 次数": 2, "heappush": 3, "heappop": 1, "冷却队列长度": 1}, "views": {"heap": {"type": "heap", "items": [["B:3", "#1"], ["C:1", "#2"]], "hi": [0], "marks": {}}, "recent": {"type": "array", "items": ["A:4"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["最老"]}, "out": {"type": "array", "items": ["A"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 133, "say": "弹出 <b>B<\/b>，分数 −1 后放进 recent 队尾（O(1)）。", "stats": {"GetAd 次数": 2, "heappush": 3, "heappop": 2, "冷却队列长度": 1}, "views": {"heap": {"type": "heap", "items": [["C:1", "#2"]], "hi": [], "marks": {}}, "recent": {"type": "array", "items": ["A:4", "B:2"], "hi": [1], "marks": {"1": "cur"}, "ptrs": {}, "labels": ["最老", ""]}, "out": {"type": "array", "items": ["A", "B"], "hi": [1], "marks": {"1": "cur"}, "ptrs": {}}}}, {"line": 136, "say": "返回 <b>B<\/b>。堆 1 个 + recent 2 个 = 3。", "stats": {"GetAd 次数": 2, "heappush": 3, "heappop": 2, "冷却队列长度": 2}, "views": {"heap": {"type": "heap", "items": [["C:1", "#2"]], "hi": [], "marks": {}}, "recent": {"type": "array", "items": ["A:4", "B:2"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["最老", ""]}, "out": {"type": "array", "items": ["A", "B"], "hi": [1], "marks": {"1": "ok"}, "ptrs": {}}}}, {"line": 131, "say": "第 3 次 GetAd。堆顶 <b>C:1<\/b>。最近发过的 A、B 都扣在 recent 里，堆里全是合法候选。", "stats": {"GetAd 次数": 3, "heappush": 3, "heappop": 2, "冷却队列长度": 2}, "views": {"heap": {"type": "heap", "items": [["C:1", "#2"]], "hi": [0], "marks": {}}, "recent": {"type": "array", "items": ["A:4", "B:2"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["最老", ""]}, "out": {"type": "array", "items": ["A", "B"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 133, "say": "弹出 <b>C<\/b>，分数 −1 后放进 recent 队尾（O(1)）。", "stats": {"GetAd 次数": 3, "heappush": 3, "heappop": 3, "冷却队列长度": 2}, "views": {"heap": {"type": "heap", "items": [], "hi": [], "marks": {}}, "recent": {"type": "array", "items": ["A:4", "B:2", "C:0"], "hi": [2], "marks": {"2": "cur"}, "ptrs": {}, "labels": ["最老", "", ""]}, "out": {"type": "array", "items": ["A", "B", "C"], "hi": [2], "marks": {"2": "cur"}, "ptrs": {}}}}, {"line": 135, "say": "recent 有 3 个，超过 k = 2：最老的 <b>A:4<\/b> 已经隔了 k 次，popleft 放回堆（O(log N)）。如果先释放再选，它可能正好最高，只隔 k−1 次就又出现（notes 实跑：A、B、A、B…）。", "stats": {"GetAd 次数": 3, "heappush": 4, "heappop": 3, "冷却队列长度": 3}, "views": {"heap": {"type": "heap", "items": [], "hi": [], "marks": {}}, "recent": {"type": "array", "items": ["A:4", "B:2", "C:0"], "hi": [0], "marks": {"0": "bad"}, "ptrs": {}, "labels": ["最老", "", ""]}, "out": {"type": "array", "items": ["A", "B", "C"], "hi": [2], "marks": {"2": "cur"}, "ptrs": {}}}}, {"line": 136, "say": "返回 <b>C<\/b>。堆 1 个 + recent 2 个 = 3。", "stats": {"GetAd 次数": 3, "heappush": 4, "heappop": 3, "冷却队列长度": 2}, "views": {"heap": {"type": "heap", "items": [["A:4", "#0"]], "hi": [], "marks": {}}, "recent": {"type": "array", "items": ["B:2", "C:0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["最老", ""]}, "out": {"type": "array", "items": ["A", "B", "C"], "hi": [2], "marks": {"2": "ok"}, "ptrs": {}}}}, {"line": 131, "say": "第 4 次 GetAd。堆顶 <b>A:4<\/b>。最近发过的 B、C 都扣在 recent 里，堆里全是合法候选。", "stats": {"GetAd 次数": 4, "heappush": 4, "heappop": 3, "冷却队列长度": 2}, "views": {"heap": {"type": "heap", "items": [["A:4", "#0"]], "hi": [0], "marks": {}}, "recent": {"type": "array", "items": ["B:2", "C:0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["最老", ""]}, "out": {"type": "array", "items": ["A", "B", "C"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 133, "say": "弹出 <b>A<\/b>，分数 −1 后放进 recent 队尾（O(1)）。", "stats": {"GetAd 次数": 4, "heappush": 4, "heappop": 4, "冷却队列长度": 2}, "views": {"heap": {"type": "heap", "items": [], "hi": [], "marks": {}}, "recent": {"type": "array", "items": ["B:2", "C:0", "A:3"], "hi": [2], "marks": {"2": "cur"}, "ptrs": {}, "labels": ["最老", "", ""]}, "out": {"type": "array", "items": ["A", "B", "C", "A"], "hi": [3], "marks": {"3": "cur"}, "ptrs": {}}}}, {"line": 135, "say": "recent 有 3 个，超过 k = 2：最老的 <b>B:2<\/b> 已经隔了 k 次，popleft 放回堆（O(log N)）。", "stats": {"GetAd 次数": 4, "heappush": 5, "heappop": 4, "冷却队列长度": 3}, "views": {"heap": {"type": "heap", "items": [], "hi": [], "marks": {}}, "recent": {"type": "array", "items": ["B:2", "C:0", "A:3"], "hi": [0], "marks": {"0": "bad"}, "ptrs": {}, "labels": ["最老", "", ""]}, "out": {"type": "array", "items": ["A", "B", "C", "A"], "hi": [3], "marks": {"3": "cur"}, "ptrs": {}}}}, {"line": 136, "say": "返回 <b>A<\/b>。堆 1 个 + recent 2 个 = 3。", "stats": {"GetAd 次数": 4, "heappush": 5, "heappop": 4, "冷却队列长度": 2}, "views": {"heap": {"type": "heap", "items": [["B:2", "#1"]], "hi": [], "marks": {}}, "recent": {"type": "array", "items": ["C:0", "A:3"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["最老", ""]}, "out": {"type": "array", "items": ["A", "B", "C", "A"], "hi": [3], "marks": {"3": "ok"}, "ptrs": {}}}}, {"line": 131, "say": "第 5 次 GetAd。堆顶 <b>B:2<\/b>。最近发过的 C、A 都扣在 recent 里，堆里全是合法候选。", "stats": {"GetAd 次数": 5, "heappush": 5, "heappop": 4, "冷却队列长度": 2}, "views": {"heap": {"type": "heap", "items": [["B:2", "#1"]], "hi": [0], "marks": {}}, "recent": {"type": "array", "items": ["C:0", "A:3"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["最老", ""]}, "out": {"type": "array", "items": ["A", "B", "C", "A"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 133, "say": "弹出 <b>B<\/b>，分数 −1 后放进 recent 队尾（O(1)）。", "stats": {"GetAd 次数": 5, "heappush": 5, "heappop": 5, "冷却队列长度": 2}, "views": {"heap": {"type": "heap", "items": [], "hi": [], "marks": {}}, "recent": {"type": "array", "items": ["C:0", "A:3", "B:1"], "hi": [2], "marks": {"2": "cur"}, "ptrs": {}, "labels": ["最老", "", ""]}, "out": {"type": "array", "items": ["A", "B", "C", "A", "B"], "hi": [4], "marks": {"4": "cur"}, "ptrs": {}}}}, {"line": 135, "say": "recent 有 3 个，超过 k = 2：最老的 <b>C:0<\/b> 已经隔了 k 次，popleft 放回堆（O(log N)）。", "stats": {"GetAd 次数": 5, "heappush": 6, "heappop": 5, "冷却队列长度": 3}, "views": {"heap": {"type": "heap", "items": [], "hi": [], "marks": {}}, "recent": {"type": "array", "items": ["C:0", "A:3", "B:1"], "hi": [0], "marks": {"0": "bad"}, "ptrs": {}, "labels": ["最老", "", ""]}, "out": {"type": "array", "items": ["A", "B", "C", "A", "B"], "hi": [4], "marks": {"4": "cur"}, "ptrs": {}}}}, {"line": 136, "say": "返回 <b>B<\/b>。堆 1 个 + recent 2 个 = 3。", "stats": {"GetAd 次数": 5, "heappush": 6, "heappop": 5, "冷却队列长度": 2}, "views": {"heap": {"type": "heap", "items": [["C:0", "#2"]], "hi": [], "marks": {}}, "recent": {"type": "array", "items": ["A:3", "B:1"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["最老", ""]}, "out": {"type": "array", "items": ["A", "B", "C", "A", "B"], "hi": [4], "marks": {"4": "ok"}, "ptrs": {}}}}, {"line": 131, "say": "第 6 次 GetAd。堆顶 <b>C:0<\/b>。最近发过的 A、B 都扣在 recent 里，堆里全是合法候选。", "stats": {"GetAd 次数": 6, "heappush": 6, "heappop": 5, "冷却队列长度": 2}, "views": {"heap": {"type": "heap", "items": [["C:0", "#2"]], "hi": [0], "marks": {}}, "recent": {"type": "array", "items": ["A:3", "B:1"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["最老", ""]}, "out": {"type": "array", "items": ["A", "B", "C", "A", "B"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 133, "say": "弹出 <b>C<\/b>，分数 −1 后放进 recent 队尾（O(1)）。", "stats": {"GetAd 次数": 6, "heappush": 6, "heappop": 6, "冷却队列长度": 2}, "views": {"heap": {"type": "heap", "items": [], "hi": [], "marks": {}}, "recent": {"type": "array", "items": ["A:3", "B:1", "C:-1"], "hi": [2], "marks": {"2": "cur"}, "ptrs": {}, "labels": ["最老", "", ""]}, "out": {"type": "array", "items": ["A", "B", "C", "A", "B", "C"], "hi": [5], "marks": {"5": "cur"}, "ptrs": {}}}}, {"line": 135, "say": "recent 有 3 个，超过 k = 2：最老的 <b>A:3<\/b> 已经隔了 k 次，popleft 放回堆（O(log N)）。", "stats": {"GetAd 次数": 6, "heappush": 7, "heappop": 6, "冷却队列长度": 3}, "views": {"heap": {"type": "heap", "items": [], "hi": [], "marks": {}}, "recent": {"type": "array", "items": ["A:3", "B:1", "C:-1"], "hi": [0], "marks": {"0": "bad"}, "ptrs": {}, "labels": ["最老", "", ""]}, "out": {"type": "array", "items": ["A", "B", "C", "A", "B", "C"], "hi": [5], "marks": {"5": "cur"}, "ptrs": {}}}}, {"line": 136, "say": "返回 <b>C<\/b>。堆 1 个 + recent 2 个 = 3。 六次结果 A、B、C、A、B、C：任意连续 3 个都不重复。每次一次 pop + 至多一次 push，<b>O(log N)<\/b>；k = 1 时就是主解。", "stats": {"GetAd 次数": 6, "heappush": 7, "heappop": 6, "冷却队列长度": 2}, "views": {"heap": {"type": "heap", "items": [["A:3", "#0"]], "hi": [], "marks": {}}, "recent": {"type": "array", "items": ["B:1", "C:-1"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["最老", ""]}, "out": {"type": "array", "items": ["A", "B", "C", "A", "B", "C"], "hi": [5], "marks": {"5": "ok"}, "ptrs": {}}}}]}, {"name": "Follow-up 1：删除 / 改分（懒删除）", "intro": "插 A(5)、B(3)、C(4)，GetAd 发出 A；A 被扣着时改分 A→100；删掉还在堆里的 C；改 B→−10；连发三次；删掉刚放回堆的 A；再 GetAd。四种情况都会遇到：扣着时改分、堆里的被删、旧版本、弹空返回 None。", "panels": [{"id": "heap", "type": "heap", "title": "self.heap（(负分, id, 版本)，含过期项）", "note": "圆里上面是「广告:分数」，下面是版本号。红色 = 已过期（被删或版本旧），弹到时会被丢掉。"}, {"id": "ads", "type": "kv", "title": "self.ads（id → 最新分和版本）", "note": "字典才是真相：堆里的条目只有版本对上才算数。黄色 = 正在改的，绿色 = 有效 / 放回的，红色 = 过期，紫色 = 被扣住。"}, {"id": "out", "type": "array", "title": "GetAd 的返回序列", "wide": true}], "frames": [{"line": 73, "say": "InsertAd(A, 5) 返回 id <b>0<\/b>。字典 ads 存 (content, 最新分, 版本 0)，堆里只放 (负分, id, 版本)。以后删和改都靠这个 id。", "stats": {"有效广告": 1, "堆条目（含过期）": 1, "丢掉的过期条目": 0, "heappush": 1}, "views": {"heap": {"type": "heap", "items": [["A:5", "v0"]], "hi": [], "marks": {}}, "ads": {"type": "kv", "rows": [["A", "0", "5", "v0", "堆里"]], "hi": [], "marks": {"A": "cur"}, "cols": ["广告", "id", "最新分", "版本", "位置"]}, "out": {"type": "array", "items": [], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 73, "say": "InsertAd(B, 3) 返回 id <b>1<\/b>。", "stats": {"有效广告": 2, "堆条目（含过期）": 2, "丢掉的过期条目": 0, "heappush": 2}, "views": {"heap": {"type": "heap", "items": [["A:5", "v0"], ["B:3", "v0"]], "hi": [], "marks": {}}, "ads": {"type": "kv", "rows": [["A", "0", "5", "v0", "堆里"], ["B", "1", "3", "v0", "堆里"]], "hi": [], "marks": {"B": "cur"}, "cols": ["广告", "id", "最新分", "版本", "位置"]}, "out": {"type": "array", "items": [], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 73, "say": "InsertAd(C, 4) 返回 id <b>2<\/b>。", "stats": {"有效广告": 3, "堆条目（含过期）": 3, "丢掉的过期条目": 0, "heappush": 3}, "views": {"heap": {"type": "heap", "items": [["A:5", "v0"], ["B:3", "v0"], ["C:4", "v0"]], "hi": [], "marks": {}}, "ads": {"type": "kv", "rows": [["A", "0", "5", "v0", "堆里"], ["B", "1", "3", "v0", "堆里"], ["C", "2", "4", "v0", "堆里"]], "hi": [], "marks": {"C": "cur"}, "cols": ["广告", "id", "最新分", "版本", "位置"]}, "out": {"type": "array", "items": [], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 92, "say": "GetAd 弹出 <b>A:5 v0<\/b>：id 在、版本也对上，是有效条目，选它。", "stats": {"有效广告": 3, "堆条目（含过期）": 2, "丢掉的过期条目": 0, "heappush": 3}, "views": {"heap": {"type": "heap", "items": [["C:4", "v0"], ["B:3", "v0"]], "hi": [], "marks": {}}, "ads": {"type": "kv", "rows": [["A", "0", "5", "v0", "刚弹出"], ["B", "1", "3", "v0", "堆里"], ["C", "2", "4", "v0", "堆里"]], "hi": [], "marks": {"A": "ok"}, "cols": ["广告", "id", "最新分", "版本", "位置"]}, "out": {"type": "array", "items": ["A"], "hi": [0], "marks": {"0": "ok"}, "ptrs": {}}}}, {"line": 106, "say": "返回 <b>A<\/b>。字典里它的分 −1、版本 +1，previous = 0；它在堆外，所以堆里没有它的有效条目。", "stats": {"有效广告": 3, "堆条目（含过期）": 2, "丢掉的过期条目": 0, "heappush": 3}, "views": {"heap": {"type": "heap", "items": [["C:4", "v0"], ["B:3", "v0"]], "hi": [], "marks": {}}, "ads": {"type": "kv", "rows": [["A", "0", "4", "v1", "扣着"], ["B", "1", "3", "v0", "堆里"], ["C", "2", "4", "v0", "堆里"]], "hi": [], "marks": {"A": "sel"}, "cols": ["广告", "id", "最新分", "版本", "位置"]}, "out": {"type": "array", "items": ["A"], "hi": [0], "marks": {"0": "ok"}, "ptrs": {}}}}, {"line": 85, "say": "UpdateScore(A → 100)：字典里分数改成 100、版本 +1。A 正是被扣住的 previous，所以<b>只改字典、不进堆<\/b>：要是也压一条，下一次 GetAd 就可能又选到它，连发两次。等它被放回时再按新分进堆。", "stats": {"有效广告": 3, "堆条目（含过期）": 2, "丢掉的过期条目": 0, "heappush": 3}, "views": {"heap": {"type": "heap", "items": [["C:4", "v0"], ["B:3", "v0"]], "hi": [], "marks": {}}, "ads": {"type": "kv", "rows": [["A", "0", "100", "v2", "扣着"], ["B", "1", "3", "v0", "堆里"], ["C", "2", "4", "v0", "堆里"]], "hi": [], "marks": {"A": "sel"}, "cols": ["广告", "id", "最新分", "版本", "位置"]}, "out": {"type": "array", "items": ["A"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 77, "say": "RemoveAd(C)：只从字典删掉，O(1)。堆里它的条目<b>先不管<\/b>（堆不支持按值删除，找它要 O(N)），现在它变成红色过期项，等浮到堆顶被弹出时发现「id 不在 ads 里」再丢——这就是<b>懒删除<\/b>。", "stats": {"有效广告": 3, "堆条目（含过期）": 2, "丢掉的过期条目": 0, "heappush": 3}, "views": {"heap": {"type": "heap", "items": [["C:4", "v0"], ["B:3", "v0"]], "hi": [], "marks": {}}, "ads": {"type": "kv", "rows": [["A", "0", "100", "v2", "扣着"], ["B", "1", "3", "v0", "堆里"]], "hi": [], "marks": {}, "cols": ["广告", "id", "最新分", "版本", "位置"]}, "out": {"type": "array", "items": ["A"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 86, "say": "UpdateScore(B → -10)：版本 +1，压一条<b>新版本<\/b>进堆（O(log H)）。旧条目还在堆里，变成红色的过期项——光看 id 分不出新旧，<b>版本号<\/b>对上的才算数。", "stats": {"有效广告": 2, "堆条目（含过期）": 3, "丢掉的过期条目": 0, "heappush": 4}, "views": {"heap": {"type": "heap", "items": [["C:4", "v0"], ["B:3", "v0"], ["B:-10", "v1"]], "hi": [], "marks": {"0": "bad", "1": "bad"}}, "ads": {"type": "kv", "rows": [["A", "0", "100", "v2", "扣着"], ["B", "1", "-10", "v1", "堆里"]], "hi": [], "marks": {"B": "cur"}, "cols": ["广告", "id", "最新分", "版本", "位置"]}, "out": {"type": "array", "items": ["A"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 92, "say": "GetAd 弹出 <b>C:4 v0<\/b>：id 2 已被删除，<b>丢掉<\/b>，继续弹。每条过期项一生只会被弹这一次，所以清理成本摊到当初制造它的那次操作上，均摊 O(log H)。", "stats": {"有效广告": 2, "堆条目（含过期）": 2, "丢掉的过期条目": 1, "heappush": 4}, "views": {"heap": {"type": "heap", "items": [["B:3", "v0"], ["B:-10", "v1"]], "hi": [], "marks": {"0": "bad"}}, "ads": {"type": "kv", "rows": [["A", "0", "100", "v2", "扣着"], ["B", "1", "-10", "v1", "堆里"]], "hi": [], "marks": {}, "cols": ["广告", "id", "最新分", "版本", "位置"]}, "out": {"type": "array", "items": ["A", "C"], "hi": [1], "marks": {"1": "bad"}, "ptrs": {}}}}, {"line": 92, "say": "GetAd 弹出 <b>B:3 v0<\/b>：字典里 B 已是 v1，这是改分前的<b>旧条目<\/b>，丢掉，继续弹。", "stats": {"有效广告": 2, "堆条目（含过期）": 1, "丢掉的过期条目": 2, "heappush": 4}, "views": {"heap": {"type": "heap", "items": [["B:-10", "v1"]], "hi": [], "marks": {}}, "ads": {"type": "kv", "rows": [["A", "0", "100", "v2", "扣着"], ["B", "1", "-10", "v1", "堆里"]], "hi": [], "marks": {"B": "bad"}, "cols": ["广告", "id", "最新分", "版本", "位置"]}, "out": {"type": "array", "items": ["A", "B"], "hi": [1], "marks": {"1": "bad"}, "ptrs": {}}}}, {"line": 92, "say": "GetAd 弹出 <b>B:-10 v1<\/b>：id 在、版本也对上，是有效条目，选它。", "stats": {"有效广告": 2, "堆条目（含过期）": 0, "丢掉的过期条目": 2, "heappush": 4}, "views": {"heap": {"type": "heap", "items": [], "hi": [], "marks": {}}, "ads": {"type": "kv", "rows": [["A", "0", "100", "v2", "扣着"], ["B", "1", "-10", "v1", "刚弹出"]], "hi": [], "marks": {"B": "ok"}, "cols": ["广告", "id", "最新分", "版本", "位置"]}, "out": {"type": "array", "items": ["A", "B"], "hi": [1], "marks": {"1": "ok"}, "ptrs": {}}}}, {"line": 103, "say": "放回上次扣住的 <b>A<\/b>：分数和版本从<b>字典<\/b>里读最新的（100 分 v2），所以扣着期间改过的分在这里生效。", "stats": {"有效广告": 2, "堆条目（含过期）": 1, "丢掉的过期条目": 2, "heappush": 5}, "views": {"heap": {"type": "heap", "items": [["A:100", "v2"]], "hi": [], "marks": {}}, "ads": {"type": "kv", "rows": [["A", "0", "100", "v2", "堆里"], ["B", "1", "-10", "v1", "刚弹出"]], "hi": [], "marks": {"A": "ok"}, "cols": ["广告", "id", "最新分", "版本", "位置"]}, "out": {"type": "array", "items": ["A", "B"], "hi": [1], "marks": {"1": "cur"}, "ptrs": {}}}}, {"line": 106, "say": "返回 <b>B<\/b>。字典里分 −1、版本 +1，扣住。", "stats": {"有效广告": 2, "堆条目（含过期）": 1, "丢掉的过期条目": 2, "heappush": 5}, "views": {"heap": {"type": "heap", "items": [["A:100", "v2"]], "hi": [], "marks": {}}, "ads": {"type": "kv", "rows": [["A", "0", "100", "v2", "堆里"], ["B", "1", "-11", "v2", "扣着"]], "hi": [], "marks": {"B": "sel"}, "cols": ["广告", "id", "最新分", "版本", "位置"]}, "out": {"type": "array", "items": ["A", "B"], "hi": [1], "marks": {"1": "ok"}, "ptrs": {}}}}, {"line": 92, "say": "GetAd 弹出 <b>A:100 v2<\/b>：id 在、版本也对上，是有效条目，选它。", "stats": {"有效广告": 2, "堆条目（含过期）": 0, "丢掉的过期条目": 2, "heappush": 5}, "views": {"heap": {"type": "heap", "items": [], "hi": [], "marks": {}}, "ads": {"type": "kv", "rows": [["A", "0", "100", "v2", "刚弹出"], ["B", "1", "-11", "v2", "扣着"]], "hi": [], "marks": {"A": "ok"}, "cols": ["广告", "id", "最新分", "版本", "位置"]}, "out": {"type": "array", "items": ["A", "B", "A"], "hi": [2], "marks": {"2": "ok"}, "ptrs": {}}}}, {"line": 103, "say": "放回上次扣住的 <b>B<\/b>：分数和版本从<b>字典<\/b>里读最新的（-11 分 v2），所以扣着期间改过的分在这里生效。", "stats": {"有效广告": 2, "堆条目（含过期）": 1, "丢掉的过期条目": 2, "heappush": 6}, "views": {"heap": {"type": "heap", "items": [["B:-11", "v2"]], "hi": [], "marks": {}}, "ads": {"type": "kv", "rows": [["A", "0", "100", "v2", "刚弹出"], ["B", "1", "-11", "v2", "堆里"]], "hi": [], "marks": {"B": "ok"}, "cols": ["广告", "id", "最新分", "版本", "位置"]}, "out": {"type": "array", "items": ["A", "B", "A"], "hi": [2], "marks": {"2": "cur"}, "ptrs": {}}}}, {"line": 106, "say": "返回 <b>A<\/b>。字典里分 −1、版本 +1，扣住。", "stats": {"有效广告": 2, "堆条目（含过期）": 1, "丢掉的过期条目": 2, "heappush": 6}, "views": {"heap": {"type": "heap", "items": [["B:-11", "v2"]], "hi": [], "marks": {}}, "ads": {"type": "kv", "rows": [["A", "0", "99", "v3", "扣着"], ["B", "1", "-11", "v2", "堆里"]], "hi": [], "marks": {"A": "sel"}, "cols": ["广告", "id", "最新分", "版本", "位置"]}, "out": {"type": "array", "items": ["A", "B", "A"], "hi": [2], "marks": {"2": "ok"}, "ptrs": {}}}}, {"line": 92, "say": "GetAd 弹出 <b>B:-11 v2<\/b>：id 在、版本也对上，是有效条目，选它。", "stats": {"有效广告": 2, "堆条目（含过期）": 0, "丢掉的过期条目": 2, "heappush": 6}, "views": {"heap": {"type": "heap", "items": [], "hi": [], "marks": {}}, "ads": {"type": "kv", "rows": [["A", "0", "99", "v3", "扣着"], ["B", "1", "-11", "v2", "刚弹出"]], "hi": [], "marks": {"B": "ok"}, "cols": ["广告", "id", "最新分", "版本", "位置"]}, "out": {"type": "array", "items": ["A", "B", "A", "B"], "hi": [3], "marks": {"3": "ok"}, "ptrs": {}}}}, {"line": 103, "say": "放回上次扣住的 <b>A<\/b>：分数和版本从<b>字典<\/b>里读最新的（99 分 v3），所以扣着期间改过的分在这里生效。", "stats": {"有效广告": 2, "堆条目（含过期）": 1, "丢掉的过期条目": 2, "heappush": 7}, "views": {"heap": {"type": "heap", "items": [["A:99", "v3"]], "hi": [], "marks": {}}, "ads": {"type": "kv", "rows": [["A", "0", "99", "v3", "堆里"], ["B", "1", "-11", "v2", "刚弹出"]], "hi": [], "marks": {"A": "ok"}, "cols": ["广告", "id", "最新分", "版本", "位置"]}, "out": {"type": "array", "items": ["A", "B", "A", "B"], "hi": [3], "marks": {"3": "cur"}, "ptrs": {}}}}, {"line": 106, "say": "返回 <b>B<\/b>。字典里分 −1、版本 +1，扣住。", "stats": {"有效广告": 2, "堆条目（含过期）": 1, "丢掉的过期条目": 2, "heappush": 7}, "views": {"heap": {"type": "heap", "items": [["A:99", "v3"]], "hi": [], "marks": {}}, "ads": {"type": "kv", "rows": [["A", "0", "99", "v3", "堆里"], ["B", "1", "-12", "v3", "扣着"]], "hi": [], "marks": {"B": "sel"}, "cols": ["广告", "id", "最新分", "版本", "位置"]}, "out": {"type": "array", "items": ["A", "B", "A", "B"], "hi": [3], "marks": {"3": "ok"}, "ptrs": {}}}}, {"line": 77, "say": "RemoveAd(A)：只从字典删掉，O(1)。堆里它的条目<b>先不管<\/b>（堆不支持按值删除，找它要 O(N)），现在它变成红色过期项，等浮到堆顶被弹出时发现「id 不在 ads 里」再丢——这就是<b>懒删除<\/b>。", "stats": {"有效广告": 2, "堆条目（含过期）": 1, "丢掉的过期条目": 2, "heappush": 7}, "views": {"heap": {"type": "heap", "items": [["A:99", "v3"]], "hi": [], "marks": {}}, "ads": {"type": "kv", "rows": [["B", "1", "-12", "v3", "扣着"]], "hi": [], "marks": {}, "cols": ["广告", "id", "最新分", "版本", "位置"]}, "out": {"type": "array", "items": ["A", "B", "A", "B"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 92, "say": "GetAd 弹出 <b>A:99 v3<\/b>：id 0 已被删除，<b>丢掉<\/b>，继续弹。每条过期项一生只会被弹这一次，所以清理成本摊到当初制造它的那次操作上，均摊 O(log H)。", "stats": {"有效广告": 1, "堆条目（含过期）": 0, "丢掉的过期条目": 3, "heappush": 7}, "views": {"heap": {"type": "heap", "items": [], "hi": [], "marks": {}}, "ads": {"type": "kv", "rows": [["B", "1", "-12", "v3", "扣着"]], "hi": [], "marks": {}, "cols": ["广告", "id", "最新分", "版本", "位置"]}, "out": {"type": "array", "items": ["A", "B", "A", "B", "A"], "hi": [4], "marks": {"4": "bad"}, "ptrs": {}}}}, {"line": 98, "say": "堆弹空了也没找到有效条目（while 循环正常结束走 else），返回 <b>None<\/b>。 结果 A、B、A、B、None。InsertAd / UpdateScore O(log H)，RemoveAd O(1)，GetAd 均摊 O(log H)；空间 O(N + U)，U 是还没清掉的过期条目。", "stats": {"有效广告": 1, "堆条目（含过期）": 0, "丢掉的过期条目": 3, "heappush": 7}, "views": {"heap": {"type": "heap", "items": [], "hi": [], "marks": {}}, "ads": {"type": "kv", "rows": [["B", "1", "-12", "v3", "扣着"]], "hi": [], "marks": {}, "cols": ["广告", "id", "最新分", "版本", "位置"]}, "out": {"type": "array", "items": ["A", "B", "A", "B", "None"], "hi": [4], "marks": {"4": "bad"}, "ptrs": {}}}}]}], "why": {"title": "为什么把上一个「扣在堆外」，而不是弹出来再检查", "nav": "为什么扣在堆外", "intro": ["最自然的写法是：弹出堆顶，发现是上一个就再弹一个，发完把两个都塞回去。它也对，但「上一个」一直待在候选里，每次都得判断、都得多一次 pop/push。", "主解换个角度：<b>让上一个根本不在候选里<\/b>。把它扣在 previous，堆里恰好是「本次能合法发出」的全部广告，堆顶直接就是答案，不用任何判断。顺序必须是<b>先弹、再放回<\/b>：弹的时候它还在堆外。"], "boxes": [{"win": true, "tag": "主解：扣在堆外", "title": "堆里只放合法候选，堆顶就是答案", "items": ["不变量：每个广告恰好在堆里或 previous 之一；堆里恰好是本次可以合法发出的全部广告。", "先 heappop 取本次（此时上一个在堆外，不可能被选），再 heappush 放回上一个，本次 −1 后扣成新的 previous。", "每次 GetAd 至多一次 pop + 一次 push，O(log N)；不用比较 id 判断「是不是上一个」。", "堆空时返回 None 且不放回：None 不算一次发出，限制不解除（动画第 2 次 GetAd）。", "存负分是因为 heapq 只有小根堆；第二位放插入 id，同分先插先出，也永远不会去比 content。"]}, {"win": false, "tag": "自然的替代：弹两次再放回", "title": "上一个留在堆里，每次都要判断", "items": ["弹出堆顶，若是上一个就再弹一个，发完把多弹的放回去。", "时间也是 O(log N)，但常数更大：每次多一次 pop + push。", "「是不是上一个」要比 id；内容相同的两条独立广告靠 content 判断会错。", "分数 −1 还得改在已经放回堆里的那条上，容易漏。"]}, {"win": false, "tag": "写错顺序：先放回再弹", "title": "上一个刚好最高时会连发", "items": ["先把 previous push 回去，再 pop：如果它分最高，立刻又被选中。", "实跑：A(5)、B(3) 四次 GetAd 得到 A、A、A、B，正确是 A、B、A、B。", "Follow-up 2 同理：必须「先选、后释放最老的」，否则只隔 k−1 次就重复。"]}, {"win": false, "tag": "朴素扫描", "title": "列表里每次扫一遍", "items": ["InsertAd O(1)，GetAd 扫全部找「最高且不是上一个」，O(N)。", "改分、删除最方便，直接改列表。", "广告多、频繁取时每次都要看完 N 个；适合当暴力对拍。"]}]}, "scale": {"title": "规模一变，谁先扛不住", "intro": ["滑块调广告数 N 和 GetAd 调用次数 Q。条长是基本操作数（log 以 2 为底），每组按最大的那条画满。"], "params": [{"id": "N", "label": "广告数 N", "min": 1, "max": 7, "val": 4, "log": true}, {"id": "Q", "label": "GetAd 次数 Q", "min": 1, "max": 7, "val": 5, "log": true}], "groups": [{"title": "Q 次 GetAd 的总代价", "unit": " 步", "rows": [["堆 + 扣住上一个：Q·2log N", "Q*2*lg(N)", "g"], ["弹两次再放回：Q·4log N", "Q*4*lg(N)", ""], ["朴素扫描：Q·N", "Q*N", "c"]]}, {"title": "建好 N 个广告的代价", "unit": " 步", "rows": [["逐个 InsertAd：N·log N", "N*lg(N)", "g"], ["朴素列表 append：N", "N", "g"]]}, {"title": "额外空间", "unit": " 条", "rows": [["主解 / 冷却版：N", "N", "g"], ["懒删除版最坏：N + 过期项（按每个广告改分 3 次估）", "N*4", "c"]]}], "note": "主解每次 GetAd 是一次 heappop + 一次 heappush，各约 log N 步；「弹两次再放回」在上一个正好是堆顶时要两次 pop + 两次 push。懒删除的过期项个数取决于改分次数，这里按每个广告改 3 次估。"}, "ops": {"title": "每个操作到底花多少", "intro": ["堆是一棵完全二叉树，存在数组里，N 个元素高 log N。下面每个动作的代价都对应动画里的一步。"], "cols": ["操作", "代码", "做了什么", "代价", "动画里在哪"], "code_col": 1, "cost_col": 3, "rows": [["插入", "heappush(heap, (-score, id, content))", "放到末尾再上浮", "O(log N)", "场景 1 黄色节点出现"], ["取本次", "heappop(self.heap)", "末尾换到顶再下沉，拿到合法最高分", "O(log N)", "场景 1 红框堆顶被拿走"], ["放回上一个", "heappush(self.heap, self.previous)", "上一轮扣住的回到候选里", "O(log N)", "场景 1 绿色节点"], ["扣住本次", "self.previous = (negative_score + 1, ...)", "分数 −1（负分 +1），不进堆", "O(1)", "场景 1 previous 变紫"], ["冷却入队 / 释放", "recent.append / popleft", "最近 k 个扣在 deque；超了把最老的放回堆", "O(1) + O(log N)", "场景 2 队列和红色最老项"], ["删除", "self.ads.pop(ad_id, None)", "只删字典，堆里的条目留着等弹到再丢", "O(1)", "场景 3 堆里节点变红"], ["改分", "heappush(heap, (-score, id, version + 1))", "版本 +1，压一条新条目；扣着的只改字典", "O(log H)", "场景 3 新条目 + 旧条目变红"], ["清理过期", "while self.heap: ... continue", "弹到 id 不在或版本不对的就丢", "每条一生一次，均摊 O(log H)", "场景 3「丢掉的过期条目」计数"]]}, "cmp_note": "N 是广告数。面试先写「堆 + 扣住上一个」，主动说清「先弹后放回」的顺序为什么不能反；追问删除 / 改分就答「字典 + 版本号 + 懒删除」，追问最近 k 次就把 previous 换成 deque——这就是面试官想听的 trade-off。", "extra": [{"id": "proof", "title": "为什么答案一定对（不变量）", "nav": "为什么一定对", "html": "<ol><li><b>不变量<\/b>（每次 GetAd 结束后）：每个广告恰好在两处之一——堆里，或 previous；previous 是上一次发出的广告（已 −1）；堆里恰好是下一次可以合法发出的全部广告。<\/li><li><b>保持<\/b>：GetAd 先 heappop，弹出的是合法候选里分最高（同分 id 最小）的，满足题意；此时上一个在堆外不会被选。接着把上一个放回（它只需被排除一轮），本次 −1 后成为新的 previous、不进堆。于是下一轮的堆恰好是「除本次以外」的全部广告，不变量成立。<\/li><li><b>堆空<\/b>：返回 None，previous 不放回，状态不变，不变量仍成立；之后 InsertAd 的新广告进堆，下一次 GetAd 弹新的、再把 previous 还回去。<\/li><li><b>Follow-up 2<\/b>：不变量换成「recent 里是最近 min(k, 已发次数) 次发出的广告，堆里是其余全部」。先选后释放保证被释放的那个距今已隔 k 次。<\/li><li><b>Follow-up 1<\/b>：不变量是「ads 是真相；堆里每个有效广告（不是 previous）恰好有一条版本对上的条目，其余都是过期项」。弹到过期项就丢，所以第一个版本对上的就是合法最高分。<\/li><\/ol>"}, {"id": "bugs", "title": "易错现场", "nav": "易错现场", "html": "<p>下面四条来自 notes 的实跑记录：<\/p><table><tr><th>写错的地方<\/th><th>输入<\/th><th>错误输出<\/th><th>正确输出<\/th><\/tr><tr><td>先放回 previous 再弹堆<\/td><td>A(5)、B(3)，四次 GetAd<\/td><td>A、A、A、B<\/td><td>A、B、A、B<\/td><\/tr><tr><td>分数 −1 写成 negative_score − 1<\/td><td>A(5)、B(3)、C(3)，八次<\/td><td>A、B 交替，C 从不出现<\/td><td>A、B、A、C、A、B、A、C<\/td><\/tr><tr><td>堆元组只放 (-score, content)<\/td><td>先插 b(1) 再插 a(1)<\/td><td>先返回 a（content 是 dict 时直接 TypeError）<\/td><td>先返回 b<\/td><\/tr><tr><td>改分时给被扣住的也压一条<\/td><td>A(5)、B(3)，GetAd，UpdateScore(A, 100)<\/td><td>下一次又返回 A<\/td><td>B<\/td><\/tr><\/table><p>第二条最隐蔽：负分存储下「减分」是 <code>+1<\/code>，写成 −1 分数反而越发越高。<\/p>"}], "uml": [{"title": "类图：三份独立实现", "src": "classDiagram\n  class AdService {\n    +heap list\n    +previous tuple\n    +next_id int\n    +InsertAd(content, score) None\n    +GetAd() str\n  }\n  class AdServiceWithCooldown {\n    +heap list\n    +recent deque\n    +k int\n    +next_id int\n    +InsertAd(content, score) None\n    +GetAd() str\n  }\n  class AdServiceWithUpdates {\n    +heap list\n    +ads dict\n    +previous int\n    +next_id int\n    +InsertAd(content, score) int\n    +RemoveAd(ad_id) None\n    +UpdateScore(ad_id, score) None\n    +GetAd() str\n  }\n  class HeapEntry {\n    +negative_score int\n    +ad_id int\n    +content str\n  }\n  AdService o-- HeapEntry : 堆里和 previous\n  AdServiceWithCooldown o-- HeapEntry : 堆里和 recent"}, {"title": "主解 GetAd 流程", "src": "flowchart TD\n  A[GetAd] --> B{堆空?}\n  B -- 是 --> N[返回 None, previous 不动]\n  B -- 否 --> C[heappop 取堆顶 = 本次]\n  C --> D{previous 不是 None?}\n  D -- 是 --> E[heappush 放回 previous]\n  D -- 否 --> F\n  E --> F[previous = 本次, 分数减 1, 不进堆]\n  F --> G[返回 content]"}, {"title": "时序图：样例第二次 GetAd", "src": "sequenceDiagram\n  participant C as Client\n  participant S as AdService\n  participant H as 小根堆\n  C->>S: GetAd\n  S->>H: heappop\n  H-->>S: B 3 分\n  S->>H: heappush previous A 4 分\n  S->>S: previous = B 2 分\n  S-->>C: B"}], "understand": {"plain": ["这是一道设计题：要你写一个类，有两个操作。<b>InsertAd(content, score)<\/b> 往系统里加一个广告；<b>GetAd()<\/b> 每调用一次就返回一个广告的 content。", "GetAd 的规则：返回<b>当前分数最高<\/b>的广告，但<b>不能和上一次返回的是同一个<\/b>；返回之后它的分数 <b>−1<\/b>。没有能选的就返回 <b>None<\/b>。", "要你求的不是一个数，而是「一串调用，每次返回什么」：做对选择、维护好分数和「上一个」。"], "examples": [{"name": "样例 1", "input": {"操作序列": {"type": "kv", "rows": [["1", "InsertAd(\"A\", 5)"], ["2", "InsertAd(\"B\", 3)"], ["3 ~ 6", "GetAd() 连续 4 次"]], "hi": [], "marks": {}, "cols": ["步", "调用"]}}, "output": {"4 次 GetAd 的返回": {"type": "array", "items": ["A", "B", "A", "B"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok"}, "ptrs": {}}}, "why": "A 最高先发（5->4）；第 2 次 A 刚发过不能选，只能 B（3->2）；第 3 次 A 解禁，4 > 2 发 A；第 4 次又轮到 B。所以 <b>A、B、A、B<\/b>。"}, {"name": "样例 2（只剩一个广告）", "input": {"操作序列": {"type": "kv", "rows": [["1", "InsertAd(\"single\", 0)"], ["2", "GetAd()"], ["3", "GetAd()"], ["4", "InsertAd(\"other\", -5)"], ["5", "GetAd()"], ["6", "GetAd()"]], "hi": [], "marks": {}, "cols": ["步", "调用"]}}, "output": {"4 次 GetAd 的返回": {"type": "array", "items": ["single", "None", "other", "single"], "hi": [], "marks": {"0": "ok", "1": "bad", "2": "ok", "3": "ok"}, "ptrs": {}}}, "why": "single 发出后被禁一轮，又没别的广告 -> <b>None<\/b>（这次不算发出，single 还是被禁）；插入 other 后，虽然 -5 分更低，single 还被禁着，只能发 other；再下一次 single 解禁。"}], "rules": [{"rule": "同分时按插入顺序，先插入的先发。", "eg": "InsertAd(first, -2)、InsertAd(second, -2)，GetAd 三次 -> first、second、first。"}, {"rule": "「不能连续」只管上一次，不管「谁发得多」：低分广告可能永远轮不到。", "eg": "A(5)、B(3)、C(1)，GetAd 六次 -> A、B、A、B、A、B，C 一次都没出。"}, {"rule": "返回 None 不算一次发出，上一个仍然被禁；分数减到 0、负数照样发。", "eg": "样例 2：single、None，插入 other(-5) 后 -> other、single。"}, {"rule": "同一个 content 插两次算两个独立广告（sol 的约定，要问清），所以可以连着返回同一个 content。", "eg": "InsertAd(A, 5)、InsertAd(A, 3)，GetAd 三次 -> A、A、A（两个不同的 A 轮流）。"}], "idea": {"signals": ["「每次返回分数最高的」+ 分数会变 + 反复调用 -> 要一个能反复取最大值的结构：<b>大根堆<\/b>（Python 用小根堆存负分）。", "「不能连续两次同一个」：被禁的永远只有<b>一个<\/b>，就是上一次发出的那个 -> 只要单独记住它就行。", "「同分按插入顺序」-> 堆里除了分数还要带一个自增序号来破平局。"], "derive": ["手算时每一轮我们做了三件事：先把上一个拿开 -> 在剩下的里面挑最高分 -> 发出后 −1，它变成新的「上一个」。", "「在剩下的里面挑最高分」= 堆顶。前提是堆里<b>不能有<\/b>上一个，所以把上一个放在堆外的一个变量 previous 里。", "发出一个新的之后，旧的上一个就解禁了：把它推回堆；新发出的（已经 −1）放进 previous。", "顺序必须是<b>先弹堆顶、再放回旧的上一个<\/b>：弹的时候旧的还在堆外，才不会被连发两次。"], "why": ["<b>堆里恰好是本轮所有合法候选<\/b>：每个广告要么在堆里，要么是 previous；previous 就是唯一被禁的那个。", "<b>所以堆顶就是答案<\/b>：合法候选里分数最高、同分序号最小的那个，正好是题目要的。", "<b>每一轮之后这个性质还成立<\/b>：发出的那个进 previous（下一轮被禁），旧的 previous 回堆（下一轮解禁）。", "<b>堆空就返回 None<\/b>，previous 留在外面不动，这正是「None 不算一次发出」。下面的「为什么一定对」把不变量展开。"], "not": ["「每次直接取最高分，不管连续」：样例 1 会返回 A、A、A、B（A 5->4->3 后才和 B 同分 3、再按插入顺序又发一次 A），违反规则 ②。", "「先把上一个放回堆、再弹堆顶」（顺序写反）：实跑也得 A、A、A、B，previous 刚放回就又被弹出来。", "「每次扫一遍所有广告挑最高的非上一个」：结果对，但每次 GetAd 是 O(N)，广告多、调用多时太慢；堆是 O(log N)。"]}, "ask": ["分数相同谁先？（sol：先插入的先）", "分数减到 0 或负数还发吗？（sol：继续发）", "只剩一个广告且刚发过，返回什么？这次算不算发出？（返回 None，不算，限制不解除）", "同一个 content 插两次算一个还是两个？（sol：两个独立广告；面经转述没说，要问）", "要不要删除 / 改分、要不要线程安全？（follow-up）"], "card": "<p><b>题目<\/b>：InsertAd(content, score) 加广告；GetAd() 返回分数最高的广告，不能和上一次是同一个，返回后分数 −1。<\/p><p><b>求<\/b>：每次 GetAd 返回什么。<\/p><p><b>样例 1<\/b>：插入 A(5)、B(3)，GetAd 四次 -> <b>A、B、A、B<\/b>。<\/p><p>左边先像人一样手算一遍，不看代码。<\/p>"}, "code": "# ===== 题目理解 =====\n# 每次返回当前可选广告中分数最高的 content，返回后分数减一。\n# 刚发过的广告暂时不能选；没有可选广告时返回 None。\n# 假设：同分按插入顺序；负分继续发；每次插入是独立广告，允许内容相同。\n# 假设：None 不算一次发出，不解除限制；不要求线程安全。\n# ===== 样例答案 =====\n# 输入 A(5)、B(3)，连续调用四次 -> 输出 A、B、A、B。\n# ===== 核心思路（分步骤）=====\n# 1. 用 (-score, id, content) 建小根堆，等效于分数优先的大根堆。\n# 2. 上次发出的广告扣在堆外，因此堆顶一定是当前合法的最佳选择。\n# 3. 先取出本次广告，再放回上次广告，最后扣住本次减分后的广告。\n# 4. 归纳可知堆中恰好包含全部合法广告，排序同时保证最高分和同分顺序。\n# ===== 代码结构 =====\n# - 无需建图：InsertAd 负责建立堆，GetAd 负责选择和状态更新。\n# - AdService：主解；AdServiceWithUpdates：删除与改分。\n# - AdServiceWithCooldown：最近 k 次不能重复；main：初始化和断言测试。\n# ===== 复杂度 =====\n# N 为广告数，k 为冷却窗口；堆操作的 log N 在 N <= 1 时按常数计。\n# 主解：InsertAd / GetAd 时间 O(log N)，每次只有常数次堆弹出和压入。\n# 主解空间 O(N)，每个广告只在堆或暂存位置出现一次。\n# 对比：朴素扫描每次取广告 O(N)，堆将选择时间降至 O(log N)。\n# ===== 解法对比 =====\n# - 朴素扫描：插入时间 O(1)，取广告时间 O(N)，空间 O(N)。\n#   优势：实现简单；劣势：每次遍历广告；什么时候选它：广告少或作为暴力对拍基准。\n# - 堆加暂扣广告（主解）：插入 / 取广告时间 O(log N)，空间 O(N)。\n#   优势：直接获得合法最高分；劣势：需要维护暂扣状态；什么时候选它：广告多且频繁取广告。\n\nimport heapq\nfrom collections import deque\n\n\nclass AdService:\n    def __init__(self):\n        self.heap = []  # 广告堆 ad heap\n        self.previous = None  # 暂扣广告 withheld previous ad\n        self.next_id = 0  # 插入序号 insertion ID\n\n    def InsertAd(self, content: str, score: int) -> None:\n        heapq.heappush(self.heap, (-score, self.next_id, content))\n        self.next_id += 1\n\n    def GetAd(self):\n        if not self.heap:\n            return None\n        negative_score, ad_id, content = heapq.heappop(self.heap)\n        if self.previous is not None:\n            heapq.heappush(self.heap, self.previous)\n        self.previous = (negative_score + 1, ad_id, content)\n        return content\n\n\n# ===== Follow-up 1：删除广告 / 修改分数 =====\n# H 为包含过期项的堆大小，N 为有效广告数，U 为尚未清理的过期项数。\n# 复杂度：时间 InsertAd / UpdateScore O(log(H + 2))，RemoveAd 平均 O(1)，因为分别压堆或删除字典项。\n# GetAd 最坏 O((H + 1) log(H + 2))，因为可能清理整个堆；每个旧项仅清理一次，操作序列均摊 O(log(H_max + 2))。\n# 空间 O(N + U)，因为字典保存有效广告，堆另外保留过期项；H_max 是操作序列中的最大堆大小。\n# 对比：朴素字典更新平均 O(1)、取广告 O(N)；惰性堆适合频繁取广告，但要承担旧项空间。\n# 假设：此扩展的 InsertAd 返回 id，便于调用 RemoveAd 和 UpdateScore。\n# 未知或已删除 id 的操作不生效；UpdateScore 设置绝对分数。\nclass AdServiceWithUpdates:\n    def __init__(self):\n        self.heap = []  # 候选记录 candidate entries\n        self.previous = None  # 上次广告 ID previous ad ID\n        self.next_id = 0  # 新广告序号 next ad ID\n        # 🔴 改动1：字典保存最新分数和版本，旧堆项无需随机删除。\n        self.ads = {}  # id -> (content, score, version)，有效广告 live ads\n\n    def InsertAd(self, content: str, score: int) -> int:\n        ad_id = self.next_id  # 广告标识 ad ID\n        self.next_id += 1\n        self.ads[ad_id] = (content, score, 0)\n        heapq.heappush(self.heap, (-score, ad_id, 0))\n        return ad_id\n\n    def RemoveAd(self, ad_id: int) -> None:\n        # 🔴 改动2：仅删除有效记录，堆中的旧项留待弹出时清理。\n        self.ads.pop(ad_id, None)\n\n    def UpdateScore(self, ad_id: int, score: int) -> None:\n        if ad_id not in self.ads:\n            return\n        content, old_score, version = self.ads[ad_id]\n        self.ads[ad_id] = (content, score, version + 1)\n        # 🔴 改动3：暂扣广告更新后仍扣住，其他广告压入新版本。\n        if ad_id != self.previous:\n            heapq.heappush(self.heap, (-score, ad_id, version + 1))\n\n    def GetAd(self):\n        # 🔴 改动4：选择前丢弃删除或版本过期的记录。\n        while self.heap:\n            negative_score, ad_id, version = heapq.heappop(self.heap)\n            if ad_id not in self.ads:\n                continue\n            if self.ads[ad_id][2] != version:\n                continue\n            break\n        else:\n            return None\n        # 🔴 改动5：从字典读取暂扣广告的最新分数，已删除则不放回。\n        if self.previous in self.ads:\n            old_content, old_score, old_version = self.ads[self.previous]\n            heapq.heappush(self.heap, (-old_score, self.previous, old_version))\n        content, score, version = self.ads[ad_id]\n        self.ads[ad_id] = (content, score - 1, version + 1)\n        self.previous = ad_id\n        return content\n\n\n# ===== Follow-up 2：最近 k 次不能重复 =====\n# 复杂度：时间 InsertAd / GetAd O(log N)，空间 O(N + k)，因为每次常数次堆操作并维护至多 k 项的队列。\n# 队列与堆实际合计只有 N 个广告，故空间还能收紧为 O(N)；初始化时间与空间均为 O(1)。\n# 对比：朴素扫描加冷却集合每次选择 O(N)，堆加队列把选择降至 O(log N)。\n# 按追问“最近 k 次”解释，而非允许连续出现 k-1 次；k=1 即主解。\nclass AdServiceWithCooldown:\n    def __init__(self, k: int):\n        if k < 0:\n            raise ValueError('k must be nonnegative')\n        self.heap = []  # 可选广告 available ads\n        self.next_id = 0  # 插入序号 insertion ID\n        # 🔴 改动6：用队列保存最近 k 次发出的广告，替代单个 previous。\n        self.recent = deque()  # 冷却队列 cooldown queue\n        self.k = k  # 禁止重复的窗口长度 cooldown window\n\n    def InsertAd(self, content: str, score: int) -> None:\n        heapq.heappush(self.heap, (-score, self.next_id, content))\n        self.next_id += 1\n\n    def GetAd(self):\n        if not self.heap:\n            return None\n        negative_score, ad_id, content = heapq.heappop(self.heap)\n        # 🔴 改动7：本次选定后才释放超出窗口的最老广告，保证最近 k 次不重复。\n        self.recent.append((negative_score + 1, ad_id, content))\n        if len(self.recent) > self.k:\n            heapq.heappush(self.heap, self.recent.popleft())\n        return content\n\n\n# ===== 常见追问 =====\n# 多线程：同一实例的每个公开方法均用同一把互斥锁包住，保证整个操作原子性。\n# 超大数据：热广告保留内存，冷广告存外部有序存储；必须比较外部最高分后再选。\n# 大分数：堆比较次数与分数值无关；Python 大整数的比较成本取决于位数。\n# 固定小整数范围可考虑桶，但本题无限减分，不能直接假设固定范围。\n\n\nif __name__ == '__main__':\n    # 初始化输入 init input\n    service = AdService()  # 主解实例 base service\n    service.InsertAd('A', 5)\n    service.InsertAd('B', 3)\n    # 测试用例 test cases\n    assert [service.GetAd() for i in range(4)] == ['A', 'B', 'A', 'B']\n    empty_service = AdService()  # 空服务 empty service\n    assert empty_service.GetAd() is None\n    empty_service.InsertAd('single', 0)\n    assert empty_service.GetAd() == 'single'\n    assert empty_service.GetAd() is None\n    empty_service.InsertAd('other', -5)\n    assert empty_service.GetAd() == 'other'\n    assert empty_service.GetAd() == 'single'\n    tied_service = AdService()  # 同分服务 tied service\n    tied_service.InsertAd('first', -2)\n    tied_service.InsertAd('second', -2)\n    assert tied_service.GetAd() == 'first'\n    assert tied_service.GetAd() == 'second'\n\n    updated_service = AdServiceWithUpdates()  # 可更新服务 mutable service\n    first_id = updated_service.InsertAd('A', 5)\n    second_id = updated_service.InsertAd('B', 3)\n    assert updated_service.GetAd() == 'A'\n    updated_service.UpdateScore(first_id, 100)\n    updated_service.UpdateScore(second_id, -10)\n    assert updated_service.GetAd() == 'B'\n    assert updated_service.GetAd() == 'A'\n    updated_service.RemoveAd(first_id)\n    assert updated_service.GetAd() == 'B'\n    assert updated_service.GetAd() is None\n    updated_service.RemoveAd(second_id)\n    updated_service.UpdateScore(second_id, 99)\n    assert updated_service.GetAd() is None\n\n    cooldown_service = AdServiceWithCooldown(2)  # 双次窗口 two-result window\n    for content, score in [('A', 5), ('B', 3), ('C', 1)]:\n        cooldown_service.InsertAd(content, score)\n    assert [cooldown_service.GetAd() for i in range(6)] == ['A', 'B', 'C', 'A', 'B', 'C']\n    no_cooldown = AdServiceWithCooldown(0)  # 无冷却 no cooldown\n    no_cooldown.InsertAd('A', 0)\n    assert [no_cooldown.GetAd() for i in range(3)] == ['A', 'A', 'A']\n    blocked_service = AdServiceWithCooldown(2)  # 广告不足 insufficient ads\n    blocked_service.InsertAd('A', 2)\n    blocked_service.InsertAd('B', 1)\n    assert blocked_service.GetAd() == 'A'\n    assert blocked_service.GetAd() == 'B'\n    assert blocked_service.GetAd() is None\n    print('ok')\n"};
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const SRC = D.code, LINES = SRC.split('\n');
+const HLL = pyHL(SRC);
+const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { RED.add(i); if (/^\s*#/.test(l) && i + 1 < LINES.length && LINES[i + 1].trim()) RED.add(i + 1); } });
+
+/* ---------- 静态部分 ---------- */
+$('lead').innerHTML = D.lead;
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+$('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
+$('whyT').textContent = D.why.title;
+$('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('whyB').innerHTML = D.why.boxes.map(b => '<div class="box ' + (b.win ? 'win' : 'lose') + '"><span class="tag">' + esc(b.tag) + '</span><h3>' + b.title + '</h3><ol>' + b.items.map(x => '<li>' + x + '</li>').join('') + '</ol></div>').join('');
+
+/* 规模滑块：rows 的 expr 是参数的 JS 表达式 */
+const S = D.scale;
+$('scT').textContent = S.title;
+$('scI').innerHTML = (S.intro || []).map(p => '<p>' + p + '</p>').join('');
+const fmt = n => n >= 1e12 ? (n / 1e12).toFixed(1) + ' 万亿' : n >= 1e8 ? (n / 1e8).toFixed(1) + ' 亿' : n >= 1e4 ? (n / 1e4).toFixed(1) + ' 万' : (Math.round(n * 10) / 10).toString();
+$('scS').innerHTML = S.params.map(p => '<div class="sl"><label for="sp_' + p.id + '">' + esc(p.label) + '</label><input id="sp_' + p.id + '" type="range" min="' + p.min + '" max="' + p.max + '" step="' + (p.step || (p.log ? 0.1 : 1)) + '" value="' + p.val + '"><span class="big" id="spv_' + p.id + '"></span></div>').join('');
+const exprs = S.groups.map(g => g.rows.map(r => new Function(...S.params.map(p => p.id), 'const lg=x=>Math.max(1,Math.log2(Math.max(1,x)));return (' + r[1] + ');')));
+function scaleDraw() {
+  const vals = S.params.map(p => { const raw = +$('sp_' + p.id).value; let v = p.log ? Math.round(10 ** raw) : raw; if (p.min_of) v = Math.min(v, vals_tmp[p.min_of] ?? v); vals_tmp[p.id] = v; return v; });
+  S.params.forEach((p, i) => $('spv_' + p.id).textContent = fmt(vals[i]));
+  $('scB').innerHTML = S.groups.map((g, gi) => {
+    const v = g.rows.map((r, ri) => Math.max(0, exprs[gi][ri](...vals))); const mx = Math.max(...v, 1e-9);
+    return '<div class="bars"><h3>' + esc(g.title) + '</h3>' + g.rows.map((r, ri) => '<div class="row"><span>' + esc(r[0]) + '</span><div class="bar ' + (r[2] || '') + '" style="width:' + Math.max(1.5, v[ri] / mx * 100) + '%"></div><span class="v">' + fmt(v[ri]) + esc(g.unit || '') + '</span></div>').join('') + '</div>';
+  }).join('');
+}
+const vals_tmp = {};
+S.params.forEach(p => $('sp_' + p.id).oninput = scaleDraw); scaleDraw();
+$('scN').textContent = S.note || '';
+
+$('opT').textContent = D.ops.title;
+$('opI').innerHTML = (D.ops.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('opH').innerHTML = '<tr>' + D.ops.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>';
+$('opR').innerHTML = D.ops.rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + c + '</b>' : D.ops.code_col === i ? '<code>' + esc(c) + '</code>' : D.ops.cost_col === i ? '<span class="big">' + c + '</span>' : c) + '</td>').join('') + '</tr>').join('');
+
+/* 解法对比：解析代码里的「===== 解法对比 =====」注释 */
+{
+  const a = LINES.findIndex(l => /^# =+ 解法对比/.test(l)); const out = [];
+  if (a >= 0) {
+    let cur = null;
+    for (let i = a + 1; i < LINES.length && LINES[i].startsWith('#') && !/^# =+/.test(LINES[i]); i++) {
+      const l = LINES[i].replace(/^#\s?/, '');
+      if (/^- /.test(l)) { cur = l.slice(2); out.push(cur); } else if (cur !== null) out[out.length - 1] += ' ' + l.trim();
+    }
+  }
+  const KW = /(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/g;
+  const rows = out.map(t => {
+    const ci = t.search(/[：:]/); const name = ci >= 0 ? t.slice(0, ci) : t; const body = ci >= 0 ? t.slice(ci + 1) : '';
+    const fk = body.search(/(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/);
+    const head = (fk >= 0 ? body.slice(0, fk) : body).replace(/[|；;。，,\s]+$/, '');
+    const parts = {}; let m; const re = new RegExp(KW.source, 'g'); const idx = [];
+    while ((m = re.exec(body))) idx.push([m.index, m[1], m.index + m[0].length]);
+    idx.forEach(([i, k, j], n) => { const v = body.slice(j, n + 1 < idx.length ? idx[n + 1][0] : body.length).replace(/[|；;。，,\s]+$/, '').trim(); const key = k === '优势' ? 'a' : k === '劣势' ? 'd' : 'w'; parts[key] = parts[key] ? parts[key] + '；' + v : v; });
+    const spm = head.match(/(额外|辅助)?空间/); const sp = spm ? spm.index : -1;   // 「额外空间」整个算空间列的标签，别把「额外」留在时间列
+    let tm = (sp >= 0 ? head.slice(0, sp) : head).replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim();
+    let spc = sp >= 0 ? head.slice(sp + spm[0].length).replace(/^[\s：:]+/, '').trim() : '';
+    const both = head.match(/时间\s*[\/、和]\s*空间(?:均为|都是|均)?\s*(O\([^)]*\))/);   // 「初始化时间/空间 O(S)，抽样 O(1)」：两列共用 O(S)
+    if (both) { tm = head.replace(both[0], " " + both[1]).replace(/\s+/g, " ").replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim(); spc = both[1]; }
+    if (!parts.w && parts.d) { let k = parts.d.search(/\s*\|\s*/); if (k < 0) k = parts.d.search(/[；;，,]\s*(?=适合|适用|选用)/); if (k >= 0) { parts.w = parts.d.slice(k).replace(/^[\s|；;，,]+/, ''); parts.d = parts.d.slice(0, k).trim(); } }
+    if (!parts.w && parts.a) { const k = parts.a.search(/[；;]\s*(?=适合|适用)/); if (k >= 0) { parts.w = parts.a.slice(k + 1).trim(); parts.a = parts.a.slice(0, k).trim(); } }
+    parts.w = (parts.w || '').replace(/^(适合|适用|选用)(?:于|在)?[：:]?\s*/, '')   // 「适用于…」要连「于」一起去掉.replace(/[|。\s]+$/, '');
+    return [name, tm, spc, parts.a || '', parts.d || '', parts.w || ''];
+  });
+  $('cmpR').innerHTML = rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + esc(c) + '</b>' : i < 3 ? '<span class="big">' + esc(c) + '</span>' : esc(c)) + '</td>').join('') + '</tr>').join('');
+  $('cmpN').innerHTML = D.cmp_note || '';
+}
+
+$('extra').innerHTML = (D.extra || []).map((x, i) => '<section class="band" id="' + x.id + '"' + (i % 2 ? '' : ' style="background:var(--skyp)"') + '><div class="wrap"><h2>' + esc(x.title) + '</h2><div class="extra">' + x.html + '</div></div></section>').join('');
+$('umlB').innerHTML = D.uml.map((u, i) => '<div><h3>' + esc(u.title) + '</h3><div class="mermaid" id="m' + i + '">' + esc(u.src) + '</div></div>').join('');
+$('full').innerHTML = HLL.map((h, i) => RED.has(i) ? '<span class="red">' + h + '\n</span>' : h + '\n').join('');
+const copyTo = (id, text, label) => { $(id).onclick = async () => { try { await navigator.clipboard.writeText(text); $(id).textContent = '已复制'; setTimeout(() => $(id).textContent = label, 1500); } catch (e) { $(id).textContent = '复制失败，请手动选中'; } }; };
+copyTo('copy', SRC, '复制代码'); copyTo('copymd', '```python\n' + SRC + '\n```\n', '复制 Markdown');
+
+/* ---------- 代码面板：显示当前行所在的顶层函数/类 ---------- */
+const blocks = [];
+for (let i = 0; i < LINES.length; i++) {
+  if (/^(def |class |async def |@)/.test(LINES[i]) && !(i > 0 && /^@/.test(LINES[i - 1]))) {
+    let j = i + 1; while (j < LINES.length && (LINES[j] === '' || /^\s/.test(LINES[j]) || /^@/.test(LINES[j - 1]) && /^(def|class)/.test(LINES[j]))) j++;
+    while (j > i + 1 && LINES[j - 1] === '') j--;
+    blocks.push([i, j]);
+  }
+}
+let shown = null;
+function showCode(line) {
+  const idx = line - 1; let b = blocks.find(([s, e]) => idx >= s && idx < e);
+  if (!b) b = [Math.max(0, idx - 12), Math.min(LINES.length, idx + 13)];
+  const key = b.join(',');
+  if (shown !== key) {
+    shown = key;
+    $('code').innerHTML = LINES.slice(b[0], b[1]).map((l, k) => {
+      const n = b[0] + k; const body = HLL[n];
+      return '<span class="ln' + (RED.has(n) ? ' red' : '') + '" data-n="' + (n + 1) + '">' + (body || ' ') + '</span>';
+    }).join('');
+    const hd = LINES.slice(b[0], b[1]).find(l => /^(?:async )?(?:def|class) /.test(l)) || ''; const m = hd.match(/^(?:async )?(?:def|class) (\w+)/); $('fn').textContent = m ? (hd.startsWith('class') ? 'class ' : 'def ') + m[1] + '  ·  第 ' + (b[0] + 1) + '–' + b[1] + ' 行' : '第 ' + (b[0] + 1) + '–' + b[1] + ' 行';
+  }
+  document.querySelectorAll('.codep .ln').forEach(el => el.classList.toggle('hl', +el.dataset.n === line));
+  const hl = document.querySelector('.codep .ln.hl'); if (hl) { const pre = $('code'); pre.scrollTop = Math.max(0, hl.offsetTop - pre.clientHeight / 2); }
+}
+
+/* ---------- 视图渲染器 ---------- */
+const cls = (v, k) => (v.marks && v.marks[k]) || '';
+const hasHi = (v, k) => (v.hi || []).some(h => String(h) === String(k));
+const R = {
+  array(v) {
+    const ptr = {}; for (const [n, i] of Object.entries(v.ptrs || {})) { if (Array.isArray(i)) (ptr[n] = ptr[n] || []).push(...i); else if (i !== null && i !== undefined) (ptr[i] = ptr[i] || []).push(n); }
+    return '<div class="arr">' + v.items.map((x, i) => '<div class="c ' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '"><span class="i">' + esc(v.labels ? v.labels[i] : i) + '</span><div class="v">' + esc(x) + '</div><span class="p">' + esc((ptr[i] || []).join(' ')) + '</span></div>').join('') + (v.items.length ? '' : '<span class="note">空</span>') + '</div>';
+  },
+  grid(v) {
+    const rl = v.rowlab, cl = v.collab;
+    return '<div class="scroll"><table class="grid">' + (cl ? '<tr>' + (rl ? '<th></th>' : '') + cl.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + v.cells.map((row, r) => '<tr>' + (rl ? '<th>' + esc(rl[r]) + '</th>' : '') + row.map((x, c) => '<td><div class="' + cls(v, r + ',' + c) + (hasHi(v, r + ',' + c) ? ' hi' : '') + '">' + esc(x) + '</div></td>').join('') + '</tr>').join('') + '</table></div>';
+  },
+  list(v) {
+    return '<div class="lst' + (v.vertical ? ' vert' : '') + '">' + (v.items.length ? v.items.map((x, i) => '<span class="' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '">' + esc(x) + '</span>').join('') : '<span class="dim">空</span>') + '</div>';
+  },
+  kv(v) {
+    return '<div class="scroll"><table class="kv">' + (v.cols ? '<tr>' + v.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + (v.rows.length ? v.rows.map(r => '<tr class="' + cls(v, r[0]) + (hasHi(v, r[0]) ? ' cur' : '') + '">' + r.map(c => '<td>' + esc(c) + '</td>').join('') + '</tr>').join('') : '<tr><td class="note">空</td></tr>') + '</table></div>';
+  },
+  intervals(v) {
+    const lo = v.lo, hi = v.hi_x, span = Math.max(1e-9, hi - lo), x = t => (t - lo) / span * 100;
+    const rows = {}; v.bars.forEach(b => (rows[b.row ?? b.label] = rows[b.row ?? b.label] || []).push(b));
+    return '<div class="ivs">' + Object.entries(rows).map(([r, bs]) => '<div class="row"><span>' + esc(r) + '</span><div class="lane">' + bs.map(b => '<div class="b ' + (b.cls || '') + '" style="left:' + x(b.s) + '%;width:' + Math.max(1, x(b.e) - x(b.s)) + '%" title="' + esc(b.s + '–' + b.e) + '">' + esc(b.text ?? (b.s + '–' + b.e)) + '</div>').join('') + (v.cursor !== undefined && v.cursor !== null ? '<div class="cursor" style="left:' + x(v.cursor) + '%"></div>' : '') + '</div></div>').join('') + '<div class="axis"><span>' + esc(lo) + '</span><span>' + esc(hi) + '</span></div></div>';
+  },
+  text(v) { return '<div class="txt">' + v.html + '</div>'; },
+  heap(v) { return svgTree(v.items.map((it, i) => ({id: i, label: Array.isArray(it) ? it[0] : it, sub: Array.isArray(it) ? it[1] : '', parent: i ? (i - 1) >> 1 : null})), v, true); },
+  tree(v) { return svgTree(v.nodes, v, false); },
+  graph(v) {
+    const W = 460, H = v.height || 300, n = v.nodes.length, P = {};
+    v.nodes.forEach((nd, i) => { const a = 2 * Math.PI * i / Math.max(1, n) - Math.PI / 2; P[nd.id] = [(nd.x ?? (.5 + .4 * Math.cos(a))) * (W - 70) + 35, (nd.y ?? (.5 + .4 * Math.sin(a))) * (H - 70) + 35]; });
+    let s = '<defs><marker id="ar" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--mute)"/></marker><marker id="arh" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--coral)"/></marker></defs>';
+    for (const e of v.edges) {
+      const [a, b] = [P[e.a], P[e.b]]; if (!a || !b) continue; const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1, r = 22;
+      const x1 = a[0] + dx / L * r, y1 = a[1] + dy / L * r, x2 = b[0] - dx / L * r, y2 = b[1] - dy / L * r;
+      const col = e.cls === 'hi' || e.cls === 'cur' ? 'var(--coral)' : e.cls === 'ok' ? 'var(--good)' : e.cls === 'dim' ? 'var(--line)' : e.cls === 'bad' ? 'var(--coral)' : 'var(--mute)';
+      s += '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" stroke="' + col + '" stroke-width="' + (e.cls && e.cls !== 'dim' ? 4 : 2) + '"' + (e.cls === 'bad' ? ' stroke-dasharray="6 5"' : '') + (v.directed ? ' marker-end="url(#' + (e.cls === 'hi' || e.cls === 'cur' ? 'arh' : 'ar') + ')"' : '') + '/>';
+      if (e.label !== undefined && e.label !== '') s += '<text x="' + ((x1 + x2) / 2 + 4) + '" y="' + ((y1 + y2) / 2 - 4) + '" font-size="12" fill="var(--ink)">' + esc(e.label) + '</text>';
+    }
+    for (const nd of v.nodes) s += node(P[nd.id][0], P[nd.id][1], nd.label ?? nd.id, nd.sub, cls(v, nd.id), hasHi(v, nd.id), 22);
+    return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="图">' + s + '</svg>';
+  },
+};
+function node(x, y, label, sub, c, h, r) {
+  const fill = {cur: 'var(--sun)', ok: 'var(--good)', bad: 'var(--coral)', done: 'var(--sky)', sel: '#a78bfa', dim: 'var(--card)'}[c] || 'var(--card)';
+  const ink = c === 'done' || c === 'ok' || c === 'bad' ? '#fff' : c === 'cur' || c === 'sel' ? '#14142b' : 'var(--ink)';
+  let s = '<circle cx="' + x + '" cy="' + y + '" r="' + r + '" fill="' + fill + '" stroke="' + (h ? 'var(--coral)' : 'var(--line)') + '" stroke-width="' + (h ? 5 : 2) + '"' + (c === 'dim' ? ' opacity=".45"' : '') + '/>';
+  s += '<text x="' + x + '" y="' + (y + (sub !== undefined && sub !== '' ? -2 : 5)) + '" text-anchor="middle" font-size="' + (String(label).length > 4 ? 11 : 15) + '" font-weight="600" fill="' + ink + '">' + esc(String(label).slice(0, 9)) + '</text>';
+  if (sub !== undefined && sub !== '') s += '<text x="' + x + '" y="' + (y + 13) + '" text-anchor="middle" font-size="10" fill="' + ink + '">' + esc(String(sub).slice(0, 10)) + '</text>';
+  return s;
+}
+function svgTree(nodes, v, isHeap) {
+  if (!nodes.length) return '<p class="note">空</p>';
+  const kids = {}, byId = {}; let root = null;
+  nodes.forEach(n => { byId[n.id] = n; if (n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))) root = root ?? n.id; else (kids[n.parent] = kids[n.parent] || []).push(n.id); });
+  const roots = nodes.filter(n => n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))).map(n => n.id);
+  const pos = {}; let leaf = 0, maxd = 0;
+  const lay = (id, d) => { maxd = Math.max(maxd, d); const ks = kids[id] || []; if (!ks.length) { pos[id] = [leaf++, d]; return; } ks.forEach(k => lay(k, d + 1)); pos[id] = [(pos[ks[0]][0] + pos[ks[ks.length - 1]][0]) / 2, d]; };
+  roots.forEach(r => lay(r, 0));
+  const W = 460, rowH = 74, H = (maxd + 1) * rowH + 30, r = 24, X = i => (i + .5) / Math.max(1, leaf) * W, Y = d => 40 + d * rowH;
+  let s = '';
+  nodes.forEach(n => { if (pos[n.parent] && pos[n.id]) s += '<line x1="' + X(pos[n.parent][0]) + '" y1="' + Y(pos[n.parent][1]) + '" x2="' + X(pos[n.id][0]) + '" y2="' + Y(pos[n.id][1]) + '" stroke="var(--line)" stroke-width="3"/>'; });
+  nodes.forEach(n => { const [i, d] = pos[n.id]; s += node(X(i), Y(d), n.label ?? n.id, n.sub, cls(v, n.id), hasHi(v, n.id), r); if (isHeap) s += '<text x="' + (X(i) + r + 2) + '" y="' + (Y(d) - r + 4) + '" font-size="10" fill="var(--mute)">[' + n.id + ']</text>'; });
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="树">' + s + '</svg>';
+}
+
+/* ---------- 先把题目读懂：白话 + 样例输入输出图 + 易读错的规则 + 先问清 ---------- */
+const U = D.understand;
+const drawViews = vs => Object.entries(vs || {}).map(([lab, v]) => '<div class="lab">' + esc(lab) + '</div><div class="vw">' + (typeof v === 'string' ? '<p>' + v + '</p>' : R[v.type](v)) + '</div>').join('');
+if (U) {
+  let h = '<h2>先把题目读懂</h2>' + (U.plain || []).map(p => '<p>' + p + '</p>').join('');
+  (U.examples || []).forEach(ex => {
+    h += '<h3>' + esc(ex.name || '样例') + '</h3><div class="io"><div class="side"><h4>输入</h4>' + drawViews(ex.input) + '</div><div class="arrow" aria-hidden="true">→</div><div class="side"><h4>输出</h4>' + drawViews(ex.output) + '</div></div>' + (ex.why ? '<div class="why">' + ex.why + '</div>' : '');
+  });
+  const I = U.idea || {}; const ol = xs => '<ol>' + xs.map(x => '<li>' + x + '</li>').join('') + '</ol>';
+  if (I.signals || I.derive) h += '<h3>怎么想到这个算法</h3>' + (I.signals ? '<p><b>题目里的信号：</b></p>' + ol(I.signals) : '') + (I.derive ? '<p><b>从手算一步步推到算法：</b></p>' + ol(I.derive) : '');
+  if (I.why) h += '<h3>为什么这个算法能解这道题</h3>' + ol(I.why);
+  if (I.not) h += '<h3>直觉做法为什么不行</h3>' + ol(I.not);
+  if (U.rules && U.rules.length) h += '<h3>容易读错的规则</h3><table class="rules">' + U.rules.map(r => '<tr><td>' + r.rule + '</td><td>' + (r.eg || '') + '</td></tr>').join('') + '</table>';
+  if (U.ask && U.ask.length) h += '<h3>开写前先问清</h3><ol>' + U.ask.map(a => '<li>' + a + '</li>').join('') + '</ol>';
+  h += '<p class="note">下面第一个动画「' + esc((D.scenes.find(s => s.kind === 'read') || {}).name || '读题') + '」不跑代码，像人一样把样例手算一遍；后面的动画才跑真实代码。</p>';
+  $('und').innerHTML = h; $('und').hidden = false;
+  $('card').innerHTML = U.card || ((U.plain || []).map(p => '<p>' + p + '</p>').join(''));
+}
+
+/* ---------- 动画 ---------- */
+let SC = 0, step = -1, timer = null;
+$('scenes').innerHTML = D.scenes.length > 1 ? D.scenes.map((s, i) => '<button data-i="' + i + '" aria-pressed="' + (i === 0) + '">' + esc(s.name) + '</button>').join('') : '';
+$('scenes').onclick = e => { const b = e.target.closest('button'); if (!b) return; stop(); SC = +b.dataset.i; step = -1; document.querySelectorAll('#scenes button').forEach(x => x.setAttribute('aria-pressed', x === b)); build(); render(); };
+function build() {
+  const sc = D.scenes[SC];
+  $('views').className = 'views' + (sc.panels.length > 1 && sc.panels.every(p => !p.wide) && sc.panels.length % 2 === 0 ? ' two-col' : '');
+  $('views').innerHTML = sc.panels.map(p => '<div class="panel' + (p.wide ? ' wide' : '') + '"><h3>' + esc(p.title) + '</h3><div class="vw" id="v_' + p.id + '"></div>' + (p.note ? '<div class="note">' + esc(p.note) + '</div>' : '') + '</div>').join('');
+  shown = null;
+}
+function render() {
+  const sc = D.scenes[SC], F = sc.frames, st = step < 0 ? sc.start || F[0] : F[step];
+  for (const p of sc.panels) { const v = st.views[p.id]; $('v_' + p.id).innerHTML = v ? R[v.type || p.type](v) : '<p class="note">（这一步没用到）</p>'; }
+  const rd = sc.kind === 'read';
+  $('code').hidden = rd; $('card').hidden = !rd; $('codeT').textContent = rd ? '题目卡（读题，不跑代码）' : '正在执行哪一行';
+  if (rd) { $('fn').textContent = '照题意手算样例'; shown = null; } else showCode(st.line);
+  $('say').innerHTML = step < 0 ? (sc.intro || '点「下一步」开始。') : st.say;
+  $('stats').innerHTML = Object.entries(st.stats || {}).map(([k, v]) => '<span>' + esc(k) + ' <b>' + esc(v) + '</b></span>').join('');
+  $('bar').style.width = ((step + 1) / F.length * 100) + '%';
+}
+const go = d => { step = Math.max(-1, Math.min(D.scenes[SC].frames.length - 1, step + d)); render(); if (step === D.scenes[SC].frames.length - 1) stop(); };
+const stop = () => { clearInterval(timer); timer = null; $('play').textContent = '自动播放'; };
+$('next').onclick = () => go(1); $('prev').onclick = () => go(-1);
+$('reset').onclick = () => { stop(); step = -1; render(); };
+$('play').onclick = () => { if (timer) return stop(); if (step === D.scenes[SC].frames.length - 1) step = -1; $('play').textContent = '暂停'; timer = setInterval(() => go(1), +$('speed').value); };
+$('speed').onchange = () => { if (timer) { stop(); $('play').click(); } };
+document.addEventListener('keydown', e => { if (e.target.closest('input,select')) return; if (e.key === 'ArrowRight') go(1); if (e.key === 'ArrowLeft') go(-1); });
+build(); render();
+window.__viz = {scenes: D.scenes.length, frames: D.scenes.map(s => s.frames.length), go, pick: i => $('scenes').querySelectorAll('button')[i]?.click()};
+
+try { mermaid.initialize({startOnLoad: false, theme: matchMedia('(prefers-color-scheme: dark)').matches || document.documentElement.dataset.theme === 'dark' ? 'dark' : 'default'}); mermaid.run({nodes: document.querySelectorAll('.mermaid')}); } catch (e) {}
+}
+</script>
+</body>
+</html>

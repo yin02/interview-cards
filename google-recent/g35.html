@@ -1,0 +1,532 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 35 题 · 网格同字母跳跃</title>
+<meta name="claude:search" content="一个讲解 Grid Same-Letter Jump（字母网格里每步跳到同行或同列最后一个同字母，问左上能否到右下）的交互动画页：先看预处理表 row_last / column_last 怎么建，再一步步看 BFS 查表、入队就标记、目标是自己被自动挡掉；follow-up 单词接龙读法用分桶 + 清空做到 O(mn)。页面讲清题意歧义和怎么问，有规模滑块、操作代价表、流程图和类图、完整 Python 代码。类似 LC 1345 Jump Game IV。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=ZCOOL+KuaiLe&family=Noto+Sans+SC:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0e1020);--ink:light-dark(#14142b,#f1f1fa);--mute:light-dark(#5b5b78,#a9a9c4);
+--sky:light-dark(#2b6fff,#4d86ff);--skyp:light-dark(#e8efff,#161c3a);--coral:light-dark(#ff4f6d,#ff6b85);--sun:#ffc93c;
+--card:light-dark(#f6f7fb,#171a30);--line:light-dark(#dcdff0,#2a2e4c);--good:light-dark(#0f9d6b,#34d399);--code:light-dark(#0f1226,#0a0c1a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Noto Sans SC",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"ZCOOL KuaiLe","Noto Sans SC",sans-serif;font-weight:400;line-height:1.1;margin:0 0 .4em}
+h1{font-size:clamp(32px,5vw,50px)}h2{font-size:clamp(26px,3.4vw,38px)}h3{font-size:22px}
+p{margin:.3em 0 .8em;max-width:70ch}
+.band{padding-block:clamp(28px,4vw,60px);padding-inline:max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.hero{background:var(--sky);color:#fff}
+.hero p{color:#eaf0ff;font-size:17px}
+.hero b{color:var(--sun)}
+pre,.scroll{overflow-x:auto}
+code,pre{font-family:"JetBrains Mono",ui-monospace,monospace}
+nav.scroll{display:flex;gap:8px;flex-wrap:nowrap;margin-top:14px}
+nav.scroll a{flex:none;color:#fff;background:rgba(255,255,255,.16);padding:8px 14px;border-radius:999px;text-decoration:none;font-size:14px}
+/* stage */
+.stage{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.25fr) minmax(0,1.15fr);gap:14px;margin-top:18px}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.codep{grid-column:1/-1}}
+@media(max-width:640px){.stage{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.panel h3{font-size:19px;margin-bottom:8px}
+.tree div{display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:8px;font-size:14px;transition:background .25s}
+.tree .sz{margin-left:auto;font:600 13px "JetBrains Mono",monospace;padding:1px 7px;border-radius:999px;background:var(--card)}
+.tree .cur{background:var(--sun);color:#14142b}
+.tree .inheap .sz{background:var(--sky);color:#fff}
+.tree .gone{opacity:.45;text-decoration:line-through}
+.tree .queued{outline:2px dashed var(--sky)}
+.q{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;min-height:30px}
+.q span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:2px 8px}
+.qlab{font-size:13px;color:var(--mute);margin-top:10px}
+svg text{font-family:"JetBrains Mono",monospace}
+#heap{width:100%;height:300px;display:block}
+.incoming{display:flex;align-items:center;gap:10px;min-height:46px;font-size:15px}
+.chip{font:600 14px "JetBrains Mono",monospace;padding:6px 12px;border-radius:12px;background:var(--coral);color:#fff}
+.chip.ok{background:var(--good)}.chip.no{background:var(--mute)}
+.codep pre{margin:0;background:var(--code);color:#dfe3ff;border-radius:12px;padding:10px 0;font-size:12.5px;line-height:1.55;max-height:430px}
+.codep .ln{display:block;padding:0 12px;white-space:pre}
+.codep .ln.hl{background:rgba(255,201,60,.28);box-shadow:inset 4px 0 0 var(--sun)}
+.codep .cm{color:#8f97c9}
+.say{grid-column:1/-1;display:grid;grid-template-columns:auto minmax(0,1fr);gap:14px;align-items:center}
+.bubble{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px 18px;font-size:17px;position:relative;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.bubble:before{content:"";position:absolute;left:-12px;top:22px;border:8px solid transparent;border-right:12px solid var(--bg)}
+.ctl{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button,select{font:600 16px "Noto Sans SC",sans-serif;min-height:44px;padding:0 18px;border-radius:12px;border:0;background:#fff;color:#14142b;cursor:pointer}
+button.main{background:var(--sun)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--sun);outline-offset:2px}
+.stats{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}
+.stats span{background:rgba(255,255,255,.16);padding:6px 12px;border-radius:10px;font-size:14px}
+.stats b{font:600 16px "JetBrains Mono",monospace;color:var(--sun)}
+.prog{flex:1 1 160px;height:8px;background:rgba(255,255,255,.25);border-radius:9px;overflow:hidden}
+.prog i{display:block;height:100%;background:var(--sun);width:0}
+/* sections */
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}
+@media(max-width:760px){.two{grid-template-columns:minmax(0,1fr)}}
+.box{background:var(--card);border-radius:18px;padding:18px}
+.box.win{box-shadow:inset 0 0 0 3px var(--good)}
+.box.lose{box-shadow:inset 0 0 0 3px var(--coral)}
+.tag{display:inline-block;font-size:13px;font-weight:800;padding:2px 10px;border-radius:999px;color:#fff;background:var(--good);margin-bottom:8px}
+.box.lose .tag{background:var(--coral)}
+ol,ul{padding-left:1.3em;margin:.3em 0}li{margin:.25em 0}
+.bars .row{display:grid;grid-template-columns:7.5em minmax(0,1fr) 9em;gap:10px;align-items:center;margin:8px 0;font-size:15px}
+.bars .bar{height:22px;border-radius:7px;background:var(--sky);transition:width .3s}
+.bars .bar.c{background:var(--coral)}.bars .bar.g{background:var(--good)}
+.bars .v{font:13px "JetBrains Mono",monospace;color:var(--mute);text-align:right}
+.sl{display:grid;grid-template-columns:7.5em minmax(0,1fr) 6em;gap:10px;align-items:center;margin:10px 0}
+input[type=range]{width:100%;accent-color:var(--sky);height:32px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:800}
+td code{font-size:13px;background:var(--card);padding:1px 6px;border-radius:6px}
+.big{font:600 15px "JetBrains Mono",monospace;color:var(--sky)}
+.mermaid{background:var(--card);border-radius:18px;padding:14px;overflow-x:auto}
+.full pre{background:var(--code);color:#dfe3ff;border-radius:14px;padding:16px;font-size:13px;line-height:1.55;max-height:640px}
+.copy{float:right;margin-bottom:8px}
+.note{font-size:13px;color:var(--mute)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:800}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* Python 高亮配色（深色代码底，两种主题都用同一套） */
+pre .kw{color:#c792ea}pre .bi{color:#82aaff}pre .fn{color:#ffcb6b;font-weight:600}pre .ca{color:#89ddff}
+pre .st{color:#c3e88d}pre .nu{color:#f78c6c}pre .dc{color:#f07178}pre .cm{color:#8f97c9;font-style:italic}
+pre .red{display:block;background:rgba(255,80,80,.16);box-shadow:inset 3px 0 #ff5a5a}
+code,pre{font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0}
+.copyrow{display:flex;gap:8px;margin:0 0 10px}
+
+/* ---- 通用视图 ---- */
+.stage{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr)}}
+.views{display:grid;gap:14px;align-content:start}
+.views.two-col{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+@media(max-width:640px){.views.two-col{grid-template-columns:minmax(0,1fr)}}
+.panel.wide{grid-column:1/-1}
+.panel .note{margin-top:6px}
+.vw svg{width:100%;display:block}
+.arr{display:flex;flex-wrap:wrap;gap:6px 4px}
+.arr .c{display:flex;flex-direction:column;align-items:center;min-width:42px}
+.arr .v{min-width:42px;min-height:40px;padding:0 8px;display:grid;place-items:center;border-radius:10px;background:var(--card);border:2px solid var(--line);font:600 15px "JetBrains Mono",monospace;transition:background .2s}
+.arr .i{font:11px "JetBrains Mono",monospace;color:var(--mute)}
+.arr .p{font:600 11px "Noto Sans SC",sans-serif;color:var(--coral);min-height:15px;text-align:center;line-height:1.2}
+.grid{border-collapse:separate;border-spacing:4px;width:auto}
+.grid td,.grid th{padding:0;border:0;text-align:center;font:600 14px "JetBrains Mono",monospace}
+.grid td>div{min-width:38px;height:38px;padding:0 4px;display:grid;place-items:center;border-radius:9px;background:var(--card);border:2px solid var(--line);transition:background .2s}
+.grid th{font:11px "JetBrains Mono",monospace;color:var(--mute);font-weight:400;padding:0 4px}
+.kv{width:100%;font-size:14px}
+.kv td,.kv th{padding:6px 8px}
+.kv td:first-child{font:600 13px "JetBrains Mono",monospace}
+.kv tr.cur td{background:var(--sun);color:#14142b}
+.kv tr.ok td{background:color-mix(in srgb,var(--good) 22%,transparent)}
+.kv tr.bad td{background:color-mix(in srgb,var(--coral) 22%,transparent)}
+.kv tr.dim td{opacity:.45}
+.lst{display:flex;flex-wrap:wrap;gap:6px;min-height:30px}
+.lst span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:3px 9px;border:2px solid transparent}
+.lst.vert{flex-direction:column;align-items:stretch}
+.ivs .row{display:grid;grid-template-columns:6.5em minmax(0,1fr);gap:8px;align-items:center;margin:5px 0;font-size:13px}
+.ivs .lane{position:relative;height:24px;background:var(--card);border-radius:7px}
+.ivs .b{position:absolute;top:2px;bottom:2px;border-radius:6px;background:var(--sky);color:#fff;font:600 11px "JetBrains Mono",monospace;display:grid;place-items:center;overflow:hidden;white-space:nowrap}
+.ivs .cursor{position:absolute;top:-4px;bottom:-4px;width:3px;background:var(--coral);border-radius:2px}
+.ivs .axis{display:flex;justify-content:space-between;font:11px "JetBrains Mono",monospace;color:var(--mute);margin-left:calc(6.5em + 8px)}
+.txt{font-size:15px}
+/* 标记颜色 */
+.cur{--mk:var(--sun)}.ok{--mk:var(--good)}.bad{--mk:var(--coral)}.done{--mk:var(--sky)}.sel{--mk:#a78bfa}
+.arr .cur .v,.arr .ok .v,.arr .bad .v,.arr .done .v,.arr .sel .v,.grid td>div.cur,.grid td>div.ok,.grid td>div.bad,.grid td>div.done,.grid td>div.sel,.lst span.cur,.lst span.ok,.lst span.bad,.lst span.done,.lst span.sel{background:var(--mk);border-color:var(--mk);color:#14142b}
+.arr .done .v,.grid td>div.done,.lst span.done,.ivs .b.done{color:#fff}
+.arr .hi .v,.grid td>div.hi,.lst span.hi{border-color:var(--coral);box-shadow:0 0 0 3px color-mix(in srgb,var(--coral) 35%,transparent)}
+.arr .dim,.grid td>div.dim,.lst span.dim{opacity:.4}
+.ivs .b.ok{background:var(--good)}.ivs .b.bad{background:var(--coral)}.ivs .b.cur{background:var(--sun);color:#14142b}.ivs .b.dim{opacity:.35}.ivs .b.sel{background:#a78bfa}
+.scenes{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.scenes button{background:rgba(255,255,255,.16);color:#fff}
+.scenes button[aria-pressed=true]{background:#fff;color:#14142b}
+.fnname{font:600 12px "JetBrains Mono",monospace;color:var(--mute);margin:-4px 0 6px}
+.extra{max-width:900px}
+.codep pre{position:relative}
+.und{background:var(--bg);color:var(--ink);border-radius:22px;padding:18px 20px;margin:16px 0 18px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.und h2{margin:0 0 8px;font-size:22px}.und h3{margin:16px 0 8px;font-size:17px}
+.und p,.und li{color:var(--ink);font-size:15.5px;line-height:1.7}.und p{margin:4px 0}
+.und .io{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:12px;align-items:center;margin:8px 0}
+.und .io .side{background:var(--card);border-radius:14px;padding:10px 12px;min-width:0}
+.und .io .side h4{margin:0 0 6px;font-size:13px;color:var(--mute);letter-spacing:.04em}
+.und .io .arrow{font-size:28px;font-weight:700;color:var(--sky)}
+.und .io .lab{font-size:12.5px;color:var(--mute);margin:6px 0 2px}
+.und .why{background:color-mix(in srgb,var(--sun) 22%,transparent);border-radius:12px;padding:8px 12px;margin:6px 0 4px}
+.und table.rules{width:100%;border-collapse:collapse;font-size:14.5px}.und table.rules td{border-top:1px solid var(--line);padding:7px 6px;vertical-align:top}
+.und table.rules td:first-child{width:46%;font-weight:600}
+@media(max-width:640px){.und .io{grid-template-columns:minmax(0,1fr)}.und .io .arrow{transform:rotate(90deg);justify-self:center}.und table.rules td{display:block;width:auto!important}}
+.codep .card{background:var(--bg);color:var(--ink);border-radius:12px;padding:12px 14px;font-size:14px;line-height:1.7;max-height:430px;overflow:auto}
+.codep .card p{margin:4px 0;color:var(--ink)}
+.und b,.codep .card b{color:var(--ink);background:color-mix(in srgb,var(--sun) 45%,transparent);padding:0 3px;border-radius:4px}
+td code{overflow-wrap:anywhere;word-break:break-all}
+.kv tr.sel td{background:color-mix(in srgb,#a78bfa 30%,transparent)}
+.kv tr.done td{background:color-mix(in srgb,var(--sky) 25%,transparent)}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<section class="band hero" id="top">
+<div class="wrap">
+<h1 id="h1">第 35 题 · 网格同字母跳跃</h1>
+<p id="lead"></p>
+<div class="und" id="und" hidden></div>
+<nav class="scroll" id="nav"></nav>
+<div class="scenes" id="scenes"></div>
+<div class="stage" id="stage">
+  <div class="views" id="views"></div>
+  <div class="panel codep">
+    <h3 id="codeT">正在执行哪一行</h3>
+    <div class="fnname" id="fn"></div>
+    <pre id="code"></pre>
+    <div class="card" id="card" hidden></div>
+  </div>
+  <div class="say">
+    <svg width="74" height="84" viewBox="0 0 74 84" aria-hidden="true">
+      <ellipse cx="37" cy="80" rx="22" ry="4" fill="rgba(0,0,0,.18)"/>
+      <path d="M14 70 Q37 46 60 70 Z" fill="#ff4f6d"/>
+      <circle cx="37" cy="36" r="24" fill="#ffe1cf"/>
+      <path d="M13 34 Q14 10 37 9 Q61 10 61 34 Q52 22 37 24 Q22 22 13 34Z" fill="#2a2350"/>
+      <path d="M24 8 L30 0 L37 7 L44 0 L50 8 Z" fill="#ffc93c"/>
+      <circle cx="28" cy="38" r="4.5" fill="#2a2350"/><circle cx="46" cy="38" r="4.5" fill="#2a2350"/>
+      <circle cx="29.5" cy="36.5" r="1.6" fill="#fff"/><circle cx="47.5" cy="36.5" r="1.6" fill="#fff"/>
+      <ellipse cx="22" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/><ellipse cx="52" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/>
+      <path d="M32 48 Q37 52 42 48" stroke="#2a2350" stroke-width="2" fill="none" stroke-linecap="round"/>
+    </svg>
+    <div class="bubble" id="say">点「下一步」开始。</div>
+  </div>
+  <div class="ctl">
+    <button id="prev">上一步</button>
+    <button id="next" class="main">下一步</button>
+    <button id="play">自动播放</button>
+    <select id="speed" aria-label="播放速度"><option value="1700">慢</option><option value="1050" selected>中</option><option value="550">快</option></select>
+    <button id="reset">重来</button>
+    <div class="prog" aria-hidden="true"><i id="bar"></i></div>
+    <div class="stats" id="stats"></div>
+  </div>
+</div>
+</div>
+</section>
+
+<section class="band" id="why">
+<div class="wrap">
+<h2 id="whyT"></h2>
+<div id="whyI"></div>
+<div class="two" id="whyB"></div>
+</div>
+</section>
+
+<section class="band" id="scale">
+<div class="wrap">
+<h2 id="scT"></h2>
+<div id="scI"></div>
+<div id="scS"></div>
+<div id="scB"></div>
+<p class="note" id="scN"></p>
+</div>
+</section>
+
+<section class="band" id="ops" style="background:var(--skyp)">
+<div class="wrap">
+<h2 id="opT"></h2>
+<div id="opI"></div>
+<table class="stack"><thead id="opH"></thead><tbody id="opR"></tbody></table>
+</div>
+</section>
+
+<section class="band" id="cmp">
+<div class="wrap">
+<h2>各解法的优势和劣势</h2>
+<p>下表直接取自题解文件里的「解法对比」注释，和代码同一处维护。</p>
+<table class="stack">
+<thead><tr><th>做法</th><th>时间</th><th>空间</th><th>优势</th><th>劣势</th><th>什么时候选</th></tr></thead>
+<tbody id="cmpR"></tbody>
+</table>
+<p class="note" id="cmpN"></p>
+</div>
+</section>
+
+<div id="extra"></div>
+
+<section class="band" id="uml" style="background:var(--card)">
+<div class="wrap">
+<h2>UML 与流程图</h2>
+<div class="two" id="umlB"></div>
+</div>
+</section>
+
+<section class="band full" id="code-all">
+<div class="wrap">
+<h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
+<div class="copyrow"><button class="copy" id="copy">复制代码</button><button class="copy" id="copymd">复制 Markdown</button></div>
+<pre id="full"></pre>
+</div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<script>
+{
+/* 12-14 用户要求「我要高亮的」：Python 语法高亮。整段源码一次切 token（三引号字符串可跨行），再按行拆，
+   这样逐行渲染的代码框和完整代码共用同一套。返回每行一段 HTML。🔴 所在行整行加红底。 */
+function pyHL(src) {
+  const KW = 'False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case';
+  const BI = 'abs all any bool dict enumerate filter float frozenset getattr hasattr heapq int isinstance len list map max min next object print range repr reversed round self set sorted str sum super tuple type zip deque defaultdict Counter bisect_left bisect_right heappush heappop heapify heappushpop heapreplace cls';
+  const kw = new Set(KW.split(' ')), bi = new Set(BI.split(' '));
+  const re = /(#[^\n]*)|([rRbBuUfF]{0,2}(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'))|(@[\w.]+)|\b(\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)\b|([A-Za-z_]\w*)/g;
+  const out = []; let last = 0, m, prevWord = '';
+  const push = (cls, t) => out.push([cls, t]);
+  while ((m = re.exec(src))) {
+    if (m.index > last) push('', src.slice(last, m.index));
+    if (m[1]) push('cm', m[1]);
+    else if (m[2]) push('st', m[2]);
+    else if (m[3]) push('dc', m[3]);
+    else if (m[4]) push('nu', m[4]);
+    else {
+      const w = m[5];
+      if (prevWord === 'def' || prevWord === 'class') push('fn', w);
+      else if (kw.has(w)) push('kw', w);
+      else if (bi.has(w)) push('bi', w);
+      else if (src[re.lastIndex] === '(') push('ca', w);
+      else push('', w);
+      prevWord = w;
+      last = re.lastIndex; continue;
+    }
+    prevWord = '';
+    last = re.lastIndex;
+  }
+  if (last < src.length) push('', src.slice(last));
+  const e = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const lines = [''];
+  for (const [cls, t] of out) {
+    t.split('\n').forEach((piece, i) => {
+      if (i > 0) lines.push('');
+      if (piece) lines[lines.length - 1] += cls ? '<span class="' + cls + '">' + e(piece) + '</span>' : e(piece);
+    });
+  }
+  return lines;
+}
+
+const D = {"sol": "p_grid_jump", "title": "第 35 题 · 网格同字母跳跃", "search": "一个讲解 Grid Same-Letter Jump（字母网格里每步跳到同行或同列最后一个同字母，问左上能否到右下）的交互动画页：先看预处理表 row_last / column_last 怎么建，再一步步看 BFS 查表、入队就标记、目标是自己被自动挡掉；follow-up 单词接龙读法用分桶 + 清空做到 O(mn)。页面讲清题意歧义和怎么问，有规模滑块、操作代价表、流程图和类图、完整 Python 代码。类似 LC 1345 Jump Game IV。", "lead": "骨架一句话：<b>格子是点、跳一步是边，问连通性 → BFS；每格最多 2 条出边，先建「每行 / 每列每个字母最后出现在哪」的表，找边就从 O(m+n) 变成 O(1)<\/b>。下面的动画跑的是 Codex 写的真实代码，每一步都是执行时记录下来的。", "scenes": [{"name": "读题：手算样例 1", "kind": "read", "intro": "先不看代码，像人一样从左上角跳一遍。点「下一步」开始。", "panels": [{"id": "g", "type": "grid", "title": "字母格子（黄 = 你站的格，红框 = 正在看的行 / 列，紫 = 找到的去处，蓝 = 去过，绿 = 到终点，红 = 哪也去不了）", "wide": true}, {"id": "todo", "type": "kv", "title": "手上还没试的去处", "wide": true}], "frames": [{"line": 0, "say": "题目给一个 3x3 的字母格子。你站在<b>左上 (0,0)<\/b>，要去<b>右下 (2,2)<\/b>。问：按规则跳，能不能到？", "stats": {}, "views": {"g": {"type": "grid", "cells": [["a", "b", "a"], ["b", "c", "a"], ["a", "a", "a"]], "hi": [], "marks": {"0,0": "cur"}, "rowlab": ["行 0", "行 1", "行 2"], "collab": ["列 0", "列 1", "列 2"]}, "todo": {"type": "kv", "rows": [["-", "-"]], "hi": [], "marks": {}, "cols": ["手上还没试的去处", "怎么来的"]}}}, {"line": 0, "say": "规则：看脚下的字母（这里是 <b>a<\/b>）。可以在<b>这一行<\/b>跳到<b>最靠右<\/b>的那个 a，或者在<b>这一列<\/b>跳到<b>最靠下<\/b>的那个 a。只能跳「最后一个」，中间的 a 不行。", "stats": {}, "views": {"g": {"type": "grid", "cells": [["a", "b", "a"], ["b", "c", "a"], ["a", "a", "a"]], "hi": [], "marks": {"0,0": "cur"}, "rowlab": ["行 0", "行 1", "行 2"], "collab": ["列 0", "列 1", "列 2"]}, "todo": {"type": "kv", "rows": [["-", "-"]], "hi": [], "marks": {}, "cols": ["手上还没试的去处", "怎么来的"]}}}, {"line": 0, "say": "先看第 0 行（红框）：a b a。最靠右的 a 在 <b>(0,2)<\/b>（紫），可以跳过去。", "stats": {}, "views": {"g": {"type": "grid", "cells": [["a", "b", "a"], ["b", "c", "a"], ["a", "a", "a"]], "hi": ["0,0", "0,1", "0,2"], "marks": {"0,2": "sel", "0,0": "cur"}, "rowlab": ["行 0", "行 1", "行 2"], "collab": ["列 0", "列 1", "列 2"]}, "todo": {"type": "kv", "rows": [["(0,2)", "第 0 行最右的 a"]], "hi": [], "marks": {}, "cols": ["手上还没试的去处", "怎么来的"]}}}, {"line": 0, "say": "再看第 0 列（红框）：从上到下 a、b、a。最靠下的 a 在 <b>(2,0)<\/b>，也能跳。手上现在有两个去处。", "stats": {}, "views": {"g": {"type": "grid", "cells": [["a", "b", "a"], ["b", "c", "a"], ["a", "a", "a"]], "hi": ["0,0", "1,0", "2,0"], "marks": {"0,2": "sel", "2,0": "sel", "0,0": "cur"}, "rowlab": ["行 0", "行 1", "行 2"], "collab": ["列 0", "列 1", "列 2"]}, "todo": {"type": "kv", "rows": [["(0,2)", "第 0 行最右的 a"], ["(2,0)", "第 0 列最下的 a"]], "hi": [], "marks": {}, "cols": ["手上还没试的去处", "怎么来的"]}}}, {"line": 0, "say": "先试 <b>(0,2)<\/b>。脚下还是 a。看第 0 行：最右的 a <b>就是自己<\/b>，这个方向没得跳。", "stats": {}, "views": {"g": {"type": "grid", "cells": [["a", "b", "a"], ["b", "c", "a"], ["a", "a", "a"]], "hi": ["0,0", "0,1", "0,2"], "marks": {"0,0": "done", "2,0": "sel", "0,2": "cur"}, "rowlab": ["行 0", "行 1", "行 2"], "collab": ["列 0", "列 1", "列 2"]}, "todo": {"type": "kv", "rows": [["(2,0)", "第 0 列最下的 a"]], "hi": [], "marks": {}, "cols": ["手上还没试的去处", "怎么来的"]}}}, {"line": 0, "say": "看第 2 列（红框）：a、a、a，最靠下的 a 是 <b>(2,2)<\/b>，正好是右下角！", "stats": {}, "views": {"g": {"type": "grid", "cells": [["a", "b", "a"], ["b", "c", "a"], ["a", "a", "a"]], "hi": ["0,2", "1,2", "2,2"], "marks": {"0,0": "done", "2,0": "sel", "2,2": "sel", "0,2": "cur"}, "rowlab": ["行 0", "行 1", "行 2"], "collab": ["列 0", "列 1", "列 2"]}, "todo": {"type": "kv", "rows": [["(2,0)", "第 0 列最下的 a"], ["(2,2)", "第 2 列最下的 a"]], "hi": [], "marks": {}, "cols": ["手上还没试的去处", "怎么来的"]}}}, {"line": 0, "say": "跳到 (2,2)，<b>到了<\/b>（绿）。路线 (0,0) → (0,2) → (2,2)，跳了 2 步，答案 <b>True<\/b>。另一个去处 (2,0) 不用再试了（它沿第 2 行跳也能到）。", "stats": {"答案": "True", "跳了": 2}, "views": {"g": {"type": "grid", "cells": [["a", "b", "a"], ["b", "c", "a"], ["a", "a", "a"]], "hi": [], "marks": {"0,0": "done", "0,2": "done", "2,0": "sel", "2,2": "ok"}, "rowlab": ["行 0", "行 1", "行 2"], "collab": ["列 0", "列 1", "列 2"]}, "todo": {"type": "kv", "rows": [["(2,0)", "不用试了"]], "hi": [], "marks": {}, "cols": ["手上还没试的去处", "怎么来的"]}}}, {"line": 0, "say": "换样例 2：<b>[\"ab\", \"ba\"]<\/b>。站在 (0,0) 是 a。第 0 行 a b，最右的 a 是自己；第 0 列 a、b，最下的 a 也是自己。", "stats": {}, "views": {"g": {"type": "grid", "cells": [["a", "b"], ["b", "a"]], "hi": ["0,0", "0,1", "1,0"], "marks": {"0,0": "cur"}, "rowlab": ["行 0", "行 1"], "collab": ["列 0", "列 1"]}, "todo": {"type": "kv", "rows": [["-", "-"]], "hi": [], "marks": {}, "cols": ["手上还没试的去处", "怎么来的"]}}}, {"line": 0, "say": "两个方向都没得跳，手上一个去处都没有，<b>哪也去不了<\/b>（红），答案 <b>False<\/b>。", "stats": {"答案": "False"}, "views": {"g": {"type": "grid", "cells": [["a", "b"], ["b", "a"]], "hi": [], "marks": {"0,0": "bad"}, "rowlab": ["行 0", "行 1"], "collab": ["列 0", "列 1"]}, "todo": {"type": "kv", "rows": [["（空）", "没有能跳的格子"]], "hi": [], "marks": {}, "cols": ["手上还没试的去处", "怎么来的"]}}}, {"line": 0, "say": "手算的套路：<b>手上记一串「还没试的去处」，每到一格找这一行最右、这一列最下的同字母，去过的不再去<\/b>。这就是 BFS。后面的动画看代码怎么把「这一行最后一个 a 在哪」提前算成表，每一步只查表不用扫。", "stats": {"样例 1": "True", "样例 2": "False"}, "views": {"g": {"type": "grid", "cells": [["a", "b", "a"], ["b", "c", "a"], ["a", "a", "a"]], "hi": [], "marks": {"0,0": "done", "0,2": "done", "2,0": "sel", "2,2": "ok"}, "rowlab": ["行 0", "行 1", "行 2"], "collab": ["列 0", "列 1", "列 2"]}, "todo": {"type": "kv", "rows": [["(2,0)", "不用试了"]], "hi": [], "marks": {}, "cols": ["手上还没试的去处", "怎么来的"]}}}]}, {"name": "主解：预处理表 + BFS（读法 A）", "intro": "grid = [\"aabc\", \"aaab\", \"cbaa\"]，从 (0,0) 到 (2,3)，答案 True，最少 4 跳。先建表（只演示第 0 行），再 BFS。", "panels": [{"id": "grid", "type": "grid", "title": "网格 grid（起 = (0,0)，终 = 右下）", "wide": true, "note": "黄色是刚弹出的格子，紫色是在队列里的，蓝色是已经出过队的，半透明是和起点不同字母（永远到不了），红框是正在看的候选。"}, {"id": "q", "type": "list", "title": "BFS 队列 queue（左边是队首）"}, {"id": "tbl", "type": "kv", "title": "预处理表 row_last / column_last", "note": "高亮的两行是这一步查的表项。只列出现过的字母。"}], "frames": [{"line": 74, "say": "预处理：扫到 (0,0) = <b>a<\/b>，写 row_last[0][a] = 0、column_last[0][a] = 0。扫描是行优先，同一行列号从小到大、同一列行号从小到大，所以最后留在表里的就是「最后出现」的位置。", "stats": {"出队": 0, "入队": 1, "查表次数": 0, "跳过：目标是自己": 0, "跳过：已访问": 0}, "views": {"grid": {"type": "grid", "cells": [["a", "a", "b", "c"], ["a", "a", "a", "b"], ["c", "b", "a", "a"]], "hi": [], "marks": {"0,0": "cur"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": false}, "tbl": {"type": "kv", "rows": [["row_last[0]", "a→0"], ["row_last[1]", "（空）"], ["row_last[2]", "（空）"], ["column_last[0]", "a→0"], ["column_last[1]", "（空）"], ["column_last[2]", "（空）"], ["column_last[3]", "（空）"]], "hi": ["row_last[0]", "column_last[0]"], "marks": {}, "cols": ["表项", "字母→最后的列号 / 行号"]}}}, {"line": 74, "say": "预处理：扫到 (0,1) = <b>a<\/b>，写 row_last[0][a] = 1、column_last[1][a] = 0。这一行前面已经有 a 了，<b>后来的覆盖先来的<\/b>，留下的就是下标最大、也就是「最后一个」。", "stats": {"出队": 0, "入队": 1, "查表次数": 0, "跳过：目标是自己": 0, "跳过：已访问": 0}, "views": {"grid": {"type": "grid", "cells": [["a", "a", "b", "c"], ["a", "a", "a", "b"], ["c", "b", "a", "a"]], "hi": [], "marks": {"0,1": "cur"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": false}, "tbl": {"type": "kv", "rows": [["row_last[0]", "a→1"], ["row_last[1]", "（空）"], ["row_last[2]", "（空）"], ["column_last[0]", "a→0"], ["column_last[1]", "a→0"], ["column_last[2]", "（空）"], ["column_last[3]", "（空）"]], "hi": ["row_last[0]", "column_last[1]"], "marks": {}, "cols": ["表项", "字母→最后的列号 / 行号"]}}}, {"line": 74, "say": "预处理：扫到 (0,2) = <b>b<\/b>，写 row_last[0][b] = 2、column_last[2][b] = 0。", "stats": {"出队": 0, "入队": 1, "查表次数": 0, "跳过：目标是自己": 0, "跳过：已访问": 0}, "views": {"grid": {"type": "grid", "cells": [["a", "a", "b", "c"], ["a", "a", "a", "b"], ["c", "b", "a", "a"]], "hi": [], "marks": {"0,2": "cur"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": false}, "tbl": {"type": "kv", "rows": [["row_last[0]", "a→1, b→2"], ["row_last[1]", "（空）"], ["row_last[2]", "（空）"], ["column_last[0]", "a→0"], ["column_last[1]", "a→0"], ["column_last[2]", "b→0"], ["column_last[3]", "（空）"]], "hi": ["row_last[0]", "column_last[2]"], "marks": {}, "cols": ["表项", "字母→最后的列号 / 行号"]}}}, {"line": 74, "say": "预处理：扫到 (0,3) = <b>c<\/b>，写 row_last[0][c] = 3、column_last[3][c] = 0。", "stats": {"出队": 0, "入队": 1, "查表次数": 0, "跳过：目标是自己": 0, "跳过：已访问": 0}, "views": {"grid": {"type": "grid", "cells": [["a", "a", "b", "c"], ["a", "a", "a", "b"], ["c", "b", "a", "a"]], "hi": [], "marks": {"0,3": "cur"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": false}, "tbl": {"type": "kv", "rows": [["row_last[0]", "a→1, b→2, c→3"], ["row_last[1]", "（空）"], ["row_last[2]", "（空）"], ["column_last[0]", "a→0"], ["column_last[1]", "a→0"], ["column_last[2]", "b→0"], ["column_last[3]", "c→0"]], "hi": ["row_last[0]", "column_last[3]"], "marks": {}, "cols": ["表项", "字母→最后的列号 / 行号"]}}}, {"line": 76, "say": "扫完 12 个格子，表建好了：两张表一共 26×(m+n) = 182 个整数，建表 <b>O(mn)<\/b>。之后从任何格子出发，两条出边都能 <b>O(1) 查表<\/b>得到，不用再扫整行整列。", "stats": {"出队": 0, "入队": 1, "查表次数": 0, "跳过：目标是自己": 0, "跳过：已访问": 0}, "views": {"grid": {"type": "grid", "cells": [["a", "a", "b", "c"], ["a", "a", "a", "b"], ["c", "b", "a", "a"]], "hi": [], "marks": {}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": false}, "tbl": {"type": "kv", "rows": [["row_last[0]", "a→1, b→2, c→3"], ["row_last[1]", "a→2, b→3"], ["row_last[2]", "a→3, b→1, c→0"], ["column_last[0]", "a→1, c→2"], ["column_last[1]", "a→1, b→2"], ["column_last[2]", "a→2, b→0"], ["column_last[3]", "a→2, b→1, c→0"]], "hi": [], "marks": {}, "cols": ["表项", "字母→最后的列号 / 行号"]}}}, {"line": 87, "say": "起点 (0,0) 是 <b>a<\/b>，入队并<b>立刻标记 visited<\/b>。每个格子最多 2 条出边：同行最后一个同字母、同列最后一个同字母。观察：每一跳都落在同字母上，所以能到的格子全是 a（灰掉的其他字母永远到不了）。", "stats": {"出队": 0, "入队": 1, "查表次数": 0, "跳过：目标是自己": 0, "跳过：已访问": 0}, "views": {"grid": {"type": "grid", "cells": [["a 起", "a", "b", "c"], ["a", "a", "a", "b"], ["c", "b", "a", "a 终"]], "hi": [], "marks": {"0,0": "sel", "0,2": "dim", "0,3": "dim", "1,3": "dim", "2,0": "dim", "2,1": "dim"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": ["(0,0)"], "hi": [], "marks": {}, "vertical": false}, "tbl": {"type": "kv", "rows": [["row_last[0]", "a→1, b→2, c→3"], ["row_last[1]", "a→2, b→3"], ["row_last[2]", "a→3, b→1, c→0"], ["column_last[0]", "a→1, c→2"], ["column_last[1]", "a→1, b→2"], ["column_last[2]", "a→2, b→0"], ["column_last[3]", "a→2, b→1, c→0"]], "hi": [], "marks": {}, "cols": ["表项", "字母→最后的列号 / 行号"]}}}, {"line": 89, "say": "弹出 <b>(0,0)<\/b>，字母 a。查表：同行最后一个 a 在 row_last[0][a] = 1，同列最后一个在 column_last[0][a] = 1。", "stats": {"出队": 1, "入队": 1, "查表次数": 0, "跳过：目标是自己": 0, "跳过：已访问": 0}, "views": {"grid": {"type": "grid", "cells": [["a 起", "a", "b", "c"], ["a", "a", "a", "b"], ["c", "b", "a", "a 终"]], "hi": [], "marks": {"0,0": "cur", "0,2": "dim", "0,3": "dim", "1,3": "dim", "2,0": "dim", "2,1": "dim"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": false}, "tbl": {"type": "kv", "rows": [["row_last[0]", "a→1, b→2, c→3"], ["row_last[1]", "a→2, b→3"], ["row_last[2]", "a→3, b→1, c→0"], ["column_last[0]", "a→1, c→2"], ["column_last[1]", "a→1, b→2"], ["column_last[2]", "a→2, b→0"], ["column_last[3]", "a→2, b→1, c→0"]], "hi": ["row_last[0]", "column_last[0]"], "marks": {}, "cols": ["表项", "字母→最后的列号 / 行号"]}}}, {"line": 95, "say": "同行候选 <b>(0,1)<\/b> 没去过：标记 visited，入队尾。", "stats": {"出队": 1, "入队": 2, "查表次数": 1, "跳过：目标是自己": 0, "跳过：已访问": 0}, "views": {"grid": {"type": "grid", "cells": [["a 起", "a", "b", "c"], ["a", "a", "a", "b"], ["c", "b", "a", "a 终"]], "hi": ["0,1"], "marks": {"0,0": "cur", "0,1": "sel", "0,2": "dim", "0,3": "dim", "1,3": "dim", "2,0": "dim", "2,1": "dim"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": ["(0,1)"], "hi": [0], "marks": {}, "vertical": false}, "tbl": {"type": "kv", "rows": [["row_last[0]", "a→1, b→2, c→3"], ["row_last[1]", "a→2, b→3"], ["row_last[2]", "a→3, b→1, c→0"], ["column_last[0]", "a→1, c→2"], ["column_last[1]", "a→1, b→2"], ["column_last[2]", "a→2, b→0"], ["column_last[3]", "a→2, b→1, c→0"]], "hi": ["row_last[0]", "column_last[0]"], "marks": {}, "cols": ["表项", "字母→最后的列号 / 行号"]}}}, {"line": 95, "say": "同列候选 <b>(1,0)<\/b> 没去过：标记 visited，入队尾。", "stats": {"出队": 1, "入队": 3, "查表次数": 2, "跳过：目标是自己": 0, "跳过：已访问": 0}, "views": {"grid": {"type": "grid", "cells": [["a 起", "a", "b", "c"], ["a", "a", "a", "b"], ["c", "b", "a", "a 终"]], "hi": ["1,0"], "marks": {"0,0": "cur", "0,1": "sel", "0,2": "dim", "0,3": "dim", "1,0": "sel", "1,3": "dim", "2,0": "dim", "2,1": "dim"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": ["(0,1)", "(1,0)"], "hi": [1], "marks": {}, "vertical": false}, "tbl": {"type": "kv", "rows": [["row_last[0]", "a→1, b→2, c→3"], ["row_last[1]", "a→2, b→3"], ["row_last[2]", "a→3, b→1, c→0"], ["column_last[0]", "a→1, c→2"], ["column_last[1]", "a→1, b→2"], ["column_last[2]", "a→2, b→0"], ["column_last[3]", "a→2, b→1, c→0"]], "hi": ["row_last[0]", "column_last[0]"], "marks": {}, "cols": ["表项", "字母→最后的列号 / 行号"]}}}, {"line": 89, "say": "弹出 <b>(0,1)<\/b>，字母 a。查表：同行最后一个 a 在 row_last[0][a] = 1，同列最后一个在 column_last[1][a] = 1。", "stats": {"出队": 2, "入队": 3, "查表次数": 2, "跳过：目标是自己": 0, "跳过：已访问": 0}, "views": {"grid": {"type": "grid", "cells": [["a 起", "a", "b", "c"], ["a", "a", "a", "b"], ["c", "b", "a", "a 终"]], "hi": [], "marks": {"0,0": "done", "0,1": "cur", "0,2": "dim", "0,3": "dim", "1,0": "sel", "1,3": "dim", "2,0": "dim", "2,1": "dim"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": ["(1,0)"], "hi": [], "marks": {}, "vertical": false}, "tbl": {"type": "kv", "rows": [["row_last[0]", "a→1, b→2, c→3"], ["row_last[1]", "a→2, b→3"], ["row_last[2]", "a→3, b→1, c→0"], ["column_last[0]", "a→1, c→2"], ["column_last[1]", "a→1, b→2"], ["column_last[2]", "a→2, b→0"], ["column_last[3]", "a→2, b→1, c→0"]], "hi": ["row_last[0]", "column_last[1]"], "marks": {}, "cols": ["表项", "字母→最后的列号 / 行号"]}}}, {"line": 95, "say": "同行候选 (0,1) <b>就是自己<\/b>：它已经是这一行最后一个 a，这个方向没得跳。代码没写特判，当前格早就 visited，<b>if not visited 自然挡掉<\/b>。", "stats": {"出队": 2, "入队": 3, "查表次数": 3, "跳过：目标是自己": 1, "跳过：已访问": 0}, "views": {"grid": {"type": "grid", "cells": [["a 起", "a", "b", "c"], ["a", "a", "a", "b"], ["c", "b", "a", "a 终"]], "hi": ["0,1"], "marks": {"0,0": "done", "0,1": "cur", "0,2": "dim", "0,3": "dim", "1,0": "sel", "1,3": "dim", "2,0": "dim", "2,1": "dim"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": ["(1,0)"], "hi": [], "marks": {}, "vertical": false}, "tbl": {"type": "kv", "rows": [["row_last[0]", "a→1, b→2, c→3"], ["row_last[1]", "a→2, b→3"], ["row_last[2]", "a→3, b→1, c→0"], ["column_last[0]", "a→1, c→2"], ["column_last[1]", "a→1, b→2"], ["column_last[2]", "a→2, b→0"], ["column_last[3]", "a→2, b→1, c→0"]], "hi": ["row_last[0]", "column_last[1]"], "marks": {}, "cols": ["表项", "字母→最后的列号 / 行号"]}}}, {"line": 95, "say": "同列候选 <b>(1,1)<\/b> 没去过：标记 visited，入队尾。", "stats": {"出队": 2, "入队": 4, "查表次数": 4, "跳过：目标是自己": 1, "跳过：已访问": 0}, "views": {"grid": {"type": "grid", "cells": [["a 起", "a", "b", "c"], ["a", "a", "a", "b"], ["c", "b", "a", "a 终"]], "hi": ["1,1"], "marks": {"0,0": "done", "0,1": "cur", "0,2": "dim", "0,3": "dim", "1,0": "sel", "1,1": "sel", "1,3": "dim", "2,0": "dim", "2,1": "dim"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": ["(1,0)", "(1,1)"], "hi": [1], "marks": {}, "vertical": false}, "tbl": {"type": "kv", "rows": [["row_last[0]", "a→1, b→2, c→3"], ["row_last[1]", "a→2, b→3"], ["row_last[2]", "a→3, b→1, c→0"], ["column_last[0]", "a→1, c→2"], ["column_last[1]", "a→1, b→2"], ["column_last[2]", "a→2, b→0"], ["column_last[3]", "a→2, b→1, c→0"]], "hi": ["row_last[0]", "column_last[1]"], "marks": {}, "cols": ["表项", "字母→最后的列号 / 行号"]}}}, {"line": 89, "say": "弹出 <b>(1,0)<\/b>，字母 a。查表：同行最后一个 a 在 row_last[1][a] = 2，同列最后一个在 column_last[0][a] = 1。", "stats": {"出队": 3, "入队": 4, "查表次数": 4, "跳过：目标是自己": 1, "跳过：已访问": 0}, "views": {"grid": {"type": "grid", "cells": [["a 起", "a", "b", "c"], ["a", "a", "a", "b"], ["c", "b", "a", "a 终"]], "hi": [], "marks": {"0,0": "done", "0,1": "done", "0,2": "dim", "0,3": "dim", "1,0": "cur", "1,1": "sel", "1,3": "dim", "2,0": "dim", "2,1": "dim"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": ["(1,1)"], "hi": [], "marks": {}, "vertical": false}, "tbl": {"type": "kv", "rows": [["row_last[0]", "a→1, b→2, c→3"], ["row_last[1]", "a→2, b→3"], ["row_last[2]", "a→3, b→1, c→0"], ["column_last[0]", "a→1, c→2"], ["column_last[1]", "a→1, b→2"], ["column_last[2]", "a→2, b→0"], ["column_last[3]", "a→2, b→1, c→0"]], "hi": ["row_last[1]", "column_last[0]"], "marks": {}, "cols": ["表项", "字母→最后的列号 / 行号"]}}}, {"line": 95, "say": "同行候选 <b>(1,2)<\/b> 没去过：标记 visited，入队尾。", "stats": {"出队": 3, "入队": 5, "查表次数": 5, "跳过：目标是自己": 1, "跳过：已访问": 0}, "views": {"grid": {"type": "grid", "cells": [["a 起", "a", "b", "c"], ["a", "a", "a", "b"], ["c", "b", "a", "a 终"]], "hi": ["1,2"], "marks": {"0,0": "done", "0,1": "done", "0,2": "dim", "0,3": "dim", "1,0": "cur", "1,1": "sel", "1,2": "sel", "1,3": "dim", "2,0": "dim", "2,1": "dim"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": ["(1,1)", "(1,2)"], "hi": [1], "marks": {}, "vertical": false}, "tbl": {"type": "kv", "rows": [["row_last[0]", "a→1, b→2, c→3"], ["row_last[1]", "a→2, b→3"], ["row_last[2]", "a→3, b→1, c→0"], ["column_last[0]", "a→1, c→2"], ["column_last[1]", "a→1, b→2"], ["column_last[2]", "a→2, b→0"], ["column_last[3]", "a→2, b→1, c→0"]], "hi": ["row_last[1]", "column_last[0]"], "marks": {}, "cols": ["表项", "字母→最后的列号 / 行号"]}}}, {"line": 95, "say": "同列候选 (1,0) <b>就是自己<\/b>：它已经是这一列最后一个 a，这个方向没得跳。代码没写特判，当前格早就 visited，<b>if not visited 自然挡掉<\/b>。", "stats": {"出队": 3, "入队": 5, "查表次数": 6, "跳过：目标是自己": 2, "跳过：已访问": 0}, "views": {"grid": {"type": "grid", "cells": [["a 起", "a", "b", "c"], ["a", "a", "a", "b"], ["c", "b", "a", "a 终"]], "hi": ["1,0"], "marks": {"0,0": "done", "0,1": "done", "0,2": "dim", "0,3": "dim", "1,0": "cur", "1,1": "sel", "1,2": "sel", "1,3": "dim", "2,0": "dim", "2,1": "dim"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": ["(1,1)", "(1,2)"], "hi": [], "marks": {}, "vertical": false}, "tbl": {"type": "kv", "rows": [["row_last[0]", "a→1, b→2, c→3"], ["row_last[1]", "a→2, b→3"], ["row_last[2]", "a→3, b→1, c→0"], ["column_last[0]", "a→1, c→2"], ["column_last[1]", "a→1, b→2"], ["column_last[2]", "a→2, b→0"], ["column_last[3]", "a→2, b→1, c→0"]], "hi": ["row_last[1]", "column_last[0]"], "marks": {}, "cols": ["表项", "字母→最后的列号 / 行号"]}}}, {"line": 89, "say": "弹出 <b>(1,1)<\/b>，字母 a。查表：同行最后一个 a 在 row_last[1][a] = 2，同列最后一个在 column_last[1][a] = 1。", "stats": {"出队": 4, "入队": 5, "查表次数": 6, "跳过：目标是自己": 2, "跳过：已访问": 0}, "views": {"grid": {"type": "grid", "cells": [["a 起", "a", "b", "c"], ["a", "a", "a", "b"], ["c", "b", "a", "a 终"]], "hi": [], "marks": {"0,0": "done", "0,1": "done", "0,2": "dim", "0,3": "dim", "1,0": "done", "1,1": "cur", "1,2": "sel", "1,3": "dim", "2,0": "dim", "2,1": "dim"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": ["(1,2)"], "hi": [], "marks": {}, "vertical": false}, "tbl": {"type": "kv", "rows": [["row_last[0]", "a→1, b→2, c→3"], ["row_last[1]", "a→2, b→3"], ["row_last[2]", "a→3, b→1, c→0"], ["column_last[0]", "a→1, c→2"], ["column_last[1]", "a→1, b→2"], ["column_last[2]", "a→2, b→0"], ["column_last[3]", "a→2, b→1, c→0"]], "hi": ["row_last[1]", "column_last[1]"], "marks": {}, "cols": ["表项", "字母→最后的列号 / 行号"]}}}, {"line": 95, "say": "同行候选 <b>(1,2)<\/b> 已经 visited 了（之前另一条路入队时就标记了），不再入队。这就是<b>入队就标记<\/b>的好处：出队才标记的话它会进队两次。", "stats": {"出队": 4, "入队": 5, "查表次数": 7, "跳过：目标是自己": 2, "跳过：已访问": 1}, "views": {"grid": {"type": "grid", "cells": [["a 起", "a", "b", "c"], ["a", "a", "a", "b"], ["c", "b", "a", "a 终"]], "hi": ["1,2"], "marks": {"0,0": "done", "0,1": "done", "0,2": "dim", "0,3": "dim", "1,0": "done", "1,1": "cur", "1,2": "sel", "1,3": "dim", "2,0": "dim", "2,1": "dim"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": ["(1,2)"], "hi": [], "marks": {}, "vertical": false}, "tbl": {"type": "kv", "rows": [["row_last[0]", "a→1, b→2, c→3"], ["row_last[1]", "a→2, b→3"], ["row_last[2]", "a→3, b→1, c→0"], ["column_last[0]", "a→1, c→2"], ["column_last[1]", "a→1, b→2"], ["column_last[2]", "a→2, b→0"], ["column_last[3]", "a→2, b→1, c→0"]], "hi": ["row_last[1]", "column_last[1]"], "marks": {}, "cols": ["表项", "字母→最后的列号 / 行号"]}}}, {"line": 95, "say": "同列候选 (1,1) <b>就是自己<\/b>：它已经是这一列最后一个 a，这个方向没得跳。代码没写特判，当前格早就 visited，<b>if not visited 自然挡掉<\/b>。", "stats": {"出队": 4, "入队": 5, "查表次数": 8, "跳过：目标是自己": 3, "跳过：已访问": 1}, "views": {"grid": {"type": "grid", "cells": [["a 起", "a", "b", "c"], ["a", "a", "a", "b"], ["c", "b", "a", "a 终"]], "hi": ["1,1"], "marks": {"0,0": "done", "0,1": "done", "0,2": "dim", "0,3": "dim", "1,0": "done", "1,1": "cur", "1,2": "sel", "1,3": "dim", "2,0": "dim", "2,1": "dim"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": ["(1,2)"], "hi": [], "marks": {}, "vertical": false}, "tbl": {"type": "kv", "rows": [["row_last[0]", "a→1, b→2, c→3"], ["row_last[1]", "a→2, b→3"], ["row_last[2]", "a→3, b→1, c→0"], ["column_last[0]", "a→1, c→2"], ["column_last[1]", "a→1, b→2"], ["column_last[2]", "a→2, b→0"], ["column_last[3]", "a→2, b→1, c→0"]], "hi": ["row_last[1]", "column_last[1]"], "marks": {}, "cols": ["表项", "字母→最后的列号 / 行号"]}}}, {"line": 89, "say": "弹出 <b>(1,2)<\/b>，字母 a。查表：同行最后一个 a 在 row_last[1][a] = 2，同列最后一个在 column_last[2][a] = 2。", "stats": {"出队": 5, "入队": 5, "查表次数": 8, "跳过：目标是自己": 3, "跳过：已访问": 1}, "views": {"grid": {"type": "grid", "cells": [["a 起", "a", "b", "c"], ["a", "a", "a", "b"], ["c", "b", "a", "a 终"]], "hi": [], "marks": {"0,0": "done", "0,1": "done", "0,2": "dim", "0,3": "dim", "1,0": "done", "1,1": "done", "1,2": "cur", "1,3": "dim", "2,0": "dim", "2,1": "dim"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": false}, "tbl": {"type": "kv", "rows": [["row_last[0]", "a→1, b→2, c→3"], ["row_last[1]", "a→2, b→3"], ["row_last[2]", "a→3, b→1, c→0"], ["column_last[0]", "a→1, c→2"], ["column_last[1]", "a→1, b→2"], ["column_last[2]", "a→2, b→0"], ["column_last[3]", "a→2, b→1, c→0"]], "hi": ["row_last[1]", "column_last[2]"], "marks": {}, "cols": ["表项", "字母→最后的列号 / 行号"]}}}, {"line": 95, "say": "同行候选 (1,2) <b>就是自己<\/b>：它已经是这一行最后一个 a，这个方向没得跳。代码没写特判，当前格早就 visited，<b>if not visited 自然挡掉<\/b>。", "stats": {"出队": 5, "入队": 5, "查表次数": 9, "跳过：目标是自己": 4, "跳过：已访问": 1}, "views": {"grid": {"type": "grid", "cells": [["a 起", "a", "b", "c"], ["a", "a", "a", "b"], ["c", "b", "a", "a 终"]], "hi": ["1,2"], "marks": {"0,0": "done", "0,1": "done", "0,2": "dim", "0,3": "dim", "1,0": "done", "1,1": "done", "1,2": "cur", "1,3": "dim", "2,0": "dim", "2,1": "dim"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": false}, "tbl": {"type": "kv", "rows": [["row_last[0]", "a→1, b→2, c→3"], ["row_last[1]", "a→2, b→3"], ["row_last[2]", "a→3, b→1, c→0"], ["column_last[0]", "a→1, c→2"], ["column_last[1]", "a→1, b→2"], ["column_last[2]", "a→2, b→0"], ["column_last[3]", "a→2, b→1, c→0"]], "hi": ["row_last[1]", "column_last[2]"], "marks": {}, "cols": ["表项", "字母→最后的列号 / 行号"]}}}, {"line": 95, "say": "同列候选 <b>(2,2)<\/b> 没去过：标记 visited，入队尾。", "stats": {"出队": 5, "入队": 6, "查表次数": 10, "跳过：目标是自己": 4, "跳过：已访问": 1}, "views": {"grid": {"type": "grid", "cells": [["a 起", "a", "b", "c"], ["a", "a", "a", "b"], ["c", "b", "a", "a 终"]], "hi": ["2,2"], "marks": {"0,0": "done", "0,1": "done", "0,2": "dim", "0,3": "dim", "1,0": "done", "1,1": "done", "1,2": "cur", "1,3": "dim", "2,0": "dim", "2,1": "dim", "2,2": "sel"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": ["(2,2)"], "hi": [0], "marks": {}, "vertical": false}, "tbl": {"type": "kv", "rows": [["row_last[0]", "a→1, b→2, c→3"], ["row_last[1]", "a→2, b→3"], ["row_last[2]", "a→3, b→1, c→0"], ["column_last[0]", "a→1, c→2"], ["column_last[1]", "a→1, b→2"], ["column_last[2]", "a→2, b→0"], ["column_last[3]", "a→2, b→1, c→0"]], "hi": ["row_last[1]", "column_last[2]"], "marks": {}, "cols": ["表项", "字母→最后的列号 / 行号"]}}}, {"line": 89, "say": "弹出 <b>(2,2)<\/b>，字母 a。查表：同行最后一个 a 在 row_last[2][a] = 3，同列最后一个在 column_last[2][a] = 2。", "stats": {"出队": 6, "入队": 6, "查表次数": 10, "跳过：目标是自己": 4, "跳过：已访问": 1}, "views": {"grid": {"type": "grid", "cells": [["a 起", "a", "b", "c"], ["a", "a", "a", "b"], ["c", "b", "a", "a 终"]], "hi": [], "marks": {"0,0": "done", "0,1": "done", "0,2": "dim", "0,3": "dim", "1,0": "done", "1,1": "done", "1,2": "done", "1,3": "dim", "2,0": "dim", "2,1": "dim", "2,2": "cur"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": false}, "tbl": {"type": "kv", "rows": [["row_last[0]", "a→1, b→2, c→3"], ["row_last[1]", "a→2, b→3"], ["row_last[2]", "a→3, b→1, c→0"], ["column_last[0]", "a→1, c→2"], ["column_last[1]", "a→1, b→2"], ["column_last[2]", "a→2, b→0"], ["column_last[3]", "a→2, b→1, c→0"]], "hi": ["row_last[2]", "column_last[2]"], "marks": {}, "cols": ["表项", "字母→最后的列号 / 行号"]}}}, {"line": 95, "say": "同行候选 <b>(2,3)<\/b> 没去过：标记 visited，入队尾。它就是终点，但 BFS 要等它<b>出队<\/b>时才返回。", "stats": {"出队": 6, "入队": 7, "查表次数": 11, "跳过：目标是自己": 4, "跳过：已访问": 1}, "views": {"grid": {"type": "grid", "cells": [["a 起", "a", "b", "c"], ["a", "a", "a", "b"], ["c", "b", "a", "a 终"]], "hi": ["2,3"], "marks": {"0,0": "done", "0,1": "done", "0,2": "dim", "0,3": "dim", "1,0": "done", "1,1": "done", "1,2": "done", "1,3": "dim", "2,0": "dim", "2,1": "dim", "2,2": "cur", "2,3": "sel"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": ["(2,3)"], "hi": [0], "marks": {}, "vertical": false}, "tbl": {"type": "kv", "rows": [["row_last[0]", "a→1, b→2, c→3"], ["row_last[1]", "a→2, b→3"], ["row_last[2]", "a→3, b→1, c→0"], ["column_last[0]", "a→1, c→2"], ["column_last[1]", "a→1, b→2"], ["column_last[2]", "a→2, b→0"], ["column_last[3]", "a→2, b→1, c→0"]], "hi": ["row_last[2]", "column_last[2]"], "marks": {}, "cols": ["表项", "字母→最后的列号 / 行号"]}}}, {"line": 95, "say": "同列候选 (2,2) <b>就是自己<\/b>：它已经是这一列最后一个 a，这个方向没得跳。代码没写特判，当前格早就 visited，<b>if not visited 自然挡掉<\/b>。", "stats": {"出队": 6, "入队": 7, "查表次数": 12, "跳过：目标是自己": 5, "跳过：已访问": 1}, "views": {"grid": {"type": "grid", "cells": [["a 起", "a", "b", "c"], ["a", "a", "a", "b"], ["c", "b", "a", "a 终"]], "hi": ["2,2"], "marks": {"0,0": "done", "0,1": "done", "0,2": "dim", "0,3": "dim", "1,0": "done", "1,1": "done", "1,2": "done", "1,3": "dim", "2,0": "dim", "2,1": "dim", "2,2": "cur", "2,3": "sel"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": ["(2,3)"], "hi": [], "marks": {}, "vertical": false}, "tbl": {"type": "kv", "rows": [["row_last[0]", "a→1, b→2, c→3"], ["row_last[1]", "a→2, b→3"], ["row_last[2]", "a→3, b→1, c→0"], ["column_last[0]", "a→1, c→2"], ["column_last[1]", "a→1, b→2"], ["column_last[2]", "a→2, b→0"], ["column_last[3]", "a→2, b→1, c→0"]], "hi": ["row_last[2]", "column_last[2]"], "marks": {}, "cols": ["表项", "字母→最后的列号 / 行号"]}}}, {"line": 89, "say": "弹出 <b>(2,3)<\/b>：就是终点，<b>返回 True<\/b>。", "stats": {"出队": 7, "入队": 7, "查表次数": 12, "跳过：目标是自己": 5, "跳过：已访问": 1}, "views": {"grid": {"type": "grid", "cells": [["a 起", "a", "b", "c"], ["a", "a", "a", "b"], ["c", "b", "a", "a 终"]], "hi": [], "marks": {"0,0": "done", "0,1": "done", "0,2": "dim", "0,3": "dim", "1,0": "done", "1,1": "done", "1,2": "done", "1,3": "dim", "2,0": "dim", "2,1": "dim", "2,2": "done", "2,3": "cur"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": false}, "tbl": {"type": "kv", "rows": [["row_last[0]", "a→1, b→2, c→3"], ["row_last[1]", "a→2, b→3"], ["row_last[2]", "a→3, b→1, c→0"], ["column_last[0]", "a→1, c→2"], ["column_last[1]", "a→1, b→2"], ["column_last[2]", "a→2, b→0"], ["column_last[3]", "a→2, b→1, c→0"]], "hi": ["row_last[2]", "column_last[3]"], "marks": {}, "cols": ["表项", "字母→最后的列号 / 行号"]}}}, {"line": 90, "say": "返回 <b>True<\/b>。每个格子最多入队一次（入队就标记），每次出队查 2 个表项，所以 BFS 是 <b>O(mn)<\/b>；加上建表 O(mn + 26(m+n))，总共 <b>O(mn)<\/b>。现扫版每次出队要读整行整列 m+n 格，最坏 O(mn(m+n))。", "stats": {"出队": 7, "入队": 7, "查表次数": 12, "跳过：目标是自己": 5, "跳过：已访问": 1}, "views": {"grid": {"type": "grid", "cells": [["a 起", "a", "b", "c"], ["a", "a", "a", "b"], ["c", "b", "a", "a 终"]], "hi": [], "marks": {"0,0": "done", "0,1": "done", "0,2": "dim", "0,3": "dim", "1,0": "done", "1,1": "done", "1,2": "done", "1,3": "dim", "2,0": "dim", "2,1": "dim", "2,2": "done", "2,3": "cur"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": false}, "tbl": {"type": "kv", "rows": [["row_last[0]", "a→1, b→2, c→3"], ["row_last[1]", "a→2, b→3"], ["row_last[2]", "a→3, b→1, c→0"], ["column_last[0]", "a→1, c→2"], ["column_last[1]", "a→1, b→2"], ["column_last[2]", "a→2, b→0"], ["column_last[3]", "a→2, b→1, c→0"]], "hi": [], "marks": {}, "cols": ["表项", "字母→最后的列号 / 行号"]}}}]}, {"name": "Follow-up 2：单词接龙读法，分桶 + 清空", "intro": "grid = [list(\"aaab\"), list(\"baba\")]，每格当成单字母单词。这个网格读法 A 答 False、读法 B 答 True。", "panels": [{"id": "grid", "type": "grid", "title": "单词网格 grid", "wide": true, "note": "颜色同场景 1；红框是这一步新入队的格子。"}, {"id": "q", "type": "list", "title": "BFS 队列 queue"}, {"id": "bk", "type": "kv", "title": "首字母桶 row_buckets / column_buckets", "note": "高亮的是正在读的桶；半透明是已经清空的桶。"}], "frames": [{"line": 151, "say": "同一个网格换成<b>读法 B<\/b>：每格是一个单词（这里都是单字母），可以跳到同行或同列<b>任意<\/b>一个首字母 = 我末字母的格子。出边可能有 m+n 条，所以按 (行, 首字母)、(列, 首字母) 分好桶。注意：读法 A（主解）在这个网格上返回 <b>False<\/b>，读法 B 返回 True，这就是面试时拿来问清规则的反例。", "stats": {"出队": 0, "入队": 1, "读桶项数": 0, "清空的桶": 0}, "views": {"grid": {"type": "grid", "cells": [["a", "a", "a", "b"], ["b", "a", "b", "a"]], "hi": [], "marks": {"0,0": "sel"}, "rowlab": ["0", "1"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": ["(0,0)"], "hi": [], "marks": {}, "vertical": false}, "bk": {"type": "kv", "rows": [["row_buckets[0][a]", "列 [0, 1, 2]"], ["row_buckets[0][b]", "列 [3]"], ["row_buckets[1][a]", "列 [1, 3]"], ["row_buckets[1][b]", "列 [0, 2]"], ["column_buckets[0][a]", "行 [0]"], ["column_buckets[0][b]", "行 [1]"], ["column_buckets[1][a]", "行 [0, 1]"], ["column_buckets[2][a]", "行 [0]"], ["column_buckets[2][b]", "行 [1]"], ["column_buckets[3][a]", "行 [1]"], ["column_buckets[3][b]", "行 [0]"]], "hi": [], "marks": {}, "cols": ["桶（行/列 · 首字母）", "里面的下标"]}}}, {"line": 153, "say": "弹出 <b>(0,0)<\/b> = \"a\"，末字母 <b>a<\/b>：要展开 row_buckets[0][a] 和 column_buckets[0][a]。", "stats": {"出队": 1, "入队": 1, "读桶项数": 0, "清空的桶": 0}, "views": {"grid": {"type": "grid", "cells": [["a", "a", "a", "b"], ["b", "a", "b", "a"]], "hi": [], "marks": {"0,0": "cur"}, "rowlab": ["0", "1"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": false}, "bk": {"type": "kv", "rows": [["row_buckets[0][a]", "列 [0, 1, 2]"], ["row_buckets[0][b]", "列 [3]"], ["row_buckets[1][a]", "列 [1, 3]"], ["row_buckets[1][b]", "列 [0, 2]"], ["column_buckets[0][a]", "行 [0]"], ["column_buckets[0][b]", "行 [1]"], ["column_buckets[1][a]", "行 [0, 1]"], ["column_buckets[2][a]", "行 [0]"], ["column_buckets[2][b]", "行 [1]"], ["column_buckets[3][a]", "行 [1]"], ["column_buckets[3][b]", "行 [0]"]], "hi": ["row_buckets[0][a]", "column_buckets[0][a]"], "marks": {}, "cols": ["桶（行/列 · 首字母）", "里面的下标"]}}}, {"line": 162, "say": "读 row_buckets[0][a] = [0, 1, 2]：新格子 (0,1)、(0,2) 标记并入队，(0,0) 已访问（含自己）跳过。然后<b>清空这个桶<\/b>：桶里每个格子此刻都已 visited，以后谁再来读它，一个都不会入队。", "stats": {"出队": 1, "入队": 3, "读桶项数": 3, "清空的桶": 1}, "views": {"grid": {"type": "grid", "cells": [["a", "a", "a", "b"], ["b", "a", "b", "a"]], "hi": ["0,1", "0,2"], "marks": {"0,0": "cur", "0,1": "sel", "0,2": "sel"}, "rowlab": ["0", "1"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": ["(0,1)", "(0,2)"], "hi": [0, 1], "marks": {}, "vertical": false}, "bk": {"type": "kv", "rows": [["row_buckets[0][a]", "[] 已清空"], ["row_buckets[0][b]", "列 [3]"], ["row_buckets[1][a]", "列 [1, 3]"], ["row_buckets[1][b]", "列 [0, 2]"], ["column_buckets[0][a]", "行 [0]"], ["column_buckets[0][b]", "行 [1]"], ["column_buckets[1][a]", "行 [0, 1]"], ["column_buckets[2][a]", "行 [0]"], ["column_buckets[2][b]", "行 [1]"], ["column_buckets[3][a]", "行 [1]"], ["column_buckets[3][b]", "行 [0]"]], "hi": ["row_buckets[0][a]"], "marks": {"row_buckets[0][a]": "dim"}, "cols": ["桶（行/列 · 首字母）", "里面的下标"]}}}, {"line": 168, "say": "读 column_buckets[0][a] = [0]：都是已访问的（含自己），没有新格子。然后<b>清空这个桶<\/b>：桶里每个格子此刻都已 visited，以后谁再来读它，一个都不会入队。", "stats": {"出队": 1, "入队": 3, "读桶项数": 4, "清空的桶": 2}, "views": {"grid": {"type": "grid", "cells": [["a", "a", "a", "b"], ["b", "a", "b", "a"]], "hi": [], "marks": {"0,0": "cur", "0,1": "sel", "0,2": "sel"}, "rowlab": ["0", "1"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": ["(0,1)", "(0,2)"], "hi": [], "marks": {}, "vertical": false}, "bk": {"type": "kv", "rows": [["row_buckets[0][a]", "[] 已清空"], ["row_buckets[0][b]", "列 [3]"], ["row_buckets[1][a]", "列 [1, 3]"], ["row_buckets[1][b]", "列 [0, 2]"], ["column_buckets[0][a]", "[] 已清空"], ["column_buckets[0][b]", "行 [1]"], ["column_buckets[1][a]", "行 [0, 1]"], ["column_buckets[2][a]", "行 [0]"], ["column_buckets[2][b]", "行 [1]"], ["column_buckets[3][a]", "行 [1]"], ["column_buckets[3][b]", "行 [0]"]], "hi": ["column_buckets[0][a]"], "marks": {"row_buckets[0][a]": "dim", "column_buckets[0][a]": "dim"}, "cols": ["桶（行/列 · 首字母）", "里面的下标"]}}}, {"line": 153, "say": "弹出 <b>(0,1)<\/b> = \"a\"，末字母 <b>a<\/b>：要展开 row_buckets[0][a] 和 column_buckets[1][a]。", "stats": {"出队": 2, "入队": 3, "读桶项数": 4, "清空的桶": 2}, "views": {"grid": {"type": "grid", "cells": [["a", "a", "a", "b"], ["b", "a", "b", "a"]], "hi": [], "marks": {"0,0": "done", "0,1": "cur", "0,2": "sel"}, "rowlab": ["0", "1"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": ["(0,2)"], "hi": [], "marks": {}, "vertical": false}, "bk": {"type": "kv", "rows": [["row_buckets[0][a]", "[] 已清空"], ["row_buckets[0][b]", "列 [3]"], ["row_buckets[1][a]", "列 [1, 3]"], ["row_buckets[1][b]", "列 [0, 2]"], ["column_buckets[0][a]", "[] 已清空"], ["column_buckets[0][b]", "行 [1]"], ["column_buckets[1][a]", "行 [0, 1]"], ["column_buckets[2][a]", "行 [0]"], ["column_buckets[2][b]", "行 [1]"], ["column_buckets[3][a]", "行 [1]"], ["column_buckets[3][b]", "行 [0]"]], "hi": ["row_buckets[0][a]", "column_buckets[1][a]"], "marks": {"row_buckets[0][a]": "dim", "column_buckets[0][a]": "dim"}, "cols": ["桶（行/列 · 首字母）", "里面的下标"]}}}, {"line": 162, "say": "row_buckets[0][a]已经是<b>空的<\/b>：之前有人展开过它，里面的格子早就全 visited 了，一项都不用读。不清空的话，这里要把那几项重读一遍、全被 visited 挡掉，纯属白干。", "stats": {"出队": 2, "入队": 3, "读桶项数": 4, "清空的桶": 2}, "views": {"grid": {"type": "grid", "cells": [["a", "a", "a", "b"], ["b", "a", "b", "a"]], "hi": [], "marks": {"0,0": "done", "0,1": "cur", "0,2": "sel"}, "rowlab": ["0", "1"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": ["(0,2)"], "hi": [], "marks": {}, "vertical": false}, "bk": {"type": "kv", "rows": [["row_buckets[0][a]", "[] 已清空"], ["row_buckets[0][b]", "列 [3]"], ["row_buckets[1][a]", "列 [1, 3]"], ["row_buckets[1][b]", "列 [0, 2]"], ["column_buckets[0][a]", "[] 已清空"], ["column_buckets[0][b]", "行 [1]"], ["column_buckets[1][a]", "行 [0, 1]"], ["column_buckets[2][a]", "行 [0]"], ["column_buckets[2][b]", "行 [1]"], ["column_buckets[3][a]", "行 [1]"], ["column_buckets[3][b]", "行 [0]"]], "hi": ["row_buckets[0][a]"], "marks": {"row_buckets[0][a]": "dim", "column_buckets[0][a]": "dim"}, "cols": ["桶（行/列 · 首字母）", "里面的下标"]}}}, {"line": 168, "say": "读 column_buckets[1][a] = [0, 1]：新格子 (1,1) 标记并入队，(0,1) 已访问（含自己）跳过。然后<b>清空这个桶<\/b>：桶里每个格子此刻都已 visited，以后谁再来读它，一个都不会入队。", "stats": {"出队": 2, "入队": 4, "读桶项数": 6, "清空的桶": 3}, "views": {"grid": {"type": "grid", "cells": [["a", "a", "a", "b"], ["b", "a", "b", "a"]], "hi": ["1,1"], "marks": {"0,0": "done", "0,1": "cur", "0,2": "sel", "1,1": "sel"}, "rowlab": ["0", "1"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": ["(0,2)", "(1,1)"], "hi": [1], "marks": {}, "vertical": false}, "bk": {"type": "kv", "rows": [["row_buckets[0][a]", "[] 已清空"], ["row_buckets[0][b]", "列 [3]"], ["row_buckets[1][a]", "列 [1, 3]"], ["row_buckets[1][b]", "列 [0, 2]"], ["column_buckets[0][a]", "[] 已清空"], ["column_buckets[0][b]", "行 [1]"], ["column_buckets[1][a]", "[] 已清空"], ["column_buckets[2][a]", "行 [0]"], ["column_buckets[2][b]", "行 [1]"], ["column_buckets[3][a]", "行 [1]"], ["column_buckets[3][b]", "行 [0]"]], "hi": ["column_buckets[1][a]"], "marks": {"row_buckets[0][a]": "dim", "column_buckets[0][a]": "dim", "column_buckets[1][a]": "dim"}, "cols": ["桶（行/列 · 首字母）", "里面的下标"]}}}, {"line": 153, "say": "弹出 <b>(0,2)<\/b> = \"a\"，末字母 <b>a<\/b>：要展开 row_buckets[0][a] 和 column_buckets[2][a]。", "stats": {"出队": 3, "入队": 4, "读桶项数": 6, "清空的桶": 3}, "views": {"grid": {"type": "grid", "cells": [["a", "a", "a", "b"], ["b", "a", "b", "a"]], "hi": [], "marks": {"0,0": "done", "0,1": "done", "0,2": "cur", "1,1": "sel"}, "rowlab": ["0", "1"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": ["(1,1)"], "hi": [], "marks": {}, "vertical": false}, "bk": {"type": "kv", "rows": [["row_buckets[0][a]", "[] 已清空"], ["row_buckets[0][b]", "列 [3]"], ["row_buckets[1][a]", "列 [1, 3]"], ["row_buckets[1][b]", "列 [0, 2]"], ["column_buckets[0][a]", "[] 已清空"], ["column_buckets[0][b]", "行 [1]"], ["column_buckets[1][a]", "[] 已清空"], ["column_buckets[2][a]", "行 [0]"], ["column_buckets[2][b]", "行 [1]"], ["column_buckets[3][a]", "行 [1]"], ["column_buckets[3][b]", "行 [0]"]], "hi": ["row_buckets[0][a]", "column_buckets[2][a]"], "marks": {"row_buckets[0][a]": "dim", "column_buckets[0][a]": "dim", "column_buckets[1][a]": "dim"}, "cols": ["桶（行/列 · 首字母）", "里面的下标"]}}}, {"line": 162, "say": "row_buckets[0][a]已经是<b>空的<\/b>：之前有人展开过它，里面的格子早就全 visited 了，一项都不用读。不清空的话，这里要把那几项重读一遍、全被 visited 挡掉，纯属白干。", "stats": {"出队": 3, "入队": 4, "读桶项数": 6, "清空的桶": 3}, "views": {"grid": {"type": "grid", "cells": [["a", "a", "a", "b"], ["b", "a", "b", "a"]], "hi": [], "marks": {"0,0": "done", "0,1": "done", "0,2": "cur", "1,1": "sel"}, "rowlab": ["0", "1"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": ["(1,1)"], "hi": [], "marks": {}, "vertical": false}, "bk": {"type": "kv", "rows": [["row_buckets[0][a]", "[] 已清空"], ["row_buckets[0][b]", "列 [3]"], ["row_buckets[1][a]", "列 [1, 3]"], ["row_buckets[1][b]", "列 [0, 2]"], ["column_buckets[0][a]", "[] 已清空"], ["column_buckets[0][b]", "行 [1]"], ["column_buckets[1][a]", "[] 已清空"], ["column_buckets[2][a]", "行 [0]"], ["column_buckets[2][b]", "行 [1]"], ["column_buckets[3][a]", "行 [1]"], ["column_buckets[3][b]", "行 [0]"]], "hi": ["row_buckets[0][a]"], "marks": {"row_buckets[0][a]": "dim", "column_buckets[0][a]": "dim", "column_buckets[1][a]": "dim"}, "cols": ["桶（行/列 · 首字母）", "里面的下标"]}}}, {"line": 168, "say": "读 column_buckets[2][a] = [0]：都是已访问的（含自己），没有新格子。然后<b>清空这个桶<\/b>：桶里每个格子此刻都已 visited，以后谁再来读它，一个都不会入队。", "stats": {"出队": 3, "入队": 4, "读桶项数": 7, "清空的桶": 4}, "views": {"grid": {"type": "grid", "cells": [["a", "a", "a", "b"], ["b", "a", "b", "a"]], "hi": [], "marks": {"0,0": "done", "0,1": "done", "0,2": "cur", "1,1": "sel"}, "rowlab": ["0", "1"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": ["(1,1)"], "hi": [], "marks": {}, "vertical": false}, "bk": {"type": "kv", "rows": [["row_buckets[0][a]", "[] 已清空"], ["row_buckets[0][b]", "列 [3]"], ["row_buckets[1][a]", "列 [1, 3]"], ["row_buckets[1][b]", "列 [0, 2]"], ["column_buckets[0][a]", "[] 已清空"], ["column_buckets[0][b]", "行 [1]"], ["column_buckets[1][a]", "[] 已清空"], ["column_buckets[2][a]", "[] 已清空"], ["column_buckets[2][b]", "行 [1]"], ["column_buckets[3][a]", "行 [1]"], ["column_buckets[3][b]", "行 [0]"]], "hi": ["column_buckets[2][a]"], "marks": {"row_buckets[0][a]": "dim", "column_buckets[0][a]": "dim", "column_buckets[1][a]": "dim", "column_buckets[2][a]": "dim"}, "cols": ["桶（行/列 · 首字母）", "里面的下标"]}}}, {"line": 153, "say": "弹出 <b>(1,1)<\/b> = \"a\"，末字母 <b>a<\/b>：要展开 row_buckets[1][a] 和 column_buckets[1][a]。", "stats": {"出队": 4, "入队": 4, "读桶项数": 7, "清空的桶": 4}, "views": {"grid": {"type": "grid", "cells": [["a", "a", "a", "b"], ["b", "a", "b", "a"]], "hi": [], "marks": {"0,0": "done", "0,1": "done", "0,2": "done", "1,1": "cur"}, "rowlab": ["0", "1"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": false}, "bk": {"type": "kv", "rows": [["row_buckets[0][a]", "[] 已清空"], ["row_buckets[0][b]", "列 [3]"], ["row_buckets[1][a]", "列 [1, 3]"], ["row_buckets[1][b]", "列 [0, 2]"], ["column_buckets[0][a]", "[] 已清空"], ["column_buckets[0][b]", "行 [1]"], ["column_buckets[1][a]", "[] 已清空"], ["column_buckets[2][a]", "[] 已清空"], ["column_buckets[2][b]", "行 [1]"], ["column_buckets[3][a]", "行 [1]"], ["column_buckets[3][b]", "行 [0]"]], "hi": ["row_buckets[1][a]", "column_buckets[1][a]"], "marks": {"row_buckets[0][a]": "dim", "column_buckets[0][a]": "dim", "column_buckets[1][a]": "dim", "column_buckets[2][a]": "dim"}, "cols": ["桶（行/列 · 首字母）", "里面的下标"]}}}, {"line": 162, "say": "读 row_buckets[1][a] = [1, 3]：新格子 (1,3) 标记并入队，(1,1) 已访问（含自己）跳过。然后<b>清空这个桶<\/b>：桶里每个格子此刻都已 visited，以后谁再来读它，一个都不会入队。", "stats": {"出队": 4, "入队": 5, "读桶项数": 9, "清空的桶": 5}, "views": {"grid": {"type": "grid", "cells": [["a", "a", "a", "b"], ["b", "a", "b", "a"]], "hi": ["1,3"], "marks": {"0,0": "done", "0,1": "done", "0,2": "done", "1,1": "cur", "1,3": "sel"}, "rowlab": ["0", "1"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": ["(1,3)"], "hi": [0], "marks": {}, "vertical": false}, "bk": {"type": "kv", "rows": [["row_buckets[0][a]", "[] 已清空"], ["row_buckets[0][b]", "列 [3]"], ["row_buckets[1][a]", "[] 已清空"], ["row_buckets[1][b]", "列 [0, 2]"], ["column_buckets[0][a]", "[] 已清空"], ["column_buckets[0][b]", "行 [1]"], ["column_buckets[1][a]", "[] 已清空"], ["column_buckets[2][a]", "[] 已清空"], ["column_buckets[2][b]", "行 [1]"], ["column_buckets[3][a]", "行 [1]"], ["column_buckets[3][b]", "行 [0]"]], "hi": ["row_buckets[1][a]"], "marks": {"row_buckets[0][a]": "dim", "row_buckets[1][a]": "dim", "column_buckets[0][a]": "dim", "column_buckets[1][a]": "dim", "column_buckets[2][a]": "dim"}, "cols": ["桶（行/列 · 首字母）", "里面的下标"]}}}, {"line": 168, "say": "column_buckets[1][a]已经是<b>空的<\/b>：之前有人展开过它，里面的格子早就全 visited 了，一项都不用读。", "stats": {"出队": 4, "入队": 5, "读桶项数": 9, "清空的桶": 5}, "views": {"grid": {"type": "grid", "cells": [["a", "a", "a", "b"], ["b", "a", "b", "a"]], "hi": [], "marks": {"0,0": "done", "0,1": "done", "0,2": "done", "1,1": "cur", "1,3": "sel"}, "rowlab": ["0", "1"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": ["(1,3)"], "hi": [], "marks": {}, "vertical": false}, "bk": {"type": "kv", "rows": [["row_buckets[0][a]", "[] 已清空"], ["row_buckets[0][b]", "列 [3]"], ["row_buckets[1][a]", "[] 已清空"], ["row_buckets[1][b]", "列 [0, 2]"], ["column_buckets[0][a]", "[] 已清空"], ["column_buckets[0][b]", "行 [1]"], ["column_buckets[1][a]", "[] 已清空"], ["column_buckets[2][a]", "[] 已清空"], ["column_buckets[2][b]", "行 [1]"], ["column_buckets[3][a]", "行 [1]"], ["column_buckets[3][b]", "行 [0]"]], "hi": ["column_buckets[1][a]"], "marks": {"row_buckets[0][a]": "dim", "row_buckets[1][a]": "dim", "column_buckets[0][a]": "dim", "column_buckets[1][a]": "dim", "column_buckets[2][a]": "dim"}, "cols": ["桶（行/列 · 首字母）", "里面的下标"]}}}, {"line": 153, "say": "弹出 <b>(1,3)<\/b>：终点，<b>返回 True<\/b>。路径 (0,0) → (0,1) → (1,1) → (1,3)。", "stats": {"出队": 5, "入队": 5, "读桶项数": 9, "清空的桶": 5}, "views": {"grid": {"type": "grid", "cells": [["a", "a", "a", "b"], ["b", "a", "b", "a"]], "hi": [], "marks": {"0,0": "done", "0,1": "done", "0,2": "done", "1,1": "done", "1,3": "cur"}, "rowlab": ["0", "1"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": false}, "bk": {"type": "kv", "rows": [["row_buckets[0][a]", "[] 已清空"], ["row_buckets[0][b]", "列 [3]"], ["row_buckets[1][a]", "[] 已清空"], ["row_buckets[1][b]", "列 [0, 2]"], ["column_buckets[0][a]", "[] 已清空"], ["column_buckets[0][b]", "行 [1]"], ["column_buckets[1][a]", "[] 已清空"], ["column_buckets[2][a]", "[] 已清空"], ["column_buckets[2][b]", "行 [1]"], ["column_buckets[3][a]", "行 [1]"], ["column_buckets[3][b]", "行 [0]"]], "hi": ["row_buckets[1][a]", "column_buckets[3][a]"], "marks": {"row_buckets[0][a]": "dim", "row_buckets[1][a]": "dim", "column_buckets[0][a]": "dim", "column_buckets[1][a]": "dim", "column_buckets[2][a]": "dim"}, "cols": ["桶（行/列 · 首字母）", "里面的下标"]}}}, {"line": 154, "say": "返回 <b>True<\/b>。每个格子只在 1 个行桶、1 个列桶里；每个桶最多被完整读一次就清空，所有桶加起来只读 2mn 项，总时间 <b>O(mn + 26(m+n)) = O(mn)<\/b>。不清空的话同一行的同一个桶会被每个格子各读一遍，200×200 全 \"aa\" 实测读了约 1600 万次，清空后约 8 万次。", "stats": {"出队": 5, "入队": 5, "读桶项数": 9, "清空的桶": 5}, "views": {"grid": {"type": "grid", "cells": [["a", "a", "a", "b"], ["b", "a", "b", "a"]], "hi": [], "marks": {"0,0": "done", "0,1": "done", "0,2": "done", "1,1": "done", "1,3": "done"}, "rowlab": ["0", "1"], "collab": ["0", "1", "2", "3"]}, "q": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": false}, "bk": {"type": "kv", "rows": [["row_buckets[0][a]", "[] 已清空"], ["row_buckets[0][b]", "列 [3]"], ["row_buckets[1][a]", "[] 已清空"], ["row_buckets[1][b]", "列 [0, 2]"], ["column_buckets[0][a]", "[] 已清空"], ["column_buckets[0][b]", "行 [1]"], ["column_buckets[1][a]", "[] 已清空"], ["column_buckets[2][a]", "[] 已清空"], ["column_buckets[2][b]", "行 [1]"], ["column_buckets[3][a]", "行 [1]"], ["column_buckets[3][b]", "行 [0]"]], "hi": [], "marks": {"row_buckets[0][a]": "dim", "row_buckets[1][a]": "dim", "column_buckets[0][a]": "dim", "column_buckets[1][a]": "dim", "column_buckets[2][a]": "dim"}, "cols": ["桶（行/列 · 首字母）", "里面的下标"]}}}]}], "why": {"title": "为什么先建「最后位置表」，为什么单词版要清空桶", "nav": "为什么这样做", "intro": ["规则说跳到同行 / 同列的<b>最后一个<\/b>同字母，「最后一个」在一行里只有一个，所以每格最多 2 条出边，BFS 是 O(点 + 边) = O(mn)。前提是<b>找这 2 条边要 O(1)<\/b>：现扫一行一列是 O(m+n)，这就是第一版和主解唯一的差别。", "另外先说题意：原帖原句有歧义，作者在评论里确认的是「同行/同列和当前字母相同的最后一个」（读法 A，主解）；题卡还原成「单词首尾接龙、可跳任意格」（读法 B，追问 2）。面试时拿场景 2 那个 2×4 网格问，两种读法答案不同。"], "boxes": [{"win": true, "tag": "主解：预处理表 + BFS", "title": "建表一次，之后每格查 2 次", "items": ["行优先扫一遍，后写的覆盖先写的，表里留下的就是下标最大的位置。", "两张表共 26(m+n) 个整数；当前格自己写过表，所以查表一定不是 -1。", "目标是自己时不用特判，当前格早已 visited，自然被挡掉。", "入队就标记：每格最多入队一次，总 <b>O(mn)<\/b>。"]}, {"win": false, "tag": "第一版：每次出队现扫行列", "title": "同一行被反复扫", "items": ["BFS 骨架一模一样，只是每次出队把这一行 n 格、这一列 m 格全读一遍。", "最坏全是同一个字母，mn 个格子都可达，总 <b>O(mn(m+n))<\/b>；m = n = 1000 时约 2×10^9，主解约 10^6。", "好处是不用额外的表、规则一眼对上，适合当对拍。"]}, {"win": true, "tag": "Follow-up 2：分桶 + 清空", "title": "边可能很多，但每批边只读一次", "items": ["读法 B 每格出边可能有 m+n 条。按 (行, 首字母)、(列, 首字母) 分桶。", "同一行里末字母相同的格子读的是同一个桶、能到的也是同一批格子。", "桶第一次展开后里面全 visited，清空不会漏任何有用的边；所有桶合计只读 2mn 项。", "和 LC 1345 Jump Game IV「同值下标用完就清空」是同一招。"]}, {"win": false, "tag": "分桶但不清空", "title": "看起来优化了，其实没有", "items": ["一行 n 个 \"aa\"，每个格子弹出时都把这一行的 a 桶（n 项）读一遍，这一行就是 n² 次。", "教程实测 200×200 全 \"aa\"（终点改成 \"zz\" 让 BFS 走完）：朴素现扫 15,999,600 次，分桶不清空 15,999,202 次，分桶 + 清空 79,998 次。"]}]}, "scale": {"title": "规模一变，谁先扛不住", "intro": ["滑块调行数 m 和列数 n（题卡假设 m, n ≤ 1000）。按最坏情况（全是同一个字母、所有格子都可达）估基本操作数，每组按最大的那条画满。"], "params": [{"id": "m", "label": "行数 m", "min": 0, "max": 4, "val": 3, "log": true}, {"id": "n", "label": "列数 n", "min": 0, "max": 4, "val": 3, "log": true}], "groups": [{"title": "读法 A：判断能否到达", "unit": " 次", "rows": [["现扫 BFS O(mn(m+n))", "m*n*(m+n)", "c"], ["预处理表 + BFS O(mn)", "m*n*2 + 26*(m+n) + 2*m*n", "g"]]}, {"title": "读法 B：单词接龙", "unit": " 次", "rows": [["朴素现扫 / 分桶不清空", "m*n*(m+n)", "c"], ["分桶 + 清空", "2*m*n + 26*(m+n) + 2*m*n", "g"]]}, {"title": "额外内存", "unit": " 格", "rows": [["visited + 队列", "2*m*n", ""], ["row_last + column_last", "26*(m+n)", "g"], ["单词桶（共 2mn 个下标）", "2*m*n + 26*(m+n)", ""]]}], "note": "预处理 = 建表时每格写 2 次 + 26(m+n) 个初值 + BFS 每格查 2 次；分桶 = 建桶每格 append 2 次 + 26(m+n) 个空列表 + 合计读 2mn 项。26 是字母数，当常数。"}, "ops": {"title": "每个操作到底花多少", "intro": ["网格是一张隐式有向图：不存边，边是查表查出来的。"], "cols": ["操作", "代码", "做了什么", "代价", "动画里在哪"], "code_col": 1, "cost_col": 3, "rows": [["建表一格", "row_last[r][letter_index] = c", "后写覆盖先写，留下最后位置；列表同理", "O(1)，共 mn 次", "场景 1 前几帧"], ["查 2 条边", "row_last[r][letter_index]", "同行 / 同列最后一个同字母", "O(1)", "场景 1 每次弹出后表格高亮两行"], ["入队就标记", "visited[next_row][next_column] = 1", "保证每格最多入队一次", "O(1)", "场景 1 格子变紫"], ["自跳被挡", "if not visited[next_row][next_column]", "目标是自己时它早已 visited", "O(1)", "场景 1「就是自己」那几帧"], ["现扫（第一版）", "for j in range(column_count)", "每次出队读整行整列", "O(m+n)", "没有单独场景：换掉查表这一步"], ["读一个桶", "for next_column in row_buckets[r][last_index]", "把同行首字母对得上的格子全看一遍", "O(桶大小)，合计 2mn", "场景 2 读桶那几帧"], ["清空桶", "row_buckets[r][last_index].clear()", "桶里全 visited 了，以后不再读", "O(1) 均摊", "场景 2 桶变成「已清空」"], ["最少步数（追问 1）", "queue.append((next_row, next_column, distance + 1))", "队列多存一个距离，终点首次出队就是最少跳数", "O(1)", "没有单独场景：主解多一个字段"]]}, "cmp_note": "m、n 是行列数，N = mn 是格子数，A = 26 是字母数。面试第一件事是用 2×4 反例问清规则；然后说「每格 2 条边，难点只是 O(1) 找到它们」写预处理 BFS；被问单词接龙就说「难点变成别重复读同一批边」，分桶 + 清空。", "extra": [{"id": "proof", "title": "为什么答案一定对（不变量）", "nav": "为什么一定对", "html": "<ol><li><b>建表不变量<\/b>：扫完 (r, c) 后，row_last[r][x] 是第 r 行到目前为止最后一个 x 的列号，column_last[c][x] 是第 c 列到目前为止最后一个 x 的行号。同一行 c 递增、同一列 r 递增（外层是 r），后写覆盖先写；扫完就是整行 / 整列的最后位置。<\/li><li><b>边正确<\/b>：从 (r, c) 查出的 (r, row_last[r][x]) 和 (column_last[c][x], c) 正好是规则允许的两跳（可能是自己，自己已 visited 不会入队）。<\/li><li><b>BFS 完整<\/b>：每个可达格子都会入队一次并在出队时展开全部出边，所以能到终点当且仅当终点会出队。图是有向的（(0,0) 能到 (0,2) 不代表能回来），所以不能用并查集当无向连通做。<\/li><li><b>追问 1<\/b>：每跳代价 1，BFS 按层出队，终点第一次出队时的距离就是最少跳数。<\/li><li><b>追问 2 的清空<\/b>：一个桶第一次被展开后，桶里每个格子都已 visited；以后再读它不会有任何格子入队，清空不改变结果。每个格子只在一个行桶、一个列桶里，合计读 2mn 项。<\/li><\/ol>"}, {"id": "pitfalls", "title": "题意歧义、易错与题解里的小问题", "nav": "歧义与易错", "html": "<p><b>题意歧义<\/b>：原句「每一步在同一行或同一列里，跳到第一个字母和当前字母最后一个相同的字母」可以读成两种。作者在评论区只确认了「和这个字母相同的最后一个字母」（读法 A，本页主解）；「第一个字母」那半句作者没有正面回答，题卡把它还原成单词首尾接龙（读法 B，追问 2）。2×2、2×3、3×3 的全部 a/b 网格上两种读法答案都一样，最小反例是 2×4 的 [\"aaab\", \"baba\"]：读法 A False，读法 B True（场景 2 实跑）。面试时拿这个网格让面试官指认答案。<\/p><ul><li><b>「最后一个」写成「除了自己以外的最后一个」<\/b>：规则变了，答案也会变；题解的约定是自己就是最后一个时这个方向没得跳。<\/li><li><b>出队才标记<\/b>：结果不变，但同一个格子可能进队多次（场景 1 里被第二次发现的那个格子）。<\/li><li><b>当成无向图用并查集<\/b>：边是有向的，会把「回不去」的格子也连上。<\/li><li><b>单词版分桶不清空<\/b>：结果对，但退化回 O(mn(m+n))。<\/li><\/ul><p><b>题解的小问题：遇到大写字母会静默算错<\/b>。题解用 <code>ord(ch) - ord('a')<\/code> 当下标，题设只有小写，所以按题设没错；但输入一旦混进大写，'G'..'Z' 会得到 -26..-1，被 Python 当成负下标，<b>悄悄和某个小写字母共用一格<\/b>（'Z' 变成 -7，等于 't'）。实跑：<code>can_reach([\"Za\", \"tZ\"])<\/code> 返回 True，现扫版 <code>can_reach_brute<\/code> 返回 False；'A'..'F' 则直接 IndexError。面试时说一句「假设只有小写；否则用 dict 或先校验输入」。另外 sol 没有做「起点字母 ≠ 终点字母直接 False」的剪枝，结果一样，只是多跑一遍 BFS。<\/p>"}], "uml": [{"title": "主流程：预处理 + BFS", "src": "flowchart TD\n  S[build_graph 建 row_last 和 column_last] --> I[0,0 入队并标记]\n  I --> P[popleft 取出 r,c]\n  P --> T{是终点?}\n  T -- 是 --> Y[返回 True]\n  T -- 否 --> L[查表得到同行 同列两个候选]\n  L --> V{候选没访问过?}\n  V -- 没访问 --> Q[标记后入队]\n  V -- 访问过或是自己 --> K[跳过]\n  Q --> E{队列空了?}\n  K --> E\n  E -- 没空 --> P\n  E -- 空了 --> N[返回 False]"}, {"title": "类图：五个函数和它们的状态", "src": "classDiagram\n  class GridJumpModule {\n    +can_reach_brute(grid) bool\n    +build_graph(grid) tuple\n    +can_reach(grid) bool\n    +min_jumps(grid) int\n    +can_reach_words(grid) bool\n  }\n  class LastPositionTables {\n    +row_last m x 26\n    +column_last n x 26\n  }\n  class BFSState {\n    +visited bytearray rows\n    +queue deque\n  }\n  class WordBuckets {\n    +row_buckets m x 26 lists\n    +column_buckets n x 26 lists\n    +clear after first use\n  }\n  GridJumpModule ..> LastPositionTables : build_graph\n  GridJumpModule ..> BFSState : 所有版本\n  GridJumpModule ..> WordBuckets : 追问二"}, {"title": "时序图：单词版一次弹出", "src": "sequenceDiagram\n  participant Q as queue\n  participant W as can_reach_words\n  participant B as buckets\n  Q->>W: popleft r,c\n  W->>B: 读 row_buckets r 末字母\n  B-->>W: 同行候选\n  W->>Q: 没访问的入队\n  W->>B: clear 这个行桶\n  W->>B: 读 column_buckets c 末字母\n  B-->>W: 同列候选\n  W->>Q: 没访问的入队\n  W->>B: clear 这个列桶"}], "understand": {"plain": ["给你一个<b>字母格子<\/b> grid（每格一个小写字母），你站在<b>左上角<\/b>。", "每一步看脚下的字母，比如 a：可以在<b>这一行<\/b>跳到<b>最靠右的 a<\/b>，或在<b>这一列<\/b>跳到<b>最靠下的 a<\/b>；自己就是最后一个时，那个方向没得跳。", "要你求：能不能跳到<b>右下角<\/b>，回答 True / False。原帖原句有歧义，这是作者在评论里确认的读法。"], "examples": [{"name": "样例 1", "input": {"grid": {"type": "grid", "cells": [["a", "b", "a"], ["b", "c", "a"], ["a", "a", "a"]], "hi": [], "marks": {"0,0": "cur", "2,2": "sel"}}}, "output": {"能不能到右下": {"type": "array", "items": ["True"], "hi": [], "marks": {"0": "ok"}, "ptrs": {}}}, "why": "(0,0) 的 a 在第 0 行最右是 (0,2)；(0,2) 的 a 在第 2 列最下是 (2,2)，到了，<b>True<\/b>。"}, {"name": "样例 2", "input": {"grid": {"type": "grid", "cells": [["a", "b"], ["b", "a"]], "hi": [], "marks": {"0,0": "cur", "1,1": "sel"}}}, "output": {"能不能到右下": {"type": "array", "items": ["False"], "hi": [], "marks": {"0": "bad"}, "ptrs": {}}}, "why": "(0,0) 的 a 在它这一行、这一列都已经是最后一个 a，哪也跳不了，<b>False<\/b>。"}], "rules": [{"rule": "只能跳「最后一个」同字母，不是任意一个。", "eg": "[\"aaab\", \"baba\"]：按作者规则 False；如果任意同字母都能跳，就是 True。"}, {"rule": "自己就是最后一个时，这个方向没得跳（不能改跳「除自己以外的最后一个」）。", "eg": "[\"ab\", \"ba\"] -> False。"}, {"rule": "只能在同一种字母之间跳。", "eg": "[\"aa\", \"ab\"]：起点 a、终点 b，一定到不了，False。"}, {"rule": "1x1 网格起点就是终点。", "eg": "[\"a\"] -> True（追问 1：0 步）。"}], "idea": {"signals": ["「每一步跳到某个格子」「问能不能到」：格子是点、能跳是边 -> 图上可达性，BFS / DFS。", "「最后一个同字母」：一行、一列各只有一个 -> 每格最多 2 条出边，图很稀疏。", "m、n 到 1000：每步现扫一行一列要 O(m + n)，总共 10^9 量级 -> 提前算好「每行 / 每列每个字母最后在哪」，查表 O(1)。", "追问「最少几步」：每步代价都是 1 -> BFS 按层走，第一次到就是最少。"], "derive": ["手算时手上一直有「还没试的去处」：(0,2) 和 (2,0) -> 队列，BFS。", "每到一格找「这一行最右的同字母」「这一列最下的同字母」-> 两条出边。", "同一行、同一个字母的答案永远一样 -> 预处理两张表：每行每个字母最后在哪列，每列每个字母最后在哪行。", "去过的格子不用再试 -> visited，入队时就标。"], "why": ["<b>边就是规则<\/b>：表里存的正是「这一行 / 列这个字母下标最大的位置」，目标是自己就不算边。", "<b>不漏<\/b>：每个能到的格子都会入队一次，出队时它的两条出边都看过。", "所以 BFS 碰到右下角 <=> 右下角可达；队列空了还没碰到就是 False。"], "not": ["「跳到第一个同字母」（原句前半句的另一种读法）：[\"aa\", \"aa\"] 实跑得 <b>False<\/b>（作者规则下 True）。", "「同行同列任意同字母都能跳」：[\"aaab\", \"baba\"] 会得 True（作者规则下 False）。", "「每步现扫整行整列」：对，但 O(mn(m + n))，1000x1000 时约 2*10^9。"]}, "ask": ["规则到底是哪种：跳「最后一个」同字母，还是任意同字母 / 单词首尾接龙？（拿 [\"aaab\", \"baba\"] 这种两种读法答案不同的例子问）", "「最后一个」是下标最大吗？（是：行里最右、列里最下）", "自己就是最后一个时，这个方向是不是没得跳？（是）", "只有小写字母吗？（是）"], "card": "<p><b>题目<\/b>：字母格子，从左上出发；每步在同一行跳到最右的同字母，或在同一列跳到最下的同字母。<\/p><p><b>求<\/b>：能不能到右下角。<\/p><p><b>样例 1<\/b>：[\"aba\", \"bca\", \"aaa\"] -> <b>True<\/b>；<b>样例 2<\/b>：[\"ab\", \"ba\"] -> <b>False<\/b>。<\/p><p>左边先像人一样跳一遍，不看代码。<\/p>"}, "code": "# ===== 题目理解 =====\n# 从左上角出发，只能跳到同行最右或同列最下的同字母格，判断能否到右下角。\n# 假设：输入非空、矩形；主问题每格为小写字母，追问 2 每格为非空小写单词。\n# “最后”指下标最大，目标是自己时不产生跳跃；1x1 已经到达终点。\n# ===== 样例答案 =====\n# [\"aba\", \"bca\", \"aaa\"] -> True，路径 (0,0) -> (0,2) -> (2,2)。\n# [\"ab\", \"ba\"] -> False，起点两个方向都没有可跳的其他格子。\n# 单词 [[\"ab\", \"bc\"], [\"xx\", \"cd\"]] -> True，ab -> bc -> cd。\n# ===== 核心思路（分步骤）=====\n# 1. 第一版 BFS：每次取出格子，扫描整行和整列，分别记录最后一个同字母位置。\n# 2. 主解先遍历网格，记录每行、每列中每个字母的最后位置，作为隐式图。\n# 3. BFS 每次查两个目标；只将未访问的其他格子入队，入队立即标记。\n# 4. BFS 会遍历所有可达格子；查表给出的边恰好是合法跳跃，因此找到终点当且仅当可达。\n# 5. 追问 1 按 BFS 的距离逐步加一，首次到终点就是最少步数。\n# 6. 追问 2 按行/列及单词首字母建桶；当前单词末字母决定要展开哪个桶。\n#    桶第一次展开时所有目标都已被发现，以后相同桶无需再展开。\n# ===== 代码结构 =====\n# - can_reach_brute(grid)：第一版现扫 BFS。\n# - build_graph(grid)：构造行、列最后位置表，不显式存储所有边。\n# - can_reach(grid)：预处理加 BFS，返回可达性。\n# - min_jumps(grid)：复制主解的 BFS，增加最短距离。\n# - can_reach_words(grid)：首字母分桶加 BFS，处理单词接龙规则。\n# - main：初始化输入并运行断言，最后打印 ok。\n# ===== 复杂度 =====\n# m、n 是行列数，N=m*n 是格子数，A=26 是字母数，L 是单词总字符数。\n# 第一版时间 O(N(m+n))，因为每个可达格子扫描整行整列；空间 O(N)，因为队列和访问表。\n# 主解时间 O(N+A(m+n))=O(N)，因为建表一次、每格至多查两条边且 A 固定。\n# 主解空间 O(N+A(m+n))=O(N)，因为访问表、队列以及行列位置表。\n# 对比：现扫 O(N(m+n)) vs 预处理 O(N)，消除了反复扫描相同行列。\n# ===== 解法对比 =====\n# - 现扫 BFS：时间 O(N(m+n))，空间 O(N) | 优势：直接对应规则 | 劣势：重复扫描 | 选它：小输入或验证主解。\n# - 预处理 BFS：时间 O(N)，空间 O(N) | 优势：每格常数条边 | 劣势：需维护位置表 | 选它：本题大网格。\n# - 预处理 DFS：时间 O(N)，空间 O(N) | 优势：也能判断可达 | 劣势：不直接给最短距离 | 选它：只问可达性时用显式栈。\n\nfrom collections import deque\n\n\ndef can_reach_brute(grid: list[str]) -> bool:\n    # 第一版：grid 是等长小写字符串列表，每次现扫行列找最后同字母位置。\n    row_count = len(grid)  # 行数 row count\n    column_count = len(grid[0])  # 列数 column count\n    visited = [bytearray(column_count) for _ in range(row_count)]  # 访问表 visited cells\n    queue = deque([(0, 0)])  # BFS 队列 BFS queue，存坐标 coordinates\n    visited[0][0] = 1\n    while queue:\n        r, c = queue.popleft()\n        if r == row_count - 1 and c == column_count - 1:\n            return True\n        character = grid[r][c]  # 当前字母 current character\n        last_column = c  # 同行最后位置 last matching column\n        last_row = r  # 同列最后位置 last matching row\n        for j in range(column_count):\n            if grid[r][j] == character:\n                last_column = j\n        for i in range(row_count):\n            if grid[i][c] == character:\n                last_row = i\n        for next_row, next_column in ((r, last_column), (last_row, c)):\n            if not visited[next_row][next_column]:\n                visited[next_row][next_column] = 1\n                queue.append((next_row, next_column))\n    return False\n\n\ndef build_graph(grid: list[str]) -> tuple[list[list[int]], list[list[int]]]:\n    # 隐式建图 implicit graph：返回每行/列中各字母最后出现的下标。\n    row_count = len(grid)  # 行数 row count\n    column_count = len(grid[0])  # 列数 column count\n    row_last = [[-1] * 26 for _ in range(row_count)]  # 行内最后列 last column per letter\n    column_last = [[-1] * 26 for _ in range(column_count)]  # 列内最后行 last row per letter\n    for r in range(row_count):\n        for c in range(column_count):\n            letter_index = ord(grid[r][c]) - ord('a')  # 字母编号 letter index\n            row_last[r][letter_index] = c\n            column_last[c][letter_index] = r\n    return row_last, column_last\n\n\ndef can_reach(grid: list[str]) -> bool:\n    # 主解：grid 是等长小写字符串列表，返回左上角能否到右下角。\n    row_count = len(grid)  # 行数 row count\n    column_count = len(grid[0])  # 列数 column count\n    row_last, column_last = build_graph(grid)  # 隐式邻接表 implicit adjacency tables\n    visited = [bytearray(column_count) for _ in range(row_count)]  # 访问表 visited cells\n    queue = deque([(0, 0)])  # BFS 队列 BFS queue\n    visited[0][0] = 1\n    while queue:\n        r, c = queue.popleft()\n        if r == row_count - 1 and c == column_count - 1:\n            return True\n        letter_index = ord(grid[r][c]) - ord('a')  # 当前字母编号 current letter index\n        for next_row, next_column in ((r, row_last[r][letter_index]),\n                                      (column_last[c][letter_index], c)):\n            # 当前格已经访问，因此目标等于自己时也会自动跳过。\n            if not visited[next_row][next_column]:\n                visited[next_row][next_column] = 1\n                queue.append((next_row, next_column))\n    return False\n\n\n# ===== Follow-up 1：最少跳几步 =====\n# 复杂度：时间 O(N)，因为预处理一次且每格至多展开两条边；空间 O(N)，因为队列、访问表和位置表。\n# 相比逐条枚举路径的暴力搜索，BFS 每格只处理一次，并按距离递增发现格子。\ndef min_jumps(grid: list[str]) -> int:\n    # grid 是等长小写字符串列表；返回最少跳数，不可达返回 -1。\n    row_count = len(grid)  # 行数 row count\n    column_count = len(grid[0])  # 列数 column count\n    row_last, column_last = build_graph(grid)  # 隐式邻接表 implicit adjacency tables\n    visited = [bytearray(column_count) for _ in range(row_count)]  # 访问表 visited cells\n    # 🔴 改动1：队列增加距离，记录到每个格子的最少跳数。\n    queue = deque([(0, 0, 0)])  # BFS 队列 BFS queue，存行、列、距离\n    visited[0][0] = 1\n    while queue:\n        # 🔴 改动2：取出距离，用于返回答案和扩展下一层。\n        r, c, distance = queue.popleft()  # 距离 distance\n        if r == row_count - 1 and c == column_count - 1:\n            # 🔴 改动3：首次出队终点时返回最短距离，1x1 自然返回 0。\n            return distance\n        letter_index = ord(grid[r][c]) - ord('a')  # 当前字母编号 current letter index\n        for next_row, next_column in ((r, row_last[r][letter_index]),\n                                      (column_last[c][letter_index], c)):\n            if not visited[next_row][next_column]:\n                visited[next_row][next_column] = 1\n                # 🔴 改动4：每次合法跳跃代价为 1，下一格距离加一。\n                queue.append((next_row, next_column, distance + 1))\n    # 🔴 改动5：合同规定不可达返回 -1。\n    return -1\n\n\n# ===== Follow-up 2：另一种读法，单词接龙 =====\n# 复杂度：时间 O(N+A(m+n))=O(N)，因为建桶一次，每格在行桶和列桶中各被遍历至多一次。\n# 空间 O(N+A(m+n))=O(N)，因为桶共存 2N 个坐标、访问表和队列各 O(N)。\n# 单词只读首尾字符，不扫描内部，因此不额外产生 O(L) 的遍历开销。\n# 对比：每次现扫行列 O(N(m+n))；清空已展开的桶使总遍历次数降到 O(N)。\ndef can_reach_words(grid: list[list[str]]) -> bool:\n    # grid 是矩形非空单词列表；目标首字母等于当前末字母时允许同行/列跳跃。\n    row_count = len(grid)  # 行数 row count\n    column_count = len(grid[0])  # 列数 column count\n    # 🔴 改动1：不再记录最后位置，按目标首字母收集同行和同列所有候选格。\n    row_buckets = [[[] for _ in range(26)] for _ in range(row_count)]  # 行首字母桶 row buckets\n    column_buckets = [[[] for _ in range(26)] for _ in range(column_count)]  # 列首字母桶 column buckets\n    # 🔴 改动2：建桶只读取单词首字母，桶内分别存列下标和行下标。\n    for r in range(row_count):\n        for c in range(column_count):\n            first_index = ord(grid[r][c][0]) - ord('a')  # 首字母编号 first letter index\n            row_buckets[r][first_index].append(c)\n            column_buckets[c][first_index].append(r)\n    visited = [bytearray(column_count) for _ in range(row_count)]  # 访问表 visited cells\n    queue = deque([(0, 0)])  # BFS 队列 BFS queue\n    visited[0][0] = 1\n    while queue:\n        r, c = queue.popleft()\n        if r == row_count - 1 and c == column_count - 1:\n            return True\n        # 🔴 改动3：当前单词末字母决定要展开的目标首字母桶。\n        last_index = ord(grid[r][c][-1]) - ord('a')  # 末字母编号 last letter index\n        # 🔴 改动4：遍历同行所有匹配目标，然后清桶，避免重复扫描。\n        for next_column in row_buckets[r][last_index]:\n            if not visited[r][next_column]:\n                visited[r][next_column] = 1\n                queue.append((r, next_column))\n        row_buckets[r][last_index].clear()\n        # 🔴 改动5：同列也遍历后清桶；自己已访问，不会产生自跳。\n        for next_row in column_buckets[c][last_index]:\n            if not visited[next_row][c]:\n                visited[next_row][c] = 1\n                queue.append((next_row, c))\n        column_buckets[c][last_index].clear()\n    return False\n\n\nif __name__ == '__main__':\n    # 初始化输入 init input\n    example_grid = [\"aba\", \"bca\", \"aaa\"]  # 样例网格 example grid\n    assert can_reach(example_grid)\n    assert min_jumps(example_grid) == 2\n\n    # 测试用例 test cases：单格、单行/列、不可达、重复字母和单词循环。\n    for test_grid, expected_steps in [([\"a\"], 0), ([\"ab\", \"ba\"], -1),\n                                      ([\"aaaa\"], 1), ([\"a\", \"a\", \"a\"], 1),\n                                      ([\"abca\"], 1), ([\"ab\"], -1),\n                                      ([\"aaa\", \"aaa\"], 2)]:\n        assert can_reach_brute(test_grid) == (expected_steps != -1)\n        assert can_reach(test_grid) == (expected_steps != -1)\n        assert min_jumps(test_grid) == expected_steps\n    assert can_reach_words([[\"ab\", \"bc\"], [\"xx\", \"cd\"]])\n    assert can_reach_words([[\"ab\"]])\n    assert not can_reach_words([[\"ab\", \"cc\"]])\n    assert can_reach_words([[\"ab\", \"ba\", \"ac\"]])\n    assert not can_reach_words([[\"aa\", \"aa\"], [\"aa\", \"bb\"]])\n\n    # 小网格随机对拍 random cross-check：独立现扫 BFS 同时验证距离和单词规则。\n    import random\n\n    def reference_distance(test_grid, word_mode):\n        # 测试参考解 reference solver：直接枚举合法目标，不使用预处理表或桶。\n        row_count = len(test_grid)  # 行数 row count\n        column_count = len(test_grid[0])  # 列数 column count\n        queue = deque([(0, 0, 0)])  # 搜索队列 search queue\n        visited = {(0, 0)}  # 已访问坐标 visited coordinates\n        while queue:\n            r, c, distance = queue.popleft()\n            if (r, c) == (row_count - 1, column_count - 1):\n                return distance\n            targets = []  # 合法目标 legal targets\n            if word_mode:\n                for j in range(column_count):\n                    if j != c and test_grid[r][j][0] == test_grid[r][c][-1]:\n                        targets.append((r, j))\n                for i in range(row_count):\n                    if i != r and test_grid[i][c][0] == test_grid[r][c][-1]:\n                        targets.append((i, c))\n            else:\n                targets.append((r, max(j for j in range(column_count)\n                                       if test_grid[r][j] == test_grid[r][c])))\n                targets.append((max(i for i in range(row_count)\n                                    if test_grid[i][c] == test_grid[r][c]), c))\n            for target in targets:\n                if target not in visited:\n                    visited.add(target)\n                    queue.append((*target, distance + 1))\n        return -1\n\n    generator = random.Random(0)  # 固定种子 random generator\n    for _ in range(300):\n        row_count = generator.randint(1, 5)\n        column_count = generator.randint(1, 5)\n        test_grid = [''.join(generator.choice('abc') for _ in range(column_count))\n                     for _ in range(row_count)]\n        expected_steps = reference_distance(test_grid, False)\n        assert can_reach_brute(test_grid) == (expected_steps >= 0)\n        assert can_reach(test_grid) == (expected_steps >= 0)\n        assert min_jumps(test_grid) == expected_steps\n        word_grid = [[generator.choice(('ab', 'ba', 'cc', 'ac', 'ca', 'a'))\n                      for _ in range(column_count)] for _ in range(row_count)]\n        assert can_reach_words(word_grid) == (reference_distance(word_grid, True) >= 0)\n    print('ok')\n"};
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const SRC = D.code, LINES = SRC.split('\n');
+const HLL = pyHL(SRC);
+const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { RED.add(i); if (/^\s*#/.test(l) && i + 1 < LINES.length && LINES[i + 1].trim()) RED.add(i + 1); } });
+
+/* ---------- 静态部分 ---------- */
+$('lead').innerHTML = D.lead;
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+$('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
+$('whyT').textContent = D.why.title;
+$('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('whyB').innerHTML = D.why.boxes.map(b => '<div class="box ' + (b.win ? 'win' : 'lose') + '"><span class="tag">' + esc(b.tag) + '</span><h3>' + b.title + '</h3><ol>' + b.items.map(x => '<li>' + x + '</li>').join('') + '</ol></div>').join('');
+
+/* 规模滑块：rows 的 expr 是参数的 JS 表达式 */
+const S = D.scale;
+$('scT').textContent = S.title;
+$('scI').innerHTML = (S.intro || []).map(p => '<p>' + p + '</p>').join('');
+const fmt = n => n >= 1e12 ? (n / 1e12).toFixed(1) + ' 万亿' : n >= 1e8 ? (n / 1e8).toFixed(1) + ' 亿' : n >= 1e4 ? (n / 1e4).toFixed(1) + ' 万' : (Math.round(n * 10) / 10).toString();
+$('scS').innerHTML = S.params.map(p => '<div class="sl"><label for="sp_' + p.id + '">' + esc(p.label) + '</label><input id="sp_' + p.id + '" type="range" min="' + p.min + '" max="' + p.max + '" step="' + (p.step || (p.log ? 0.1 : 1)) + '" value="' + p.val + '"><span class="big" id="spv_' + p.id + '"></span></div>').join('');
+const exprs = S.groups.map(g => g.rows.map(r => new Function(...S.params.map(p => p.id), 'const lg=x=>Math.max(1,Math.log2(Math.max(1,x)));return (' + r[1] + ');')));
+function scaleDraw() {
+  const vals = S.params.map(p => { const raw = +$('sp_' + p.id).value; let v = p.log ? Math.round(10 ** raw) : raw; if (p.min_of) v = Math.min(v, vals_tmp[p.min_of] ?? v); vals_tmp[p.id] = v; return v; });
+  S.params.forEach((p, i) => $('spv_' + p.id).textContent = fmt(vals[i]));
+  $('scB').innerHTML = S.groups.map((g, gi) => {
+    const v = g.rows.map((r, ri) => Math.max(0, exprs[gi][ri](...vals))); const mx = Math.max(...v, 1e-9);
+    return '<div class="bars"><h3>' + esc(g.title) + '</h3>' + g.rows.map((r, ri) => '<div class="row"><span>' + esc(r[0]) + '</span><div class="bar ' + (r[2] || '') + '" style="width:' + Math.max(1.5, v[ri] / mx * 100) + '%"></div><span class="v">' + fmt(v[ri]) + esc(g.unit || '') + '</span></div>').join('') + '</div>';
+  }).join('');
+}
+const vals_tmp = {};
+S.params.forEach(p => $('sp_' + p.id).oninput = scaleDraw); scaleDraw();
+$('scN').textContent = S.note || '';
+
+$('opT').textContent = D.ops.title;
+$('opI').innerHTML = (D.ops.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('opH').innerHTML = '<tr>' + D.ops.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>';
+$('opR').innerHTML = D.ops.rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + c + '</b>' : D.ops.code_col === i ? '<code>' + esc(c) + '</code>' : D.ops.cost_col === i ? '<span class="big">' + c + '</span>' : c) + '</td>').join('') + '</tr>').join('');
+
+/* 解法对比：解析代码里的「===== 解法对比 =====」注释 */
+{
+  const a = LINES.findIndex(l => /^# =+ 解法对比/.test(l)); const out = [];
+  if (a >= 0) {
+    let cur = null;
+    for (let i = a + 1; i < LINES.length && LINES[i].startsWith('#') && !/^# =+/.test(LINES[i]); i++) {
+      const l = LINES[i].replace(/^#\s?/, '');
+      if (/^- /.test(l)) { cur = l.slice(2); out.push(cur); } else if (cur !== null) out[out.length - 1] += ' ' + l.trim();
+    }
+  }
+  const KW = /(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/g;
+  const rows = out.map(t => {
+    const ci = t.search(/[：:]/); const name = ci >= 0 ? t.slice(0, ci) : t; const body = ci >= 0 ? t.slice(ci + 1) : '';
+    const fk = body.search(/(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/);
+    const head = (fk >= 0 ? body.slice(0, fk) : body).replace(/[|；;。，,\s]+$/, '');
+    const parts = {}; let m; const re = new RegExp(KW.source, 'g'); const idx = [];
+    while ((m = re.exec(body))) idx.push([m.index, m[1], m.index + m[0].length]);
+    idx.forEach(([i, k, j], n) => { const v = body.slice(j, n + 1 < idx.length ? idx[n + 1][0] : body.length).replace(/[|；;。，,\s]+$/, '').trim(); const key = k === '优势' ? 'a' : k === '劣势' ? 'd' : 'w'; parts[key] = parts[key] ? parts[key] + '；' + v : v; });
+    const spm = head.match(/(额外|辅助)?空间/); const sp = spm ? spm.index : -1;   // 「额外空间」整个算空间列的标签，别把「额外」留在时间列
+    let tm = (sp >= 0 ? head.slice(0, sp) : head).replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim();
+    let spc = sp >= 0 ? head.slice(sp + spm[0].length).replace(/^[\s：:]+/, '').trim() : '';
+    const both = head.match(/时间\s*[\/、和]\s*空间(?:均为|都是|均)?\s*(O\([^)]*\))/);   // 「初始化时间/空间 O(S)，抽样 O(1)」：两列共用 O(S)
+    if (both) { tm = head.replace(both[0], " " + both[1]).replace(/\s+/g, " ").replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim(); spc = both[1]; }
+    if (!parts.w && parts.d) { let k = parts.d.search(/\s*\|\s*/); if (k < 0) k = parts.d.search(/[；;，,]\s*(?=适合|适用|选用)/); if (k >= 0) { parts.w = parts.d.slice(k).replace(/^[\s|；;，,]+/, ''); parts.d = parts.d.slice(0, k).trim(); } }
+    if (!parts.w && parts.a) { const k = parts.a.search(/[；;]\s*(?=适合|适用)/); if (k >= 0) { parts.w = parts.a.slice(k + 1).trim(); parts.a = parts.a.slice(0, k).trim(); } }
+    parts.w = (parts.w || '').replace(/^(适合|适用|选用)(?:于|在)?[：:]?\s*/, '')   // 「适用于…」要连「于」一起去掉.replace(/[|。\s]+$/, '');
+    return [name, tm, spc, parts.a || '', parts.d || '', parts.w || ''];
+  });
+  $('cmpR').innerHTML = rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + esc(c) + '</b>' : i < 3 ? '<span class="big">' + esc(c) + '</span>' : esc(c)) + '</td>').join('') + '</tr>').join('');
+  $('cmpN').innerHTML = D.cmp_note || '';
+}
+
+$('extra').innerHTML = (D.extra || []).map((x, i) => '<section class="band" id="' + x.id + '"' + (i % 2 ? '' : ' style="background:var(--skyp)"') + '><div class="wrap"><h2>' + esc(x.title) + '</h2><div class="extra">' + x.html + '</div></div></section>').join('');
+$('umlB').innerHTML = D.uml.map((u, i) => '<div><h3>' + esc(u.title) + '</h3><div class="mermaid" id="m' + i + '">' + esc(u.src) + '</div></div>').join('');
+$('full').innerHTML = HLL.map((h, i) => RED.has(i) ? '<span class="red">' + h + '\n</span>' : h + '\n').join('');
+const copyTo = (id, text, label) => { $(id).onclick = async () => { try { await navigator.clipboard.writeText(text); $(id).textContent = '已复制'; setTimeout(() => $(id).textContent = label, 1500); } catch (e) { $(id).textContent = '复制失败，请手动选中'; } }; };
+copyTo('copy', SRC, '复制代码'); copyTo('copymd', '```python\n' + SRC + '\n```\n', '复制 Markdown');
+
+/* ---------- 代码面板：显示当前行所在的顶层函数/类 ---------- */
+const blocks = [];
+for (let i = 0; i < LINES.length; i++) {
+  if (/^(def |class |async def |@)/.test(LINES[i]) && !(i > 0 && /^@/.test(LINES[i - 1]))) {
+    let j = i + 1; while (j < LINES.length && (LINES[j] === '' || /^\s/.test(LINES[j]) || /^@/.test(LINES[j - 1]) && /^(def|class)/.test(LINES[j]))) j++;
+    while (j > i + 1 && LINES[j - 1] === '') j--;
+    blocks.push([i, j]);
+  }
+}
+let shown = null;
+function showCode(line) {
+  const idx = line - 1; let b = blocks.find(([s, e]) => idx >= s && idx < e);
+  if (!b) b = [Math.max(0, idx - 12), Math.min(LINES.length, idx + 13)];
+  const key = b.join(',');
+  if (shown !== key) {
+    shown = key;
+    $('code').innerHTML = LINES.slice(b[0], b[1]).map((l, k) => {
+      const n = b[0] + k; const body = HLL[n];
+      return '<span class="ln' + (RED.has(n) ? ' red' : '') + '" data-n="' + (n + 1) + '">' + (body || ' ') + '</span>';
+    }).join('');
+    const hd = LINES.slice(b[0], b[1]).find(l => /^(?:async )?(?:def|class) /.test(l)) || ''; const m = hd.match(/^(?:async )?(?:def|class) (\w+)/); $('fn').textContent = m ? (hd.startsWith('class') ? 'class ' : 'def ') + m[1] + '  ·  第 ' + (b[0] + 1) + '–' + b[1] + ' 行' : '第 ' + (b[0] + 1) + '–' + b[1] + ' 行';
+  }
+  document.querySelectorAll('.codep .ln').forEach(el => el.classList.toggle('hl', +el.dataset.n === line));
+  const hl = document.querySelector('.codep .ln.hl'); if (hl) { const pre = $('code'); pre.scrollTop = Math.max(0, hl.offsetTop - pre.clientHeight / 2); }
+}
+
+/* ---------- 视图渲染器 ---------- */
+const cls = (v, k) => (v.marks && v.marks[k]) || '';
+const hasHi = (v, k) => (v.hi || []).some(h => String(h) === String(k));
+const R = {
+  array(v) {
+    const ptr = {}; for (const [n, i] of Object.entries(v.ptrs || {})) { if (Array.isArray(i)) (ptr[n] = ptr[n] || []).push(...i); else if (i !== null && i !== undefined) (ptr[i] = ptr[i] || []).push(n); }
+    return '<div class="arr">' + v.items.map((x, i) => '<div class="c ' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '"><span class="i">' + esc(v.labels ? v.labels[i] : i) + '</span><div class="v">' + esc(x) + '</div><span class="p">' + esc((ptr[i] || []).join(' ')) + '</span></div>').join('') + (v.items.length ? '' : '<span class="note">空</span>') + '</div>';
+  },
+  grid(v) {
+    const rl = v.rowlab, cl = v.collab;
+    return '<div class="scroll"><table class="grid">' + (cl ? '<tr>' + (rl ? '<th></th>' : '') + cl.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + v.cells.map((row, r) => '<tr>' + (rl ? '<th>' + esc(rl[r]) + '</th>' : '') + row.map((x, c) => '<td><div class="' + cls(v, r + ',' + c) + (hasHi(v, r + ',' + c) ? ' hi' : '') + '">' + esc(x) + '</div></td>').join('') + '</tr>').join('') + '</table></div>';
+  },
+  list(v) {
+    return '<div class="lst' + (v.vertical ? ' vert' : '') + '">' + (v.items.length ? v.items.map((x, i) => '<span class="' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '">' + esc(x) + '</span>').join('') : '<span class="dim">空</span>') + '</div>';
+  },
+  kv(v) {
+    return '<div class="scroll"><table class="kv">' + (v.cols ? '<tr>' + v.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + (v.rows.length ? v.rows.map(r => '<tr class="' + cls(v, r[0]) + (hasHi(v, r[0]) ? ' cur' : '') + '">' + r.map(c => '<td>' + esc(c) + '</td>').join('') + '</tr>').join('') : '<tr><td class="note">空</td></tr>') + '</table></div>';
+  },
+  intervals(v) {
+    const lo = v.lo, hi = v.hi_x, span = Math.max(1e-9, hi - lo), x = t => (t - lo) / span * 100;
+    const rows = {}; v.bars.forEach(b => (rows[b.row ?? b.label] = rows[b.row ?? b.label] || []).push(b));
+    return '<div class="ivs">' + Object.entries(rows).map(([r, bs]) => '<div class="row"><span>' + esc(r) + '</span><div class="lane">' + bs.map(b => '<div class="b ' + (b.cls || '') + '" style="left:' + x(b.s) + '%;width:' + Math.max(1, x(b.e) - x(b.s)) + '%" title="' + esc(b.s + '–' + b.e) + '">' + esc(b.text ?? (b.s + '–' + b.e)) + '</div>').join('') + (v.cursor !== undefined && v.cursor !== null ? '<div class="cursor" style="left:' + x(v.cursor) + '%"></div>' : '') + '</div></div>').join('') + '<div class="axis"><span>' + esc(lo) + '</span><span>' + esc(hi) + '</span></div></div>';
+  },
+  text(v) { return '<div class="txt">' + v.html + '</div>'; },
+  heap(v) { return svgTree(v.items.map((it, i) => ({id: i, label: Array.isArray(it) ? it[0] : it, sub: Array.isArray(it) ? it[1] : '', parent: i ? (i - 1) >> 1 : null})), v, true); },
+  tree(v) { return svgTree(v.nodes, v, false); },
+  graph(v) {
+    const W = 460, H = v.height || 300, n = v.nodes.length, P = {};
+    v.nodes.forEach((nd, i) => { const a = 2 * Math.PI * i / Math.max(1, n) - Math.PI / 2; P[nd.id] = [(nd.x ?? (.5 + .4 * Math.cos(a))) * (W - 70) + 35, (nd.y ?? (.5 + .4 * Math.sin(a))) * (H - 70) + 35]; });
+    let s = '<defs><marker id="ar" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--mute)"/></marker><marker id="arh" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--coral)"/></marker></defs>';
+    for (const e of v.edges) {
+      const [a, b] = [P[e.a], P[e.b]]; if (!a || !b) continue; const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1, r = 22;
+      const x1 = a[0] + dx / L * r, y1 = a[1] + dy / L * r, x2 = b[0] - dx / L * r, y2 = b[1] - dy / L * r;
+      const col = e.cls === 'hi' || e.cls === 'cur' ? 'var(--coral)' : e.cls === 'ok' ? 'var(--good)' : e.cls === 'dim' ? 'var(--line)' : e.cls === 'bad' ? 'var(--coral)' : 'var(--mute)';
+      s += '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" stroke="' + col + '" stroke-width="' + (e.cls && e.cls !== 'dim' ? 4 : 2) + '"' + (e.cls === 'bad' ? ' stroke-dasharray="6 5"' : '') + (v.directed ? ' marker-end="url(#' + (e.cls === 'hi' || e.cls === 'cur' ? 'arh' : 'ar') + ')"' : '') + '/>';
+      if (e.label !== undefined && e.label !== '') s += '<text x="' + ((x1 + x2) / 2 + 4) + '" y="' + ((y1 + y2) / 2 - 4) + '" font-size="12" fill="var(--ink)">' + esc(e.label) + '</text>';
+    }
+    for (const nd of v.nodes) s += node(P[nd.id][0], P[nd.id][1], nd.label ?? nd.id, nd.sub, cls(v, nd.id), hasHi(v, nd.id), 22);
+    return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="图">' + s + '</svg>';
+  },
+};
+function node(x, y, label, sub, c, h, r) {
+  const fill = {cur: 'var(--sun)', ok: 'var(--good)', bad: 'var(--coral)', done: 'var(--sky)', sel: '#a78bfa', dim: 'var(--card)'}[c] || 'var(--card)';
+  const ink = c === 'done' || c === 'ok' || c === 'bad' ? '#fff' : c === 'cur' || c === 'sel' ? '#14142b' : 'var(--ink)';
+  let s = '<circle cx="' + x + '" cy="' + y + '" r="' + r + '" fill="' + fill + '" stroke="' + (h ? 'var(--coral)' : 'var(--line)') + '" stroke-width="' + (h ? 5 : 2) + '"' + (c === 'dim' ? ' opacity=".45"' : '') + '/>';
+  s += '<text x="' + x + '" y="' + (y + (sub !== undefined && sub !== '' ? -2 : 5)) + '" text-anchor="middle" font-size="' + (String(label).length > 4 ? 11 : 15) + '" font-weight="600" fill="' + ink + '">' + esc(String(label).slice(0, 9)) + '</text>';
+  if (sub !== undefined && sub !== '') s += '<text x="' + x + '" y="' + (y + 13) + '" text-anchor="middle" font-size="10" fill="' + ink + '">' + esc(String(sub).slice(0, 10)) + '</text>';
+  return s;
+}
+function svgTree(nodes, v, isHeap) {
+  if (!nodes.length) return '<p class="note">空</p>';
+  const kids = {}, byId = {}; let root = null;
+  nodes.forEach(n => { byId[n.id] = n; if (n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))) root = root ?? n.id; else (kids[n.parent] = kids[n.parent] || []).push(n.id); });
+  const roots = nodes.filter(n => n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))).map(n => n.id);
+  const pos = {}; let leaf = 0, maxd = 0;
+  const lay = (id, d) => { maxd = Math.max(maxd, d); const ks = kids[id] || []; if (!ks.length) { pos[id] = [leaf++, d]; return; } ks.forEach(k => lay(k, d + 1)); pos[id] = [(pos[ks[0]][0] + pos[ks[ks.length - 1]][0]) / 2, d]; };
+  roots.forEach(r => lay(r, 0));
+  const W = 460, rowH = 74, H = (maxd + 1) * rowH + 30, r = 24, X = i => (i + .5) / Math.max(1, leaf) * W, Y = d => 40 + d * rowH;
+  let s = '';
+  nodes.forEach(n => { if (pos[n.parent] && pos[n.id]) s += '<line x1="' + X(pos[n.parent][0]) + '" y1="' + Y(pos[n.parent][1]) + '" x2="' + X(pos[n.id][0]) + '" y2="' + Y(pos[n.id][1]) + '" stroke="var(--line)" stroke-width="3"/>'; });
+  nodes.forEach(n => { const [i, d] = pos[n.id]; s += node(X(i), Y(d), n.label ?? n.id, n.sub, cls(v, n.id), hasHi(v, n.id), r); if (isHeap) s += '<text x="' + (X(i) + r + 2) + '" y="' + (Y(d) - r + 4) + '" font-size="10" fill="var(--mute)">[' + n.id + ']</text>'; });
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="树">' + s + '</svg>';
+}
+
+/* ---------- 先把题目读懂：白话 + 样例输入输出图 + 易读错的规则 + 先问清 ---------- */
+const U = D.understand;
+const drawViews = vs => Object.entries(vs || {}).map(([lab, v]) => '<div class="lab">' + esc(lab) + '</div><div class="vw">' + (typeof v === 'string' ? '<p>' + v + '</p>' : R[v.type](v)) + '</div>').join('');
+if (U) {
+  let h = '<h2>先把题目读懂</h2>' + (U.plain || []).map(p => '<p>' + p + '</p>').join('');
+  (U.examples || []).forEach(ex => {
+    h += '<h3>' + esc(ex.name || '样例') + '</h3><div class="io"><div class="side"><h4>输入</h4>' + drawViews(ex.input) + '</div><div class="arrow" aria-hidden="true">→</div><div class="side"><h4>输出</h4>' + drawViews(ex.output) + '</div></div>' + (ex.why ? '<div class="why">' + ex.why + '</div>' : '');
+  });
+  const I = U.idea || {}; const ol = xs => '<ol>' + xs.map(x => '<li>' + x + '</li>').join('') + '</ol>';
+  if (I.signals || I.derive) h += '<h3>怎么想到这个算法</h3>' + (I.signals ? '<p><b>题目里的信号：</b></p>' + ol(I.signals) : '') + (I.derive ? '<p><b>从手算一步步推到算法：</b></p>' + ol(I.derive) : '');
+  if (I.why) h += '<h3>为什么这个算法能解这道题</h3>' + ol(I.why);
+  if (I.not) h += '<h3>直觉做法为什么不行</h3>' + ol(I.not);
+  if (U.rules && U.rules.length) h += '<h3>容易读错的规则</h3><table class="rules">' + U.rules.map(r => '<tr><td>' + r.rule + '</td><td>' + (r.eg || '') + '</td></tr>').join('') + '</table>';
+  if (U.ask && U.ask.length) h += '<h3>开写前先问清</h3><ol>' + U.ask.map(a => '<li>' + a + '</li>').join('') + '</ol>';
+  h += '<p class="note">下面第一个动画「' + esc((D.scenes.find(s => s.kind === 'read') || {}).name || '读题') + '」不跑代码，像人一样把样例手算一遍；后面的动画才跑真实代码。</p>';
+  $('und').innerHTML = h; $('und').hidden = false;
+  $('card').innerHTML = U.card || ((U.plain || []).map(p => '<p>' + p + '</p>').join(''));
+}
+
+/* ---------- 动画 ---------- */
+let SC = 0, step = -1, timer = null;
+$('scenes').innerHTML = D.scenes.length > 1 ? D.scenes.map((s, i) => '<button data-i="' + i + '" aria-pressed="' + (i === 0) + '">' + esc(s.name) + '</button>').join('') : '';
+$('scenes').onclick = e => { const b = e.target.closest('button'); if (!b) return; stop(); SC = +b.dataset.i; step = -1; document.querySelectorAll('#scenes button').forEach(x => x.setAttribute('aria-pressed', x === b)); build(); render(); };
+function build() {
+  const sc = D.scenes[SC];
+  $('views').className = 'views' + (sc.panels.length > 1 && sc.panels.every(p => !p.wide) && sc.panels.length % 2 === 0 ? ' two-col' : '');
+  $('views').innerHTML = sc.panels.map(p => '<div class="panel' + (p.wide ? ' wide' : '') + '"><h3>' + esc(p.title) + '</h3><div class="vw" id="v_' + p.id + '"></div>' + (p.note ? '<div class="note">' + esc(p.note) + '</div>' : '') + '</div>').join('');
+  shown = null;
+}
+function render() {
+  const sc = D.scenes[SC], F = sc.frames, st = step < 0 ? sc.start || F[0] : F[step];
+  for (const p of sc.panels) { const v = st.views[p.id]; $('v_' + p.id).innerHTML = v ? R[v.type || p.type](v) : '<p class="note">（这一步没用到）</p>'; }
+  const rd = sc.kind === 'read';
+  $('code').hidden = rd; $('card').hidden = !rd; $('codeT').textContent = rd ? '题目卡（读题，不跑代码）' : '正在执行哪一行';
+  if (rd) { $('fn').textContent = '照题意手算样例'; shown = null; } else showCode(st.line);
+  $('say').innerHTML = step < 0 ? (sc.intro || '点「下一步」开始。') : st.say;
+  $('stats').innerHTML = Object.entries(st.stats || {}).map(([k, v]) => '<span>' + esc(k) + ' <b>' + esc(v) + '</b></span>').join('');
+  $('bar').style.width = ((step + 1) / F.length * 100) + '%';
+}
+const go = d => { step = Math.max(-1, Math.min(D.scenes[SC].frames.length - 1, step + d)); render(); if (step === D.scenes[SC].frames.length - 1) stop(); };
+const stop = () => { clearInterval(timer); timer = null; $('play').textContent = '自动播放'; };
+$('next').onclick = () => go(1); $('prev').onclick = () => go(-1);
+$('reset').onclick = () => { stop(); step = -1; render(); };
+$('play').onclick = () => { if (timer) return stop(); if (step === D.scenes[SC].frames.length - 1) step = -1; $('play').textContent = '暂停'; timer = setInterval(() => go(1), +$('speed').value); };
+$('speed').onchange = () => { if (timer) { stop(); $('play').click(); } };
+document.addEventListener('keydown', e => { if (e.target.closest('input,select')) return; if (e.key === 'ArrowRight') go(1); if (e.key === 'ArrowLeft') go(-1); });
+build(); render();
+window.__viz = {scenes: D.scenes.length, frames: D.scenes.map(s => s.frames.length), go, pick: i => $('scenes').querySelectorAll('button')[i]?.click()};
+
+try { mermaid.initialize({startOnLoad: false, theme: matchMedia('(prefers-color-scheme: dark)').matches || document.documentElement.dataset.theme === 'dark' ? 'dark' : 'default'}); mermaid.run({nodes: document.querySelectorAll('.mermaid')}); } catch (e) {}
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>最近谷歌面试 · 动画讲题</title>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@600&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0b1726);--ink:light-dark(#10223a,#e8eef6);
+  --mute:light-dark(#566479,#9fb0c6);--line:light-dark(#d9e3ee,#22364f);--card:light-dark(#ffffff,#13233a)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,-apple-system,"PingFang SC",sans-serif}
+header{background:#4fb3e8;color:#10223a;padding:calc(env(safe-area-inset-top,0px) + 32px) max(5vw,16px) 24px}
+header h1{font:600 clamp(28px,6vw,40px)/1.1 Outfit,Inter,sans-serif;margin:0 0 8px}
+header p{margin:0;max-width:60ch} header a{color:inherit}
+main{max-width:720px;margin:0 auto;padding:20px max(5vw,16px) 40px}
+ol{list-style:none;margin:0;padding:0}
+li{display:flex;align-items:center;gap:10px;border:1px solid var(--line);background:var(--card);border-radius:12px;margin-bottom:8px}
+li>a:first-child{flex:1;display:flex;gap:12px;align-items:baseline;padding:12px 14px;color:inherit;text-decoration:none}
+li:hover{border-color:#ff7a1a}
+em{font-style:normal;font-weight:600;color:var(--mute);min-width:2.2em;text-align:right}
+a.sub{font-size:13px;color:var(--mute);padding-right:14px;white-space:nowrap}
+</style>
+</head>
+<body>
+<header>
+  <h1>最近谷歌面试 · 动画讲题</h1>
+  <p>51 题，每题一页：读题手算、主解逐帧运行、解法对比和复杂度。<a href="../">← 所有卡组</a></p>
+</header>
+<main><ol>
+<li><a href="g01.html"><em>1</em>文件系统 Top-K 最小堆</a> <a class="sub" href="g01r.html">读题动画</a></li>
+<li><a href="g02.html"><em>2</em>钢琴挪手分组</a></li>
+<li><a href="g03.html"><em>3</em>评分最高的相似电影</a></li>
+<li><a href="g04.html"><em>4</em>重排街区门牌号</a></li>
+<li><a href="g05.html"><em>5</em>最低出价拍卖系统</a></li>
+<li><a href="g06.html"><em>6</em>排班表合并成在班时间段</a></li>
+<li><a href="g07.html"><em>7</em>会议室问题（最少房间 / 分配房号 / 顺延 / 跨午夜）</a></li>
+<li><a href="g08.html"><em>8</em>选课顺序与依赖变体（拓扑排序 / 0-1 BFS / 找环）</a></li>
+<li><a href="g09.html"><em>9</em>合并序列并保持相对顺序</a></li>
+<li><a href="g10.html"><em>10</em>岛屿数量</a></li>
+<li><a href="g11.html"><em>11</em>车次时刻表能否到达 / 最早几点到</a></li>
+<li><a href="g12.html"><em>12</em>服务器网络最短跳数（含坏服务器 / 半径故障）</a></li>
+<li><a href="g13.html"><em>13</em>模板变量展开</a></li>
+<li><a href="g14.html"><em>14</em>URL 路由匹配</a></li>
+<li><a href="g15.html"><em>15</em>餐厅等位名单</a></li>
+<li><a href="g16.html"><em>16</em>滑动输入找词</a></li>
+<li><a href="g17.html"><em>17</em>两端减中间的最大子数组得分</a></li>
+<li><a href="g18.html"><em>18</em>按查询时间查价格</a></li>
+<li><a href="g19.html"><em>19</em>跳数受限网络的最少新增连接</a></li>
+<li><a href="g20.html"><em>20</em>俄罗斯套娃信封</a></li>
+<li><a href="g21.html"><em>21</em>统计 1..N 的 Perfect Wake 数</a></li>
+<li><a href="g22.html"><em>22</em>树上所有点的距离和（换根 DP）</a></li>
+<li><a href="g23.html"><em>23</em>相邻两段字符集合相同的三元组</a></li>
+<li><a href="g24.html"><em>24</em>广告服务：取最高分且不能连续重复</a></li>
+<li><a href="g25.html"><em>25</em>按权重随机选下标</a></li>
+<li><a href="g26.html"><em>26</em>单位重量的有界背包</a></li>
+<li><a href="g27.html"><em>27</em>最长重复子串</a></li>
+<li><a href="g28.html"><em>28</em>OA：分数三档计数 + 按顺序读章节</a></li>
+<li><a href="g29.html"><em>29</em>在 LR 字符串中交换相邻字符</a></li>
+<li><a href="g30.html"><em>30</em>麻将听牌（13 张找能胡的牌）</a></li>
+<li><a href="g31.html"><em>31</em>StoredRanges：加区间 / 查点是否被覆盖</a></li>
+<li><a href="g32.html"><em>32</em>恰好 K 种不同整数的子数组</a></li>
+<li><a href="g33.html"><em>33</em>最少逆行次数 → 逆行收费</a></li>
+<li><a href="g34.html"><em>34</em>买卖股票返回下标</a></li>
+<li><a href="g35.html"><em>35</em>网格同字母跳跃</a></li>
+<li><a href="g36.html"><em>36</em>熔断器状态机</a></li>
+<li><a href="g37.html"><em>37</em>设备事件窗口打分</a></li>
+<li><a href="g38.html"><em>38</em>选根变二叉树（加颜色分层）</a></li>
+<li><a href="g39.html"><em>39</em>超级质数（删右位仍是质数）</a></li>
+<li><a href="g40.html"><em>40</em>边界框 IoU（交并比）</a></li>
+<li><a href="g41.html"><em>41</em>二维区域和检索（二维前缀和 + 容斥）</a></li>
+<li><a href="g42.html"><em>42</em>嵌套函数调用求值</a></li>
+<li><a href="g43.html"><em>43</em>坐上公交的最晚时间</a></li>
+<li><a href="g44.html"><em>44</em>差值不超过 limit 的最长连续子数组</a></li>
+<li><a href="g45.html"><em>45</em>离所有建筑最近的空地</a></li>
+<li><a href="g46.html"><em>46</em>连续子数组的值之和</a></li>
+<li><a href="g47.html"><em>47</em>用异步查询 API 求文档长度之和</a></li>
+<li><a href="g48.html"><em>48</em>按室友偏好分配公寓</a></li>
+<li><a href="g49.html"><em>49</em>航班预订统计（差分数组）</a></li>
+<li><a href="g50.html"><em>50</em>规划兼职工作的最大报酬</a></li>
+<li><a href="g51.html"><em>51</em>Heightmap 去 NaN 数据清洗</a></li>
+</ol></main>
+</body>
+</html>

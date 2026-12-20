@@ -1,0 +1,532 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 10 题 · 岛屿数量</title>
+<meta name="claude:search" content="一个讲解岛屿数量（Number of Islands）的交互动画页：一格一格看扫描、DFS 把整座岛淹成 2、递归栈怎么长怎么退，再看 Follow-up 里并查集怎么在陆地逐个加入时合并岛屿。页面对比 DFS、BFS、并查集和每次重扫的时间空间，有规模滑块、操作代价表、流程图和类图、完整 Python 代码。类似算法可视化、面试题讲解动画。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=ZCOOL+KuaiLe&family=Noto+Sans+SC:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0e1020);--ink:light-dark(#14142b,#f1f1fa);--mute:light-dark(#5b5b78,#a9a9c4);
+--sky:light-dark(#2b6fff,#4d86ff);--skyp:light-dark(#e8efff,#161c3a);--coral:light-dark(#ff4f6d,#ff6b85);--sun:#ffc93c;
+--card:light-dark(#f6f7fb,#171a30);--line:light-dark(#dcdff0,#2a2e4c);--good:light-dark(#0f9d6b,#34d399);--code:light-dark(#0f1226,#0a0c1a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Noto Sans SC",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"ZCOOL KuaiLe","Noto Sans SC",sans-serif;font-weight:400;line-height:1.1;margin:0 0 .4em}
+h1{font-size:clamp(32px,5vw,50px)}h2{font-size:clamp(26px,3.4vw,38px)}h3{font-size:22px}
+p{margin:.3em 0 .8em;max-width:70ch}
+.band{padding-block:clamp(28px,4vw,60px);padding-inline:max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.hero{background:var(--sky);color:#fff}
+.hero p{color:#eaf0ff;font-size:17px}
+.hero b{color:var(--sun)}
+pre,.scroll{overflow-x:auto}
+code,pre{font-family:"JetBrains Mono",ui-monospace,monospace}
+nav.scroll{display:flex;gap:8px;flex-wrap:nowrap;margin-top:14px}
+nav.scroll a{flex:none;color:#fff;background:rgba(255,255,255,.16);padding:8px 14px;border-radius:999px;text-decoration:none;font-size:14px}
+/* stage */
+.stage{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.25fr) minmax(0,1.15fr);gap:14px;margin-top:18px}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.codep{grid-column:1/-1}}
+@media(max-width:640px){.stage{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.panel h3{font-size:19px;margin-bottom:8px}
+.tree div{display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:8px;font-size:14px;transition:background .25s}
+.tree .sz{margin-left:auto;font:600 13px "JetBrains Mono",monospace;padding:1px 7px;border-radius:999px;background:var(--card)}
+.tree .cur{background:var(--sun);color:#14142b}
+.tree .inheap .sz{background:var(--sky);color:#fff}
+.tree .gone{opacity:.45;text-decoration:line-through}
+.tree .queued{outline:2px dashed var(--sky)}
+.q{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;min-height:30px}
+.q span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:2px 8px}
+.qlab{font-size:13px;color:var(--mute);margin-top:10px}
+svg text{font-family:"JetBrains Mono",monospace}
+#heap{width:100%;height:300px;display:block}
+.incoming{display:flex;align-items:center;gap:10px;min-height:46px;font-size:15px}
+.chip{font:600 14px "JetBrains Mono",monospace;padding:6px 12px;border-radius:12px;background:var(--coral);color:#fff}
+.chip.ok{background:var(--good)}.chip.no{background:var(--mute)}
+.codep pre{margin:0;background:var(--code);color:#dfe3ff;border-radius:12px;padding:10px 0;font-size:12.5px;line-height:1.55;max-height:430px}
+.codep .ln{display:block;padding:0 12px;white-space:pre}
+.codep .ln.hl{background:rgba(255,201,60,.28);box-shadow:inset 4px 0 0 var(--sun)}
+.codep .cm{color:#8f97c9}
+.say{grid-column:1/-1;display:grid;grid-template-columns:auto minmax(0,1fr);gap:14px;align-items:center}
+.bubble{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px 18px;font-size:17px;position:relative;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.bubble:before{content:"";position:absolute;left:-12px;top:22px;border:8px solid transparent;border-right:12px solid var(--bg)}
+.ctl{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button,select{font:600 16px "Noto Sans SC",sans-serif;min-height:44px;padding:0 18px;border-radius:12px;border:0;background:#fff;color:#14142b;cursor:pointer}
+button.main{background:var(--sun)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--sun);outline-offset:2px}
+.stats{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}
+.stats span{background:rgba(255,255,255,.16);padding:6px 12px;border-radius:10px;font-size:14px}
+.stats b{font:600 16px "JetBrains Mono",monospace;color:var(--sun)}
+.prog{flex:1 1 160px;height:8px;background:rgba(255,255,255,.25);border-radius:9px;overflow:hidden}
+.prog i{display:block;height:100%;background:var(--sun);width:0}
+/* sections */
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}
+@media(max-width:760px){.two{grid-template-columns:minmax(0,1fr)}}
+.box{background:var(--card);border-radius:18px;padding:18px}
+.box.win{box-shadow:inset 0 0 0 3px var(--good)}
+.box.lose{box-shadow:inset 0 0 0 3px var(--coral)}
+.tag{display:inline-block;font-size:13px;font-weight:800;padding:2px 10px;border-radius:999px;color:#fff;background:var(--good);margin-bottom:8px}
+.box.lose .tag{background:var(--coral)}
+ol,ul{padding-left:1.3em;margin:.3em 0}li{margin:.25em 0}
+.bars .row{display:grid;grid-template-columns:7.5em minmax(0,1fr) 9em;gap:10px;align-items:center;margin:8px 0;font-size:15px}
+.bars .bar{height:22px;border-radius:7px;background:var(--sky);transition:width .3s}
+.bars .bar.c{background:var(--coral)}.bars .bar.g{background:var(--good)}
+.bars .v{font:13px "JetBrains Mono",monospace;color:var(--mute);text-align:right}
+.sl{display:grid;grid-template-columns:7.5em minmax(0,1fr) 6em;gap:10px;align-items:center;margin:10px 0}
+input[type=range]{width:100%;accent-color:var(--sky);height:32px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:800}
+td code{font-size:13px;background:var(--card);padding:1px 6px;border-radius:6px}
+.big{font:600 15px "JetBrains Mono",monospace;color:var(--sky)}
+.mermaid{background:var(--card);border-radius:18px;padding:14px;overflow-x:auto}
+.full pre{background:var(--code);color:#dfe3ff;border-radius:14px;padding:16px;font-size:13px;line-height:1.55;max-height:640px}
+.copy{float:right;margin-bottom:8px}
+.note{font-size:13px;color:var(--mute)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:800}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* Python 高亮配色（深色代码底，两种主题都用同一套） */
+pre .kw{color:#c792ea}pre .bi{color:#82aaff}pre .fn{color:#ffcb6b;font-weight:600}pre .ca{color:#89ddff}
+pre .st{color:#c3e88d}pre .nu{color:#f78c6c}pre .dc{color:#f07178}pre .cm{color:#8f97c9;font-style:italic}
+pre .red{display:block;background:rgba(255,80,80,.16);box-shadow:inset 3px 0 #ff5a5a}
+code,pre{font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0}
+.copyrow{display:flex;gap:8px;margin:0 0 10px}
+
+/* ---- 通用视图 ---- */
+.stage{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr)}}
+.views{display:grid;gap:14px;align-content:start}
+.views.two-col{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+@media(max-width:640px){.views.two-col{grid-template-columns:minmax(0,1fr)}}
+.panel.wide{grid-column:1/-1}
+.panel .note{margin-top:6px}
+.vw svg{width:100%;display:block}
+.arr{display:flex;flex-wrap:wrap;gap:6px 4px}
+.arr .c{display:flex;flex-direction:column;align-items:center;min-width:42px}
+.arr .v{min-width:42px;min-height:40px;padding:0 8px;display:grid;place-items:center;border-radius:10px;background:var(--card);border:2px solid var(--line);font:600 15px "JetBrains Mono",monospace;transition:background .2s}
+.arr .i{font:11px "JetBrains Mono",monospace;color:var(--mute)}
+.arr .p{font:600 11px "Noto Sans SC",sans-serif;color:var(--coral);min-height:15px;text-align:center;line-height:1.2}
+.grid{border-collapse:separate;border-spacing:4px;width:auto}
+.grid td,.grid th{padding:0;border:0;text-align:center;font:600 14px "JetBrains Mono",monospace}
+.grid td>div{min-width:38px;height:38px;padding:0 4px;display:grid;place-items:center;border-radius:9px;background:var(--card);border:2px solid var(--line);transition:background .2s}
+.grid th{font:11px "JetBrains Mono",monospace;color:var(--mute);font-weight:400;padding:0 4px}
+.kv{width:100%;font-size:14px}
+.kv td,.kv th{padding:6px 8px}
+.kv td:first-child{font:600 13px "JetBrains Mono",monospace}
+.kv tr.cur td{background:var(--sun);color:#14142b}
+.kv tr.ok td{background:color-mix(in srgb,var(--good) 22%,transparent)}
+.kv tr.bad td{background:color-mix(in srgb,var(--coral) 22%,transparent)}
+.kv tr.dim td{opacity:.45}
+.lst{display:flex;flex-wrap:wrap;gap:6px;min-height:30px}
+.lst span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:3px 9px;border:2px solid transparent}
+.lst.vert{flex-direction:column;align-items:stretch}
+.ivs .row{display:grid;grid-template-columns:6.5em minmax(0,1fr);gap:8px;align-items:center;margin:5px 0;font-size:13px}
+.ivs .lane{position:relative;height:24px;background:var(--card);border-radius:7px}
+.ivs .b{position:absolute;top:2px;bottom:2px;border-radius:6px;background:var(--sky);color:#fff;font:600 11px "JetBrains Mono",monospace;display:grid;place-items:center;overflow:hidden;white-space:nowrap}
+.ivs .cursor{position:absolute;top:-4px;bottom:-4px;width:3px;background:var(--coral);border-radius:2px}
+.ivs .axis{display:flex;justify-content:space-between;font:11px "JetBrains Mono",monospace;color:var(--mute);margin-left:calc(6.5em + 8px)}
+.txt{font-size:15px}
+/* 标记颜色 */
+.cur{--mk:var(--sun)}.ok{--mk:var(--good)}.bad{--mk:var(--coral)}.done{--mk:var(--sky)}.sel{--mk:#a78bfa}
+.arr .cur .v,.arr .ok .v,.arr .bad .v,.arr .done .v,.arr .sel .v,.grid td>div.cur,.grid td>div.ok,.grid td>div.bad,.grid td>div.done,.grid td>div.sel,.lst span.cur,.lst span.ok,.lst span.bad,.lst span.done,.lst span.sel{background:var(--mk);border-color:var(--mk);color:#14142b}
+.arr .done .v,.grid td>div.done,.lst span.done,.ivs .b.done{color:#fff}
+.arr .hi .v,.grid td>div.hi,.lst span.hi{border-color:var(--coral);box-shadow:0 0 0 3px color-mix(in srgb,var(--coral) 35%,transparent)}
+.arr .dim,.grid td>div.dim,.lst span.dim{opacity:.4}
+.ivs .b.ok{background:var(--good)}.ivs .b.bad{background:var(--coral)}.ivs .b.cur{background:var(--sun);color:#14142b}.ivs .b.dim{opacity:.35}.ivs .b.sel{background:#a78bfa}
+.scenes{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.scenes button{background:rgba(255,255,255,.16);color:#fff}
+.scenes button[aria-pressed=true]{background:#fff;color:#14142b}
+.fnname{font:600 12px "JetBrains Mono",monospace;color:var(--mute);margin:-4px 0 6px}
+.extra{max-width:900px}
+.codep pre{position:relative}
+.und{background:var(--bg);color:var(--ink);border-radius:22px;padding:18px 20px;margin:16px 0 18px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.und h2{margin:0 0 8px;font-size:22px}.und h3{margin:16px 0 8px;font-size:17px}
+.und p,.und li{color:var(--ink);font-size:15.5px;line-height:1.7}.und p{margin:4px 0}
+.und .io{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:12px;align-items:center;margin:8px 0}
+.und .io .side{background:var(--card);border-radius:14px;padding:10px 12px;min-width:0}
+.und .io .side h4{margin:0 0 6px;font-size:13px;color:var(--mute);letter-spacing:.04em}
+.und .io .arrow{font-size:28px;font-weight:700;color:var(--sky)}
+.und .io .lab{font-size:12.5px;color:var(--mute);margin:6px 0 2px}
+.und .why{background:color-mix(in srgb,var(--sun) 22%,transparent);border-radius:12px;padding:8px 12px;margin:6px 0 4px}
+.und table.rules{width:100%;border-collapse:collapse;font-size:14.5px}.und table.rules td{border-top:1px solid var(--line);padding:7px 6px;vertical-align:top}
+.und table.rules td:first-child{width:46%;font-weight:600}
+@media(max-width:640px){.und .io{grid-template-columns:minmax(0,1fr)}.und .io .arrow{transform:rotate(90deg);justify-self:center}.und table.rules td{display:block;width:auto!important}}
+.codep .card{background:var(--bg);color:var(--ink);border-radius:12px;padding:12px 14px;font-size:14px;line-height:1.7;max-height:430px;overflow:auto}
+.codep .card p{margin:4px 0;color:var(--ink)}
+.und b,.codep .card b{color:var(--ink);background:color-mix(in srgb,var(--sun) 45%,transparent);padding:0 3px;border-radius:4px}
+td code{overflow-wrap:anywhere;word-break:break-all}
+.kv tr.sel td{background:color-mix(in srgb,#a78bfa 30%,transparent)}
+.kv tr.done td{background:color-mix(in srgb,var(--sky) 25%,transparent)}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<section class="band hero" id="top">
+<div class="wrap">
+<h1 id="h1">第 10 题 · 岛屿数量</h1>
+<p id="lead"></p>
+<div class="und" id="und" hidden></div>
+<nav class="scroll" id="nav"></nav>
+<div class="scenes" id="scenes"></div>
+<div class="stage" id="stage">
+  <div class="views" id="views"></div>
+  <div class="panel codep">
+    <h3 id="codeT">正在执行哪一行</h3>
+    <div class="fnname" id="fn"></div>
+    <pre id="code"></pre>
+    <div class="card" id="card" hidden></div>
+  </div>
+  <div class="say">
+    <svg width="74" height="84" viewBox="0 0 74 84" aria-hidden="true">
+      <ellipse cx="37" cy="80" rx="22" ry="4" fill="rgba(0,0,0,.18)"/>
+      <path d="M14 70 Q37 46 60 70 Z" fill="#ff4f6d"/>
+      <circle cx="37" cy="36" r="24" fill="#ffe1cf"/>
+      <path d="M13 34 Q14 10 37 9 Q61 10 61 34 Q52 22 37 24 Q22 22 13 34Z" fill="#2a2350"/>
+      <path d="M24 8 L30 0 L37 7 L44 0 L50 8 Z" fill="#ffc93c"/>
+      <circle cx="28" cy="38" r="4.5" fill="#2a2350"/><circle cx="46" cy="38" r="4.5" fill="#2a2350"/>
+      <circle cx="29.5" cy="36.5" r="1.6" fill="#fff"/><circle cx="47.5" cy="36.5" r="1.6" fill="#fff"/>
+      <ellipse cx="22" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/><ellipse cx="52" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/>
+      <path d="M32 48 Q37 52 42 48" stroke="#2a2350" stroke-width="2" fill="none" stroke-linecap="round"/>
+    </svg>
+    <div class="bubble" id="say">点「下一步」开始。</div>
+  </div>
+  <div class="ctl">
+    <button id="prev">上一步</button>
+    <button id="next" class="main">下一步</button>
+    <button id="play">自动播放</button>
+    <select id="speed" aria-label="播放速度"><option value="1700">慢</option><option value="1050" selected>中</option><option value="550">快</option></select>
+    <button id="reset">重来</button>
+    <div class="prog" aria-hidden="true"><i id="bar"></i></div>
+    <div class="stats" id="stats"></div>
+  </div>
+</div>
+</div>
+</section>
+
+<section class="band" id="why">
+<div class="wrap">
+<h2 id="whyT"></h2>
+<div id="whyI"></div>
+<div class="two" id="whyB"></div>
+</div>
+</section>
+
+<section class="band" id="scale">
+<div class="wrap">
+<h2 id="scT"></h2>
+<div id="scI"></div>
+<div id="scS"></div>
+<div id="scB"></div>
+<p class="note" id="scN"></p>
+</div>
+</section>
+
+<section class="band" id="ops" style="background:var(--skyp)">
+<div class="wrap">
+<h2 id="opT"></h2>
+<div id="opI"></div>
+<table class="stack"><thead id="opH"></thead><tbody id="opR"></tbody></table>
+</div>
+</section>
+
+<section class="band" id="cmp">
+<div class="wrap">
+<h2>各解法的优势和劣势</h2>
+<p>下表直接取自题解文件里的「解法对比」注释，和代码同一处维护。</p>
+<table class="stack">
+<thead><tr><th>做法</th><th>时间</th><th>空间</th><th>优势</th><th>劣势</th><th>什么时候选</th></tr></thead>
+<tbody id="cmpR"></tbody>
+</table>
+<p class="note" id="cmpN"></p>
+</div>
+</section>
+
+<div id="extra"></div>
+
+<section class="band" id="uml" style="background:var(--card)">
+<div class="wrap">
+<h2>UML 与流程图</h2>
+<div class="two" id="umlB"></div>
+</div>
+</section>
+
+<section class="band full" id="code-all">
+<div class="wrap">
+<h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
+<div class="copyrow"><button class="copy" id="copy">复制代码</button><button class="copy" id="copymd">复制 Markdown</button></div>
+<pre id="full"></pre>
+</div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<script>
+{
+/* 12-14 用户要求「我要高亮的」：Python 语法高亮。整段源码一次切 token（三引号字符串可跨行），再按行拆，
+   这样逐行渲染的代码框和完整代码共用同一套。返回每行一段 HTML。🔴 所在行整行加红底。 */
+function pyHL(src) {
+  const KW = 'False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case';
+  const BI = 'abs all any bool dict enumerate filter float frozenset getattr hasattr heapq int isinstance len list map max min next object print range repr reversed round self set sorted str sum super tuple type zip deque defaultdict Counter bisect_left bisect_right heappush heappop heapify heappushpop heapreplace cls';
+  const kw = new Set(KW.split(' ')), bi = new Set(BI.split(' '));
+  const re = /(#[^\n]*)|([rRbBuUfF]{0,2}(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'))|(@[\w.]+)|\b(\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)\b|([A-Za-z_]\w*)/g;
+  const out = []; let last = 0, m, prevWord = '';
+  const push = (cls, t) => out.push([cls, t]);
+  while ((m = re.exec(src))) {
+    if (m.index > last) push('', src.slice(last, m.index));
+    if (m[1]) push('cm', m[1]);
+    else if (m[2]) push('st', m[2]);
+    else if (m[3]) push('dc', m[3]);
+    else if (m[4]) push('nu', m[4]);
+    else {
+      const w = m[5];
+      if (prevWord === 'def' || prevWord === 'class') push('fn', w);
+      else if (kw.has(w)) push('kw', w);
+      else if (bi.has(w)) push('bi', w);
+      else if (src[re.lastIndex] === '(') push('ca', w);
+      else push('', w);
+      prevWord = w;
+      last = re.lastIndex; continue;
+    }
+    prevWord = '';
+    last = re.lastIndex;
+  }
+  if (last < src.length) push('', src.slice(last));
+  const e = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const lines = [''];
+  for (const [cls, t] of out) {
+    t.split('\n').forEach((piece, i) => {
+      if (i > 0) lines.push('');
+      if (piece) lines[lines.length - 1] += cls ? '<span class="' + cls + '">' + e(piece) + '</span>' : e(piece);
+    });
+  }
+  return lines;
+}
+
+const D = {"sol": "p_islands", "title": "第 10 题 · 岛屿数量", "search": "一个讲解岛屿数量（Number of Islands）的交互动画页：一格一格看扫描、DFS 把整座岛淹成 2、递归栈怎么长怎么退，再看 Follow-up 里并查集怎么在陆地逐个加入时合并岛屿。页面对比 DFS、BFS、并查集和每次重扫的时间空间，有规模滑块、操作代价表、流程图和类图、完整 Python 代码。类似算法可视化、面试题讲解动画。", "lead": "骨架一句话：<b>扫描每个格子 + 遇到没淹过的陆地就计数并整岛淹掉<\/b>。淹成 2 就是「已访问」的标记，所以每块陆地只会被数一次。下面的动画跑的是 Codex 写的真实代码，每一步都是执行时记录下来的。", "scenes": [{"name": "读题：手算样例 1", "kind": "read", "intro": "先不看代码，像人一样把样例 1 手算一遍。点「下一步」开始。", "panels": [{"id": "map", "type": "grid", "title": "地图 grid（圈好的岛把格子写成岛名）", "wide": true, "note": "半透明 = 水；蓝 / 绿 / 紫 = 岛 A / B / C；黄 = 正在看的格子；红框 = 正在比较的邻居。"}, {"id": "isl", "type": "kv", "title": "已经圈出来的岛"}], "frames": [{"line": 0, "say": "题目给了一张 4 行 5 列的地图：<b>1 是陆地，0 是水<\/b>（水画成半透明）。陆地<b>上下左右<\/b>挨着就是同一座岛。问一共几座岛。", "stats": {"岛数": 0}, "views": {"map": {"type": "grid", "cells": [["1", "1", "0", "0", "0"], ["1", "1", "0", "0", "0"], ["0", "0", "1", "0", "0"], ["0", "0", "0", "1", "1"]], "hi": [], "marks": {"0,2": "dim", "0,3": "dim", "0,4": "dim", "1,2": "dim", "1,3": "dim", "1,4": "dim", "2,0": "dim", "2,1": "dim", "2,3": "dim", "2,4": "dim", "3,0": "dim", "3,1": "dim", "3,2": "dim"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "isl": {"type": "kv", "rows": [], "hi": [], "marks": {}, "cols": ["岛", "有哪些格", "几格"]}}}, {"line": 0, "say": "先看清「连着」的意思：(1,1) 和 (2,2) 只是<b>斜着<\/b>挨（红框），<b>不算连<\/b>；(2,2) 和 (3,3) 也是斜着。只有共用一条边才算。", "stats": {"岛数": 0}, "views": {"map": {"type": "grid", "cells": [["1", "1", "0", "0", "0"], ["1", "1", "0", "0", "0"], ["0", "0", "1", "0", "0"], ["0", "0", "0", "1", "1"]], "hi": ["1,1", "2,2", "3,3"], "marks": {"0,2": "dim", "0,3": "dim", "0,4": "dim", "1,2": "dim", "1,3": "dim", "1,4": "dim", "2,0": "dim", "2,1": "dim", "2,3": "dim", "2,4": "dim", "3,0": "dim", "3,1": "dim", "3,2": "dim"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "isl": {"type": "kv", "rows": [], "hi": [], "marks": {}, "cols": ["岛", "有哪些格", "几格"]}}}, {"line": 0, "say": "从左上角一行一行看。(0,0) 是陆地，还没被圈过 -> <b>发现一座新岛<\/b>，岛数 1。", "stats": {"岛数": 1}, "views": {"map": {"type": "grid", "cells": [["1", "1", "0", "0", "0"], ["1", "1", "0", "0", "0"], ["0", "0", "1", "0", "0"], ["0", "0", "0", "1", "1"]], "hi": [], "marks": {"0,2": "dim", "0,3": "dim", "0,4": "dim", "1,2": "dim", "1,3": "dim", "1,4": "dim", "2,0": "dim", "2,1": "dim", "2,3": "dim", "2,4": "dim", "3,0": "dim", "3,1": "dim", "3,2": "dim", "0,0": "cur"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "isl": {"type": "kv", "rows": [["A", "(0,0) …", "?"]], "hi": [], "marks": {}, "cols": ["岛", "有哪些格", "几格"]}}}, {"line": 0, "say": "从 (0,0) 往上下左右扩：右边 (0,1)、下面 (1,0) 是陆地，再从它们扩到 (1,1)。四格连成一块，整块圈成<b>岛 A<\/b>（蓝）。", "stats": {"岛数": 1}, "views": {"map": {"type": "grid", "cells": [["A", "A", "0", "0", "0"], ["A", "A", "0", "0", "0"], ["0", "0", "1", "0", "0"], ["0", "0", "0", "1", "1"]], "hi": ["0,1", "1,0", "1,1"], "marks": {"0,2": "dim", "0,3": "dim", "0,4": "dim", "1,2": "dim", "1,3": "dim", "1,4": "dim", "2,0": "dim", "2,1": "dim", "2,3": "dim", "2,4": "dim", "3,0": "dim", "3,1": "dim", "3,2": "dim", "0,0": "done", "0,1": "done", "1,0": "done", "1,1": "done"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "isl": {"type": "kv", "rows": [["A", "(0,0) (0,1) (1,0) (1,1)", "4"]], "hi": [], "marks": {}, "cols": ["岛", "有哪些格", "几格"]}}}, {"line": 0, "say": "接着看 (0,1)、(1,0)、(1,1)：都已经圈在岛 A 里了，<b>不再数<\/b>。第 0、1 行其余都是水。", "stats": {"岛数": 1}, "views": {"map": {"type": "grid", "cells": [["A", "A", "0", "0", "0"], ["A", "A", "0", "0", "0"], ["0", "0", "1", "0", "0"], ["0", "0", "0", "1", "1"]], "hi": [], "marks": {"0,2": "dim", "0,3": "dim", "0,4": "dim", "1,2": "dim", "1,3": "dim", "1,4": "dim", "2,0": "dim", "2,1": "dim", "2,3": "dim", "2,4": "dim", "3,0": "dim", "3,1": "dim", "3,2": "dim", "0,0": "done", "0,1": "done", "1,0": "done", "1,1": "cur"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "isl": {"type": "kv", "rows": [["A", "(0,0) (0,1) (1,0) (1,1)", "4"]], "hi": [], "marks": {}, "cols": ["岛", "有哪些格", "几格"]}}}, {"line": 0, "say": "(2,2) 是陆地，没被圈过 -> <b>新岛<\/b>，岛数 2。它的上 (1,2)、下 (3,2)、左 (2,1)、右 (2,3) 全是水。", "stats": {"岛数": 2}, "views": {"map": {"type": "grid", "cells": [["A", "A", "0", "0", "0"], ["A", "A", "0", "0", "0"], ["0", "0", "1", "0", "0"], ["0", "0", "0", "1", "1"]], "hi": ["1,2", "3,2", "2,1", "2,3"], "marks": {"0,2": "dim", "0,3": "dim", "0,4": "dim", "1,2": "dim", "1,3": "dim", "1,4": "dim", "2,0": "dim", "2,1": "dim", "2,3": "dim", "2,4": "dim", "3,0": "dim", "3,1": "dim", "3,2": "dim", "0,0": "done", "0,1": "done", "1,0": "done", "1,1": "done", "2,2": "cur"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "isl": {"type": "kv", "rows": [["A", "(0,0) (0,1) (1,0) (1,1)", "4"], ["B", "(2,2) …", "?"]], "hi": [], "marks": {}, "cols": ["岛", "有哪些格", "几格"]}}}, {"line": 0, "say": "所以<b>岛 B<\/b>（绿）只有 1 格。左上的 (1,1) 虽然也是陆地，但只是斜着挨，不把它连进来。", "stats": {"岛数": 2}, "views": {"map": {"type": "grid", "cells": [["A", "A", "0", "0", "0"], ["A", "A", "0", "0", "0"], ["0", "0", "B", "0", "0"], ["0", "0", "0", "1", "1"]], "hi": [], "marks": {"0,2": "dim", "0,3": "dim", "0,4": "dim", "1,2": "dim", "1,3": "dim", "1,4": "dim", "2,0": "dim", "2,1": "dim", "2,3": "dim", "2,4": "dim", "3,0": "dim", "3,1": "dim", "3,2": "dim", "0,0": "done", "0,1": "done", "1,0": "done", "1,1": "done", "2,2": "ok"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "isl": {"type": "kv", "rows": [["A", "(0,0) (0,1) (1,0) (1,1)", "4"], ["B", "(2,2)", "1"]], "hi": [], "marks": {}, "cols": ["岛", "有哪些格", "几格"]}}}, {"line": 0, "say": "(3,3) 是陆地，没被圈过 -> <b>新岛<\/b>，岛数 3。往右扩到 (3,4)，圈成<b>岛 C<\/b>（紫）。", "stats": {"岛数": 3}, "views": {"map": {"type": "grid", "cells": [["A", "A", "0", "0", "0"], ["A", "A", "0", "0", "0"], ["0", "0", "B", "0", "0"], ["0", "0", "0", "C", "C"]], "hi": ["3,4"], "marks": {"0,2": "dim", "0,3": "dim", "0,4": "dim", "1,2": "dim", "1,3": "dim", "1,4": "dim", "2,0": "dim", "2,1": "dim", "2,3": "dim", "2,4": "dim", "3,0": "dim", "3,1": "dim", "3,2": "dim", "0,0": "done", "0,1": "done", "1,0": "done", "1,1": "done", "2,2": "ok", "3,3": "cur", "3,4": "sel"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "isl": {"type": "kv", "rows": [["A", "(0,0) (0,1) (1,0) (1,1)", "4"], ["B", "(2,2)", "1"], ["C", "(3,3) (3,4)", "2"]], "hi": [], "marks": {}, "cols": ["岛", "有哪些格", "几格"]}}}, {"line": 0, "say": "(3,4) 已经在岛 C 里，跳过。整张图看完，一共圈了 3 次 -> 答案 <b>3<\/b>。", "stats": {"岛数": 3}, "views": {"map": {"type": "grid", "cells": [["A", "A", "0", "0", "0"], ["A", "A", "0", "0", "0"], ["0", "0", "B", "0", "0"], ["0", "0", "0", "C", "C"]], "hi": [], "marks": {"0,2": "dim", "0,3": "dim", "0,4": "dim", "1,2": "dim", "1,3": "dim", "1,4": "dim", "2,0": "dim", "2,1": "dim", "2,3": "dim", "2,4": "dim", "3,0": "dim", "3,1": "dim", "3,2": "dim", "0,0": "done", "0,1": "done", "1,0": "done", "1,1": "done", "2,2": "ok", "3,3": "sel", "3,4": "sel"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "isl": {"type": "kv", "rows": [["A", "(0,0) (0,1) (1,0) (1,1)", "4"], ["B", "(2,2)", "1"], ["C", "(3,3) (3,4)", "2"]], "hi": [], "marks": {}, "cols": ["岛", "有哪些格", "几格"]}}}, {"line": 0, "say": "两个常见的读错：数<b>陆地格子<\/b>会得 7（4 + 1 + 2），可题目问的是岛；把<b>斜着挨<\/b>也算连，(1,1)-(2,2)-(3,3) 串成一串，会得 1。正确答案 3。", "stats": {"岛数": 3, "格子数（错）": 7, "斜着也连（错）": 1}, "views": {"map": {"type": "grid", "cells": [["A", "A", "0", "0", "0"], ["A", "A", "0", "0", "0"], ["0", "0", "B", "0", "0"], ["0", "0", "0", "C", "C"]], "hi": ["1,1", "2,2", "3,3"], "marks": {"0,2": "dim", "0,3": "dim", "0,4": "dim", "1,2": "dim", "1,3": "dim", "1,4": "dim", "2,0": "dim", "2,1": "dim", "2,3": "dim", "2,4": "dim", "3,0": "dim", "3,1": "dim", "3,2": "dim", "0,0": "done", "0,1": "done", "1,0": "done", "1,1": "done", "2,2": "ok", "3,3": "sel", "3,4": "sel"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "isl": {"type": "kv", "rows": [["A", "(0,0) (0,1) (1,0) (1,1)", "4"], ["B", "(2,2)", "1"], ["C", "(3,3) (3,4)", "2"], ["陆地格子", "共 7 格", "7"]], "hi": [], "marks": {}, "cols": ["岛", "有哪些格", "几格"]}}}, {"line": 0, "say": "手算的套路：<b>扫到一块没圈过的陆地就 +1，然后把它整座岛圈掉<\/b>，后面再扫到这座岛的格子就跳过。后面的动画看代码怎么用 DFS 把整座岛「淹掉」（把 1 改成 2）。", "stats": {"岛数": 3}, "views": {"map": {"type": "grid", "cells": [["A", "A", "0", "0", "0"], ["A", "A", "0", "0", "0"], ["0", "0", "B", "0", "0"], ["0", "0", "0", "C", "C"]], "hi": [], "marks": {"0,2": "dim", "0,3": "dim", "0,4": "dim", "1,2": "dim", "1,3": "dim", "1,4": "dim", "2,0": "dim", "2,1": "dim", "2,3": "dim", "2,4": "dim", "3,0": "dim", "3,1": "dim", "3,2": "dim", "0,0": "done", "0,1": "done", "1,0": "done", "1,1": "done", "2,2": "ok", "3,3": "sel", "3,4": "sel"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "isl": {"type": "kv", "rows": [["A", "(0,0) (0,1) (1,0) (1,1)", "4"], ["B", "(2,2)", "1"], ["C", "(3,3) (3,4)", "2"]], "hi": [], "marks": {}, "cols": ["岛", "有哪些格", "几格"]}}}]}, {"name": "主解：DFS 淹岛", "intro": "点「下一步」开始。从左上角 (0,0) 一格一格往右扫。", "panels": [{"id": "grid", "type": "grid", "title": "网格（1 陆地，0 水，2 已淹）", "note": "黄色是正在看的格子，紫色是当前这座岛，蓝色是已经数过的岛，红框是下一步要去的邻居。"}, {"id": "stack", "type": "list", "title": "递归栈 flood_fill（底在上）", "note": "一座岛越长，栈越深，最坏 m·n 层，这就是 Follow-up 1 改 BFS 的原因。"}], "frames": [{"line": 65, "say": "扫描到 <b>(0,0)<\/b> 是 <b>1<\/b>，而且还没被淹过：这是一座<b>新岛<\/b>的第一块陆地。", "stats": {"岛屿数": 0, "扫描格子": 1, "淹没格子": 0, "递归深度": 0}, "views": {"grid": {"type": "grid", "cells": [["1", "1", "0", "0", "0"], ["1", "1", "0", "0", "0"], ["0", "0", "1", "0", "0"], ["0", "0", "0", "1", "1"]], "hi": [], "marks": {"0,0": "cur"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 66, "say": "岛屿数 +1，变成 <b>1<\/b>。马上调用 flood_fill，把这整座岛淹成 2。", "stats": {"岛屿数": 1, "扫描格子": 1, "淹没格子": 0, "递归深度": 0}, "views": {"grid": {"type": "grid", "cells": [["1", "1", "0", "0", "0"], ["1", "1", "0", "0", "0"], ["0", "0", "1", "0", "0"], ["0", "0", "0", "1", "1"]], "hi": [], "marks": {"0,0": "cur"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 54, "say": "淹掉 <b>(0,0)<\/b>：改成 2。四个邻居里还有陆地 (1,0)、(0,1)，下一步递归下去。", "stats": {"岛屿数": 1, "扫描格子": 1, "淹没格子": 1, "递归深度": 1}, "views": {"grid": {"type": "grid", "cells": [["2", "1", "0", "0", "0"], ["1", "1", "0", "0", "0"], ["0", "0", "1", "0", "0"], ["0", "0", "0", "1", "1"]], "hi": ["1,0", "0,1"], "marks": {"0,0": "cur"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "stack": {"type": "list", "items": ["flood_fill(0,0)"], "hi": [0], "marks": {}, "vertical": true}}}, {"line": 54, "say": "淹掉 <b>(1,0)<\/b>：改成 2。四个邻居里还有陆地 (1,1)，下一步递归下去。", "stats": {"岛屿数": 1, "扫描格子": 1, "淹没格子": 2, "递归深度": 2}, "views": {"grid": {"type": "grid", "cells": [["2", "1", "0", "0", "0"], ["2", "1", "0", "0", "0"], ["0", "0", "1", "0", "0"], ["0", "0", "0", "1", "1"]], "hi": ["1,1"], "marks": {"0,0": "done", "1,0": "cur"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "stack": {"type": "list", "items": ["flood_fill(0,0)", "flood_fill(1,0)"], "hi": [1], "marks": {}, "vertical": true}}}, {"line": 54, "say": "淹掉 <b>(1,1)<\/b>：改成 2。四个邻居里还有陆地 (0,1)，下一步递归下去。", "stats": {"岛屿数": 1, "扫描格子": 1, "淹没格子": 3, "递归深度": 3}, "views": {"grid": {"type": "grid", "cells": [["2", "1", "0", "0", "0"], ["2", "2", "0", "0", "0"], ["0", "0", "1", "0", "0"], ["0", "0", "0", "1", "1"]], "hi": ["0,1"], "marks": {"0,0": "done", "1,0": "done", "1,1": "cur"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "stack": {"type": "list", "items": ["flood_fill(0,0)", "flood_fill(1,0)", "flood_fill(1,1)"], "hi": [2], "marks": {}, "vertical": true}}}, {"line": 54, "say": "淹掉 <b>(0,1)<\/b>：改成 2。四个邻居都不是 1，这一层做完，<b>回溯<\/b>。", "stats": {"岛屿数": 1, "扫描格子": 1, "淹没格子": 4, "递归深度": 4}, "views": {"grid": {"type": "grid", "cells": [["2", "2", "0", "0", "0"], ["2", "2", "0", "0", "0"], ["0", "0", "1", "0", "0"], ["0", "0", "0", "1", "1"]], "hi": [], "marks": {"0,0": "done", "1,0": "done", "1,1": "done", "0,1": "cur"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "stack": {"type": "list", "items": ["flood_fill(0,0)", "flood_fill(1,0)", "flood_fill(1,1)", "flood_fill(0,1)"], "hi": [3], "marks": {}, "vertical": true}}}, {"line": 65, "say": "(0,1) 是 <b>2<\/b>：它已经被前面那座岛淹过了，跳过。这就是原地改成 2 的作用，<b>每块陆地只会被数一次<\/b>。", "stats": {"岛屿数": 1, "扫描格子": 2, "淹没格子": 4, "递归深度": 4}, "views": {"grid": {"type": "grid", "cells": [["2", "2", "0", "0", "0"], ["2", "2", "0", "0", "0"], ["0", "0", "1", "0", "0"], ["0", "0", "0", "1", "1"]], "hi": [], "marks": {"0,0": "done", "1,0": "done", "1,1": "done", "0,1": "cur"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 65, "say": "(0,2) 是水，跳过。", "stats": {"岛屿数": 1, "扫描格子": 3, "淹没格子": 4, "递归深度": 4}, "views": {"grid": {"type": "grid", "cells": [["2", "2", "0", "0", "0"], ["2", "2", "0", "0", "0"], ["0", "0", "1", "0", "0"], ["0", "0", "0", "1", "1"]], "hi": [], "marks": {"0,0": "done", "1,0": "done", "1,1": "done", "0,1": "done", "0,2": "cur"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 65, "say": "(0,3) 是水，跳过。", "stats": {"岛屿数": 1, "扫描格子": 4, "淹没格子": 4, "递归深度": 4}, "views": {"grid": {"type": "grid", "cells": [["2", "2", "0", "0", "0"], ["2", "2", "0", "0", "0"], ["0", "0", "1", "0", "0"], ["0", "0", "0", "1", "1"]], "hi": [], "marks": {"0,0": "done", "1,0": "done", "1,1": "done", "0,1": "done", "0,3": "cur"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 65, "say": "(0,4) 是水，跳过。", "stats": {"岛屿数": 1, "扫描格子": 5, "淹没格子": 4, "递归深度": 4}, "views": {"grid": {"type": "grid", "cells": [["2", "2", "0", "0", "0"], ["2", "2", "0", "0", "0"], ["0", "0", "1", "0", "0"], ["0", "0", "0", "1", "1"]], "hi": [], "marks": {"0,0": "done", "1,0": "done", "1,1": "done", "0,1": "done", "0,4": "cur"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 65, "say": "(1,0) 是 <b>2<\/b>：它已经被前面那座岛淹过了，跳过。这就是原地改成 2 的作用，<b>每块陆地只会被数一次<\/b>。", "stats": {"岛屿数": 1, "扫描格子": 6, "淹没格子": 4, "递归深度": 4}, "views": {"grid": {"type": "grid", "cells": [["2", "2", "0", "0", "0"], ["2", "2", "0", "0", "0"], ["0", "0", "1", "0", "0"], ["0", "0", "0", "1", "1"]], "hi": [], "marks": {"0,0": "done", "1,0": "cur", "1,1": "done", "0,1": "done"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 65, "say": "(1,1) 是 <b>2<\/b>：它已经被前面那座岛淹过了，跳过。这就是原地改成 2 的作用，<b>每块陆地只会被数一次<\/b>。", "stats": {"岛屿数": 1, "扫描格子": 7, "淹没格子": 4, "递归深度": 4}, "views": {"grid": {"type": "grid", "cells": [["2", "2", "0", "0", "0"], ["2", "2", "0", "0", "0"], ["0", "0", "1", "0", "0"], ["0", "0", "0", "1", "1"]], "hi": [], "marks": {"0,0": "done", "1,0": "done", "1,1": "cur", "0,1": "done"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 65, "say": "(1,2) 是水，跳过。", "stats": {"岛屿数": 1, "扫描格子": 8, "淹没格子": 4, "递归深度": 4}, "views": {"grid": {"type": "grid", "cells": [["2", "2", "0", "0", "0"], ["2", "2", "0", "0", "0"], ["0", "0", "1", "0", "0"], ["0", "0", "0", "1", "1"]], "hi": [], "marks": {"0,0": "done", "1,0": "done", "1,1": "done", "0,1": "done", "1,2": "cur"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 65, "say": "(1,3) 是水，跳过。", "stats": {"岛屿数": 1, "扫描格子": 9, "淹没格子": 4, "递归深度": 4}, "views": {"grid": {"type": "grid", "cells": [["2", "2", "0", "0", "0"], ["2", "2", "0", "0", "0"], ["0", "0", "1", "0", "0"], ["0", "0", "0", "1", "1"]], "hi": [], "marks": {"0,0": "done", "1,0": "done", "1,1": "done", "0,1": "done", "1,3": "cur"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 65, "say": "(1,4) 是水，跳过。", "stats": {"岛屿数": 1, "扫描格子": 10, "淹没格子": 4, "递归深度": 4}, "views": {"grid": {"type": "grid", "cells": [["2", "2", "0", "0", "0"], ["2", "2", "0", "0", "0"], ["0", "0", "1", "0", "0"], ["0", "0", "0", "1", "1"]], "hi": [], "marks": {"0,0": "done", "1,0": "done", "1,1": "done", "0,1": "done", "1,4": "cur"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 65, "say": "(2,0) 是水，跳过。", "stats": {"岛屿数": 1, "扫描格子": 11, "淹没格子": 4, "递归深度": 4}, "views": {"grid": {"type": "grid", "cells": [["2", "2", "0", "0", "0"], ["2", "2", "0", "0", "0"], ["0", "0", "1", "0", "0"], ["0", "0", "0", "1", "1"]], "hi": [], "marks": {"0,0": "done", "1,0": "done", "1,1": "done", "0,1": "done", "2,0": "cur"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 65, "say": "(2,1) 是水，跳过。", "stats": {"岛屿数": 1, "扫描格子": 12, "淹没格子": 4, "递归深度": 4}, "views": {"grid": {"type": "grid", "cells": [["2", "2", "0", "0", "0"], ["2", "2", "0", "0", "0"], ["0", "0", "1", "0", "0"], ["0", "0", "0", "1", "1"]], "hi": [], "marks": {"0,0": "done", "1,0": "done", "1,1": "done", "0,1": "done", "2,1": "cur"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 65, "say": "扫描到 <b>(2,2)<\/b> 是 <b>1<\/b>，而且还没被淹过：这是一座<b>新岛<\/b>的第一块陆地。", "stats": {"岛屿数": 1, "扫描格子": 13, "淹没格子": 4, "递归深度": 4}, "views": {"grid": {"type": "grid", "cells": [["2", "2", "0", "0", "0"], ["2", "2", "0", "0", "0"], ["0", "0", "1", "0", "0"], ["0", "0", "0", "1", "1"]], "hi": [], "marks": {"0,0": "done", "1,0": "done", "1,1": "done", "0,1": "done", "2,2": "cur"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 66, "say": "岛屿数 +1，变成 <b>2<\/b>。马上调用 flood_fill，把这整座岛淹成 2。", "stats": {"岛屿数": 2, "扫描格子": 13, "淹没格子": 4, "递归深度": 4}, "views": {"grid": {"type": "grid", "cells": [["2", "2", "0", "0", "0"], ["2", "2", "0", "0", "0"], ["0", "0", "1", "0", "0"], ["0", "0", "0", "1", "1"]], "hi": [], "marks": {"0,0": "done", "1,0": "done", "1,1": "done", "0,1": "done", "2,2": "cur"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 54, "say": "淹掉 <b>(2,2)<\/b>：改成 2。四个邻居都不是 1，这一层做完，<b>回溯<\/b>。", "stats": {"岛屿数": 2, "扫描格子": 13, "淹没格子": 5, "递归深度": 1}, "views": {"grid": {"type": "grid", "cells": [["2", "2", "0", "0", "0"], ["2", "2", "0", "0", "0"], ["0", "0", "2", "0", "0"], ["0", "0", "0", "1", "1"]], "hi": [], "marks": {"0,0": "done", "1,0": "done", "1,1": "done", "0,1": "done", "2,2": "cur"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "stack": {"type": "list", "items": ["flood_fill(2,2)"], "hi": [0], "marks": {}, "vertical": true}}}, {"line": 65, "say": "(2,3) 是水，跳过。", "stats": {"岛屿数": 2, "扫描格子": 14, "淹没格子": 5, "递归深度": 1}, "views": {"grid": {"type": "grid", "cells": [["2", "2", "0", "0", "0"], ["2", "2", "0", "0", "0"], ["0", "0", "2", "0", "0"], ["0", "0", "0", "1", "1"]], "hi": [], "marks": {"0,0": "done", "1,0": "done", "1,1": "done", "0,1": "done", "2,2": "done", "2,3": "cur"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 65, "say": "(2,4) 是水，跳过。", "stats": {"岛屿数": 2, "扫描格子": 15, "淹没格子": 5, "递归深度": 1}, "views": {"grid": {"type": "grid", "cells": [["2", "2", "0", "0", "0"], ["2", "2", "0", "0", "0"], ["0", "0", "2", "0", "0"], ["0", "0", "0", "1", "1"]], "hi": [], "marks": {"0,0": "done", "1,0": "done", "1,1": "done", "0,1": "done", "2,2": "done", "2,4": "cur"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 65, "say": "(3,0) 是水，跳过。", "stats": {"岛屿数": 2, "扫描格子": 16, "淹没格子": 5, "递归深度": 1}, "views": {"grid": {"type": "grid", "cells": [["2", "2", "0", "0", "0"], ["2", "2", "0", "0", "0"], ["0", "0", "2", "0", "0"], ["0", "0", "0", "1", "1"]], "hi": [], "marks": {"0,0": "done", "1,0": "done", "1,1": "done", "0,1": "done", "2,2": "done", "3,0": "cur"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 65, "say": "(3,1) 是水，跳过。", "stats": {"岛屿数": 2, "扫描格子": 17, "淹没格子": 5, "递归深度": 1}, "views": {"grid": {"type": "grid", "cells": [["2", "2", "0", "0", "0"], ["2", "2", "0", "0", "0"], ["0", "0", "2", "0", "0"], ["0", "0", "0", "1", "1"]], "hi": [], "marks": {"0,0": "done", "1,0": "done", "1,1": "done", "0,1": "done", "2,2": "done", "3,1": "cur"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 65, "say": "(3,2) 是水，跳过。", "stats": {"岛屿数": 2, "扫描格子": 18, "淹没格子": 5, "递归深度": 1}, "views": {"grid": {"type": "grid", "cells": [["2", "2", "0", "0", "0"], ["2", "2", "0", "0", "0"], ["0", "0", "2", "0", "0"], ["0", "0", "0", "1", "1"]], "hi": [], "marks": {"0,0": "done", "1,0": "done", "1,1": "done", "0,1": "done", "2,2": "done", "3,2": "cur"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 65, "say": "扫描到 <b>(3,3)<\/b> 是 <b>1<\/b>，而且还没被淹过：这是一座<b>新岛<\/b>的第一块陆地。", "stats": {"岛屿数": 2, "扫描格子": 19, "淹没格子": 5, "递归深度": 1}, "views": {"grid": {"type": "grid", "cells": [["2", "2", "0", "0", "0"], ["2", "2", "0", "0", "0"], ["0", "0", "2", "0", "0"], ["0", "0", "0", "1", "1"]], "hi": [], "marks": {"0,0": "done", "1,0": "done", "1,1": "done", "0,1": "done", "2,2": "done", "3,3": "cur"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 66, "say": "岛屿数 +1，变成 <b>3<\/b>。马上调用 flood_fill，把这整座岛淹成 2。", "stats": {"岛屿数": 3, "扫描格子": 19, "淹没格子": 5, "递归深度": 1}, "views": {"grid": {"type": "grid", "cells": [["2", "2", "0", "0", "0"], ["2", "2", "0", "0", "0"], ["0", "0", "2", "0", "0"], ["0", "0", "0", "1", "1"]], "hi": [], "marks": {"0,0": "done", "1,0": "done", "1,1": "done", "0,1": "done", "2,2": "done", "3,3": "cur"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 54, "say": "淹掉 <b>(3,3)<\/b>：改成 2。四个邻居里还有陆地 (3,4)，下一步递归下去。", "stats": {"岛屿数": 3, "扫描格子": 19, "淹没格子": 6, "递归深度": 1}, "views": {"grid": {"type": "grid", "cells": [["2", "2", "0", "0", "0"], ["2", "2", "0", "0", "0"], ["0", "0", "2", "0", "0"], ["0", "0", "0", "2", "1"]], "hi": ["3,4"], "marks": {"0,0": "done", "1,0": "done", "1,1": "done", "0,1": "done", "2,2": "done", "3,3": "cur"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "stack": {"type": "list", "items": ["flood_fill(3,3)"], "hi": [0], "marks": {}, "vertical": true}}}, {"line": 54, "say": "淹掉 <b>(3,4)<\/b>：改成 2。四个邻居都不是 1，这一层做完，<b>回溯<\/b>。", "stats": {"岛屿数": 3, "扫描格子": 19, "淹没格子": 7, "递归深度": 2}, "views": {"grid": {"type": "grid", "cells": [["2", "2", "0", "0", "0"], ["2", "2", "0", "0", "0"], ["0", "0", "2", "0", "0"], ["0", "0", "0", "2", "2"]], "hi": [], "marks": {"0,0": "done", "1,0": "done", "1,1": "done", "0,1": "done", "2,2": "done", "3,3": "done", "3,4": "cur"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "stack": {"type": "list", "items": ["flood_fill(3,3)", "flood_fill(3,4)"], "hi": [1], "marks": {}, "vertical": true}}}, {"line": 65, "say": "(3,4) 是 <b>2<\/b>：它已经被前面那座岛淹过了，跳过。这就是原地改成 2 的作用，<b>每块陆地只会被数一次<\/b>。", "stats": {"岛屿数": 3, "扫描格子": 20, "淹没格子": 7, "递归深度": 2}, "views": {"grid": {"type": "grid", "cells": [["2", "2", "0", "0", "0"], ["2", "2", "0", "0", "0"], ["0", "0", "2", "0", "0"], ["0", "0", "0", "2", "2"]], "hi": [], "marks": {"0,0": "done", "1,0": "done", "1,1": "done", "0,1": "done", "2,2": "done", "3,3": "done", "3,4": "cur"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 68, "say": "整张图扫完，返回 <b>3<\/b>。每个格子被扫描 1 次、最多被淹 1 次，所以是 <b>O(m·n)<\/b>。", "stats": {"岛屿数": 3, "扫描格子": 20, "淹没格子": 7, "递归深度": 0}, "views": {"grid": {"type": "grid", "cells": [["2", "2", "0", "0", "0"], ["2", "2", "0", "0", "0"], ["0", "0", "2", "0", "0"], ["0", "0", "0", "2", "2"]], "hi": [], "marks": {"0,0": "done", "1,0": "done", "1,1": "done", "0,1": "done", "2,2": "done", "3,3": "done", "3,4": "done"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}]}, {"name": "Follow-up 2：并查集逐个加陆地", "intro": "3×3 全是水，按顺序加入 (0,0) (0,1) (1,2) (2,1) (1,1)。", "panels": [{"id": "grid", "type": "grid", "title": "网格（同一个字母 = 同一座岛）"}, {"id": "forest", "type": "tree", "title": "并查集森林（蓝色是根）", "note": "上面是父亲，下面是孩子；根（蓝色）就是这座岛的代表。"}, {"id": "answers", "type": "array", "title": "每一步的答案 results", "wide": true}], "frames": [{"line": 149, "say": "加入陆地 <b>(0,0)<\/b>：先让它自己当自己的根，独立成一座新岛。岛屿数先 +1。", "stats": {"岛屿数": 1, "find 次数": 0, "成功合并": 0}, "views": {"grid": {"type": "grid", "cells": [["A", "·", "·"], ["·", "·", "·"], ["·", "·", "·"]], "hi": [], "marks": {"0,0": "cur"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2"]}, "forest": {"type": "tree", "nodes": [{"id": "0,0", "label": "0,0", "parent": null}], "hi": ["0,0"], "marks": {"0,0": "done"}}, "answers": {"type": "array", "items": [], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 161, "say": "这一步结束，记下答案 <b>1<\/b>。", "stats": {"岛屿数": 1, "find 次数": 0, "成功合并": 0}, "views": {"grid": {"type": "grid", "cells": [["A", "·", "·"], ["·", "·", "·"], ["·", "·", "·"]], "hi": [], "marks": {"0,0": "done"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2"]}, "forest": {"type": "tree", "nodes": [{"id": "0,0", "label": "0,0", "parent": null}], "hi": [], "marks": {"0,0": "done"}}, "answers": {"type": "array", "items": ["1"], "hi": [0], "marks": {}, "ptrs": {}}}}, {"line": 149, "say": "加入陆地 <b>(0,1)<\/b>：先让它自己当自己的根，独立成一座新岛。岛屿数先 +1。", "stats": {"岛屿数": 2, "find 次数": 0, "成功合并": 0}, "views": {"grid": {"type": "grid", "cells": [["A", "B", "·"], ["·", "·", "·"], ["·", "·", "·"]], "hi": [], "marks": {"0,0": "done", "0,1": "cur"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2"]}, "forest": {"type": "tree", "nodes": [{"id": "0,0", "label": "0,0", "parent": null}, {"id": "0,1", "label": "0,1", "parent": null}], "hi": ["0,1"], "marks": {"0,0": "done", "0,1": "done"}}, "answers": {"type": "array", "items": ["1"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 138, "say": "两个根不同：<b>(0,0)<\/b> 那棵树小（或一样大），挂到 <b>(0,1)<\/b> 下面。两座岛合成一座，岛屿数 −1。按大小合并让树高保持在 O(log K)。", "stats": {"岛屿数": 2, "find 次数": 2, "成功合并": 1}, "views": {"forest": {"type": "tree", "nodes": [{"id": "0,0", "label": "0,0", "parent": "0,1"}, {"id": "0,1", "label": "0,1", "parent": null}], "hi": ["0,1", "0,0"], "marks": {"0,1": "done"}}, "grid": {"type": "grid", "cells": [["A", "B", "·"], ["·", "·", "·"], ["·", "·", "·"]], "hi": [], "marks": {"0,0": "done", "0,1": "cur"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2"]}, "answers": {"type": "array", "items": ["1"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 161, "say": "这一步结束，记下答案 <b>1<\/b>。", "stats": {"岛屿数": 1, "find 次数": 2, "成功合并": 1}, "views": {"grid": {"type": "grid", "cells": [["B", "B", "·"], ["·", "·", "·"], ["·", "·", "·"]], "hi": [], "marks": {"0,0": "done", "0,1": "done"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2"]}, "forest": {"type": "tree", "nodes": [{"id": "0,0", "label": "0,0", "parent": "0,1"}, {"id": "0,1", "label": "0,1", "parent": null}], "hi": [], "marks": {"0,1": "done"}}, "answers": {"type": "array", "items": ["1", "1"], "hi": [1], "marks": {}, "ptrs": {}}}}, {"line": 149, "say": "加入陆地 <b>(1,2)<\/b>：先让它自己当自己的根，独立成一座新岛。岛屿数先 +1。", "stats": {"岛屿数": 2, "find 次数": 2, "成功合并": 1}, "views": {"grid": {"type": "grid", "cells": [["B", "B", "·"], ["·", "·", "C"], ["·", "·", "·"]], "hi": [], "marks": {"0,0": "done", "0,1": "done", "1,2": "cur"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2"]}, "forest": {"type": "tree", "nodes": [{"id": "0,0", "label": "0,0", "parent": "0,1"}, {"id": "0,1", "label": "0,1", "parent": null}, {"id": "1,2", "label": "1,2", "parent": null}], "hi": ["1,2"], "marks": {"0,1": "done", "1,2": "done"}}, "answers": {"type": "array", "items": ["1", "1"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 161, "say": "这一步结束，记下答案 <b>2<\/b>。", "stats": {"岛屿数": 2, "find 次数": 2, "成功合并": 1}, "views": {"grid": {"type": "grid", "cells": [["B", "B", "·"], ["·", "·", "C"], ["·", "·", "·"]], "hi": [], "marks": {"0,0": "done", "0,1": "done", "1,2": "done"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2"]}, "forest": {"type": "tree", "nodes": [{"id": "0,0", "label": "0,0", "parent": "0,1"}, {"id": "0,1", "label": "0,1", "parent": null}, {"id": "1,2", "label": "1,2", "parent": null}], "hi": [], "marks": {"0,1": "done", "1,2": "done"}}, "answers": {"type": "array", "items": ["1", "1", "2"], "hi": [2], "marks": {}, "ptrs": {}}}}, {"line": 149, "say": "加入陆地 <b>(2,1)<\/b>：先让它自己当自己的根，独立成一座新岛。岛屿数先 +1。", "stats": {"岛屿数": 3, "find 次数": 2, "成功合并": 1}, "views": {"grid": {"type": "grid", "cells": [["B", "B", "·"], ["·", "·", "C"], ["·", "D", "·"]], "hi": [], "marks": {"0,0": "done", "0,1": "done", "1,2": "done", "2,1": "cur"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2"]}, "forest": {"type": "tree", "nodes": [{"id": "0,0", "label": "0,0", "parent": "0,1"}, {"id": "0,1", "label": "0,1", "parent": null}, {"id": "1,2", "label": "1,2", "parent": null}, {"id": "2,1", "label": "2,1", "parent": null}], "hi": ["2,1"], "marks": {"0,1": "done", "1,2": "done", "2,1": "done"}}, "answers": {"type": "array", "items": ["1", "1", "2"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 161, "say": "这一步结束，记下答案 <b>3<\/b>。", "stats": {"岛屿数": 3, "find 次数": 2, "成功合并": 1}, "views": {"grid": {"type": "grid", "cells": [["B", "B", "·"], ["·", "·", "C"], ["·", "D", "·"]], "hi": [], "marks": {"0,0": "done", "0,1": "done", "1,2": "done", "2,1": "done"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2"]}, "forest": {"type": "tree", "nodes": [{"id": "0,0", "label": "0,0", "parent": "0,1"}, {"id": "0,1", "label": "0,1", "parent": null}, {"id": "1,2", "label": "1,2", "parent": null}, {"id": "2,1", "label": "2,1", "parent": null}], "hi": [], "marks": {"0,1": "done", "1,2": "done", "2,1": "done"}}, "answers": {"type": "array", "items": ["1", "1", "2", "3"], "hi": [3], "marks": {}, "ptrs": {}}}}, {"line": 149, "say": "加入陆地 <b>(1,1)<\/b>：先让它自己当自己的根，独立成一座新岛。岛屿数先 +1。", "stats": {"岛屿数": 4, "find 次数": 2, "成功合并": 1}, "views": {"grid": {"type": "grid", "cells": [["B", "B", "·"], ["·", "E", "C"], ["·", "D", "·"]], "hi": [], "marks": {"0,0": "done", "0,1": "done", "1,2": "done", "2,1": "done", "1,1": "cur"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2"]}, "forest": {"type": "tree", "nodes": [{"id": "0,0", "label": "0,0", "parent": "0,1"}, {"id": "0,1", "label": "0,1", "parent": null}, {"id": "1,2", "label": "1,2", "parent": null}, {"id": "2,1", "label": "2,1", "parent": null}, {"id": "1,1", "label": "1,1", "parent": null}], "hi": ["1,1"], "marks": {"0,1": "done", "1,2": "done", "2,1": "done", "1,1": "done"}}, "answers": {"type": "array", "items": ["1", "1", "2", "3"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 138, "say": "两个根不同：<b>(2,1)<\/b> 那棵树小（或一样大），挂到 <b>(1,1)<\/b> 下面。两座岛合成一座，岛屿数 −1。按大小合并让树高保持在 O(log K)。", "stats": {"岛屿数": 4, "find 次数": 4, "成功合并": 2}, "views": {"forest": {"type": "tree", "nodes": [{"id": "0,0", "label": "0,0", "parent": "0,1"}, {"id": "0,1", "label": "0,1", "parent": null}, {"id": "1,2", "label": "1,2", "parent": null}, {"id": "2,1", "label": "2,1", "parent": "1,1"}, {"id": "1,1", "label": "1,1", "parent": null}], "hi": ["1,1", "2,1"], "marks": {"0,1": "done", "1,2": "done", "1,1": "done"}}, "grid": {"type": "grid", "cells": [["B", "B", "·"], ["·", "E", "C"], ["·", "D", "·"]], "hi": [], "marks": {"0,0": "done", "0,1": "done", "1,2": "done", "2,1": "done", "1,1": "cur"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2"]}, "answers": {"type": "array", "items": ["1", "1", "2", "3"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 138, "say": "两个根不同：<b>(0,1)<\/b> 那棵树小（或一样大），挂到 <b>(1,1)<\/b> 下面。两座岛合成一座，岛屿数 −1。按大小合并让树高保持在 O(log K)。", "stats": {"岛屿数": 4, "find 次数": 6, "成功合并": 3}, "views": {"forest": {"type": "tree", "nodes": [{"id": "0,0", "label": "0,0", "parent": "0,1"}, {"id": "0,1", "label": "0,1", "parent": "1,1"}, {"id": "1,2", "label": "1,2", "parent": null}, {"id": "2,1", "label": "2,1", "parent": "1,1"}, {"id": "1,1", "label": "1,1", "parent": null}], "hi": ["1,1", "0,1"], "marks": {"1,2": "done", "1,1": "done"}}, "grid": {"type": "grid", "cells": [["B", "B", "·"], ["·", "E", "C"], ["·", "D", "·"]], "hi": [], "marks": {"0,0": "done", "0,1": "done", "1,2": "done", "2,1": "done", "1,1": "cur"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2"]}, "answers": {"type": "array", "items": ["1", "1", "2", "3"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 138, "say": "两个根不同：<b>(1,2)<\/b> 那棵树小（或一样大），挂到 <b>(1,1)<\/b> 下面。两座岛合成一座，岛屿数 −1。按大小合并让树高保持在 O(log K)。", "stats": {"岛屿数": 4, "find 次数": 8, "成功合并": 4}, "views": {"forest": {"type": "tree", "nodes": [{"id": "0,0", "label": "0,0", "parent": "0,1"}, {"id": "0,1", "label": "0,1", "parent": "1,1"}, {"id": "1,2", "label": "1,2", "parent": "1,1"}, {"id": "2,1", "label": "2,1", "parent": "1,1"}, {"id": "1,1", "label": "1,1", "parent": null}], "hi": ["1,1", "1,2"], "marks": {"1,1": "done"}}, "grid": {"type": "grid", "cells": [["B", "B", "·"], ["·", "E", "C"], ["·", "D", "·"]], "hi": [], "marks": {"0,0": "done", "0,1": "done", "1,2": "done", "2,1": "done", "1,1": "cur"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2"]}, "answers": {"type": "array", "items": ["1", "1", "2", "3"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 161, "say": "这一步结束，记下答案 <b>1<\/b>。", "stats": {"岛屿数": 1, "find 次数": 8, "成功合并": 4}, "views": {"grid": {"type": "grid", "cells": [["E", "E", "·"], ["·", "E", "E"], ["·", "E", "·"]], "hi": [], "marks": {"0,0": "done", "0,1": "done", "1,2": "done", "2,1": "done", "1,1": "done"}, "rowlab": ["0", "1", "2"], "collab": ["0", "1", "2"]}, "forest": {"type": "tree", "nodes": [{"id": "0,0", "label": "0,0", "parent": "0,1"}, {"id": "0,1", "label": "0,1", "parent": "1,1"}, {"id": "1,2", "label": "1,2", "parent": "1,1"}, {"id": "2,1", "label": "2,1", "parent": "1,1"}, {"id": "1,1", "label": "1,1", "parent": null}], "hi": [], "marks": {"1,1": "done"}}, "answers": {"type": "array", "items": ["1", "1", "2", "3", "1"], "hi": [4], "marks": {}, "ptrs": {}}}}]}], "why": {"title": "为什么原地改成 2，为什么主解用 DFS", "nav": "为什么这样做", "intro": ["关键只有一句：<b>每块陆地只能被数一次<\/b>。扫描时看到 1 就计数，可同一座岛有很多块 1；所以计数之后要立刻把整座岛「抹掉」，后面再扫到它就是 2，不会重复计数。"], "boxes": [{"win": true, "tag": "主解：计数 + 整岛淹掉", "title": "每格最多看两次：扫一次、淹一次", "items": ["不变量：扫描指针走过的格子里，所有陆地都已经被淹成 2，并且已经算进 island_count。", "遇到 1：它一定属于一座还没数过的岛（数过的岛都被淹成 2 了），所以 +1 正确。", "flood_fill 只沿着上下左右的 1 走，正好把这一座岛淹完，不会碰到别的岛。", "总代价 O(m·n)：每格被扫描 1 次，被淹最多 1 次。"]}, {"win": false, "tag": "朴素做法：不做标记", "title": "每块陆地都重新搜一遍", "items": ["对每个 1 都搜一遍它所在的岛，只在它是岛里坐标最小的那块时才计数。", "一座 K 块的岛会被完整搜 K 次，全是陆地时是 O((m·n)²)。", "能对拍，但面试里一定要说出「标记一次、全局复用」这一步优化。", "如果不许改输入：开一个同样大小的 visited 数组，效果一样，空间 O(m·n)。"]}, {"win": true, "tag": "BFS（Follow-up 1）", "title": "把递归栈换成队列", "items": ["时间一样 O(m·n)，区别只在「下一块去哪」存在哪里。", "DFS 一条 5000 长的岛会递归 5000 层，Python 默认上限 1000，会爆栈。", "BFS 必须<b>入队时就标记<\/b>，否则同一个格子会被几个邻居重复入队。"]}, {"win": true, "tag": "并查集（Follow-up 2）", "title": "陆地一块块加进来，每步都要答案", "items": ["每次重扫要 O(m·n)，L 次就是 O(L·m·n)。", "并查集只看新陆地的 4 个邻居：每次 O(α)，几乎是常数。", "先 +1（新岛），每成功合并一次就 −1；合并失败（同根）不能减。", "代价：只支持加陆地，不支持删陆地。"]}]}, "scale": {"title": "规模一变，谁先扛不住", "intro": ["左边两个滑块调网格大小 N = m·n 和添加次数 L。条长是按最坏情况估的基本操作数，每组按最大的那条画满。"], "params": [{"id": "N", "label": "格子数 N", "min": 2, "max": 8, "val": 5, "log": true}, {"id": "L", "label": "添加次数 L", "min": 1, "max": 6, "val": 3, "log": true}], "groups": [{"title": "静态：数一次岛（全是陆地的最坏情况）", "unit": " 次", "rows": [["标记 + DFS/BFS", "N*2", "g"], ["不标记逐点搜", "N*N", "c"]]}, {"title": "动态：每次加一块陆地后都要答案", "unit": " 次", "rows": [["并查集", "L*(1+4*4)", "g"], ["每次重扫", "L*N", "c"]]}, {"title": "额外内存", "unit": " 格", "rows": [["DFS 递归栈（最坏）", "N", "c"], ["BFS 队列（最坏）", "N", ""], ["并查集字典", "Math.min(L,N)", "g"]]}], "note": "并查集那条按每次 1 次 find + 最多 4 次 union、每次 find 约 4 步估算（α 在实际规模下不超过 4）。"}, "ops": {"title": "每个操作到底花多少", "intro": ["网格是一张隐式图：格子是点，上下左右相邻的陆地之间有边。下面是代码里每种动作的代价。"], "cols": ["操作", "代码", "做了什么", "代价", "动画里在哪"], "code_col": 1, "cost_col": 3, "rows": [["扫描一格", "if grid[r][c] == '1'", "看这一格是不是没淹过的陆地", "O(1)", "场景 1 黄色格子一路往右走"], ["淹一格", "grid[r][c] = '2'", "标记已访问，再看 4 个邻居", "O(1)，每格最多 1 次", "场景 1 格子变紫"], ["递归一层", "flood_fill(next_row, next_column)", "压栈，去邻居那里继续淹", "O(1)，但栈最深 O(m·n)", "场景 1 右边递归栈变长"], ["find", "find_root(cell)", "顺着父指针走到根，路上做路径减半", "均摊 O(α(K))", "场景 2 森林里从节点走到蓝色根"], ["union", "union(cell, neighbor)", "两个根不同就把小树挂到大树下", "均摊 O(α(K))", "场景 2 两棵树合成一棵"], ["记答案", "results.append(island_count)", "每次添加后记下当前岛屿数", "O(1)", "场景 2 底部数组变长"]]}, "cmp_note": "N = m·n 是格子数，L 是添加次数，K 是不同陆地数。面试先写 DFS，主动说出「长岛会爆栈 → BFS」和「逐个加陆地 → 并查集」这两个 follow-up，就是面试官想听的 trade-off。", "extra": [{"id": "proof", "title": "为什么答案一定对（不变量）", "nav": "为什么一定对", "html": "<ol><li><b>不变量<\/b>：主循环扫描到 (r,c) 之前，所有已扫描格子所在的岛都已被完整淹成 2，且每座这样的岛恰好被计数一次。<\/li><li><b>保持<\/b>：如果 (r,c) 是 1，它所在的岛一定没被淹过（否则它也会是 2），所以 +1 不会重复；flood_fill 沿四连通的 1 走，恰好把这一座岛淹完，不多不少。<\/li><li><b>结束<\/b>：扫完所有格子，每座岛都被它第一次被扫到的那块陆地计数了一次，所以 island_count 就是岛屿数。<\/li><li><b>并查集版<\/b>：不变量是「当前根的个数 = island_count」。加入新点时根数 +1；每次 union 成功，两个根变一个，根数 −1；union 失败说明本来就是一个根，根数不变。<\/li><\/ol>"}], "uml": [{"title": "主解流程", "src": "flowchart TD\n  A[扫描下一个格子 r,c] --> B{grid r c 是 1?}\n  B -- 否 --> A\n  B -- 是 --> C[island_count + 1]\n  C --> D[flood_fill r,c 改成 2]\n  D --> E{邻居是 1?}\n  E -- 是 --> D\n  E -- 否 --> F[回溯]\n  F --> A\n  A -- 扫完 --> G[返回 island_count]"}, {"title": "类图：三个函数和它们的状态", "src": "classDiagram\n  class IslandsModule {\n    +num_islands(grid) int\n    +num_islands_bfs(grid) int\n    +num_islands2(m, n, positions) list\n  }\n  class UnionFindState {\n    +parent dict\n    +component_size dict\n    +island_count int\n    +find_root(cell) cell\n    +union(a, b) bool\n  }\n  class Grid {\n    +cells list of list\n    +标记 2 = 已访问\n  }\n  IslandsModule ..> Grid : DFS/BFS 原地标记\n  IslandsModule ..> UnionFindState : Follow-up 2"}, {"title": "时序图：加入一块陆地（Follow-up 2）", "src": "sequenceDiagram\n  participant M as num_islands2\n  participant U as union\n  participant F as find_root\n  M->>M: parent[cell]=cell, count+1\n  loop 4 个邻居\n    alt 邻居是陆地\n      M->>U: union(cell, neighbor)\n      U->>F: find_root(cell)\n      U->>F: find_root(neighbor)\n      alt 根不同\n        U-->>M: True\n        M->>M: count-1\n      else 根相同\n        U-->>M: False\n      end\n    end\n  end\n  M->>M: results.append(count)"}], "understand": {"plain": ["给你一张地图 <b>grid<\/b>：每格是 <b>'1'<\/b>（陆地）或 <b>'0'<\/b>（水）。", "陆地只要<b>上下左右<\/b>挨着，就连成同一座岛；<b>斜着挨不算<\/b>。", "要你求：地图上一共有<b>几座岛<\/b>（不是几格陆地）。follow-up：陆地一格一格加进来，每加一次都报当前岛数。"], "examples": [{"name": "样例 1", "input": {"grid（4 行 5 列）": {"type": "grid", "cells": [["1", "1", "0", "0", "0"], ["1", "1", "0", "0", "0"], ["0", "0", "1", "0", "0"], ["0", "0", "0", "1", "1"]], "hi": [], "marks": {"0,2": "dim", "0,3": "dim", "0,4": "dim", "1,2": "dim", "1,3": "dim", "1,4": "dim", "2,0": "dim", "2,1": "dim", "2,3": "dim", "2,4": "dim", "3,0": "dim", "3,1": "dim", "3,2": "dim"}, "rowlab": ["0", "1", "2", "3"], "collab": ["0", "1", "2", "3", "4"]}}, "output": {"岛屿数": {"type": "array", "items": ["3"], "hi": [], "marks": {"0": "ok"}, "ptrs": {}}, "三座岛": {"type": "grid", "cells": [["A", "A", "0", "0", "0"], ["A", "A", "0", "0", "0"], ["0", "0", "B", "0", "0"], ["0", "0", "0", "C", "C"]], "hi": [], "marks": {"0,0": "done", "0,1": "done", "1,0": "done", "1,1": "done", "2,2": "ok", "3,3": "sel", "3,4": "sel"}}}, "why": "左上 4 格一座（A），(2,2) 自己一座（B，和 (1,1) 只是斜着挨），右下 2 格一座（C），所以 <b>3<\/b>。"}, {"name": "样例 2（follow-up：陆地一格格加进来）", "input": {"m × n": {"type": "array", "items": ["3 × 3"], "hi": [], "marks": {}, "ptrs": {}}, "依次加的格子": {"type": "array", "items": ["(0,0)", "(0,1)", "(1,2)", "(2,1)", "(1,1)"], "hi": [], "marks": {}, "ptrs": {}}}, "output": {"每次加完的岛数": {"type": "array", "items": ["1", "1", "2", "3", "1"], "hi": [], "marks": {"4": "ok"}, "ptrs": {}}}, "why": "(0,1) 贴着 (0,0) 不加岛；(1,2)、(2,1) 各自新开一座 = 3；最后 (1,1) 同时贴住三座，<b>三座并成一座<\/b>，变回 1。"}], "rules": [{"rule": "斜着挨不算连。", "eg": "[\"10\", \"01\"] -> 2。"}, {"rule": "中间围着一片水的环形陆地还是一座。", "eg": "[\"111\", \"101\", \"111\"] -> 1。"}, {"rule": "拐弯的陆地也连着。", "eg": "[\"110\", \"011\"] -> 1：(0,1) 和 (1,1) 上下挨着。"}, {"rule": "空地图先判。", "eg": "[] 和 [[]] 都 -> 0，不判就会在 grid[0] 处出错。"}], "idea": {"signals": ["「上下左右相连的算一个」：格子是点、相邻是边 -> 网格是一张隐式图，岛 = <b>连通块<\/b>。", "「数有几个」：数连通块 = 碰到一块没见过的就 +1，再把整块标掉防重复 -> <b>flood fill<\/b>。", "follow-up「陆地一格格加进来、每次都要答案」：只有合并、没有拆开 -> <b>并查集<\/b>。"], "derive": ["手算时从左上往右下扫，碰到「没圈过的陆地」就 +1 -> 两层 for 循环 + 一个判断。", "「往上下左右扩，把整块圈起来」-> DFS（递归）或 BFS（队列）。", "「圈过」要记下来 -> 直接把 '1' 改成 '2'（原地标记），或者另开 visited 集合。", "动态版：新陆地先自成一岛 +1，每贴住一座不同的岛就合并一次 −1 -> union 返回「是否真的合并了」。"], "why": ["<b>每座岛至少被数一次<\/b>：它总有一格会被扫到，扫到时整座还没被标过，于是 +1。", "<b>每座岛最多被数一次<\/b>：+1 后 flood fill 把整座岛标完（连通块里任意两格都走得到，水挡住别的岛），以后再扫到它的格子不会再 +1。", "所以答案 = 岛数；每格最多被标一次、看 4 个邻居，O(m·n)。"], "not": ["「数有几个 1」：样例里 7 格陆地，答案却是 3。", "「斜着挨也算连」：样例里 (1,1)-(2,2)-(3,3) 串成一串，会得 1（实跑 8 连通版本），正确 3。", "「不标记、每块陆地都搜一遍」：一座 K 格的岛被搜 K 遍，最坏 O(N²)。"]}, "ask": ["4 连通还是 8 连通？（4 连通，斜着不算）", "能不能直接改输入 grid？（sol 会把 1 改成 2；不能改就用 visited）", "空网格返回什么？（0）", "网格多大？（决定 DFS 会不会爆栈，要不要换 BFS）"], "card": "<p><b>题目<\/b>：grid 里 '1' 是陆地、'0' 是水，上下左右相连的陆地是一座岛。<\/p><p><b>求<\/b>：一共几座岛（斜着挨不算连）。<\/p><p><b>样例 1<\/b>：11000 / 11000 / 00100 / 00011 -> <b>3<\/b>。<\/p><p>左边先像人一样手算一遍，不看代码。<\/p>"}, "code": "# ===== 题目理解 =====\n# 字符网格中，'1' 是陆地，'0' 是水；上下左右相连的陆地算一个岛。\n# 返回岛屿总数，对角线接触不算相连。\n# 假设：grid 是规则矩形，允许把访问过的 '1' 改成 '2'；空网格返回 0。\n# 动态版本从全水网格开始；重复添加不改变结果，坐标假设在合法范围内。\n# ===== 样例答案 =====\n# 输入 ['11000', '11000', '00100', '00011'] -> 输出 3。\n# 动态输入 m=3, n=3, positions=[[0,0],[0,1],[1,2],[2,1],[1,1]]\n# -> 输出 [1, 1, 2, 3, 1]。\n# ===== 核心思路（分步骤）=====\n# 1. 逐格扫描；每遇到一个尚未访问的 '1'，岛屿数加一。\n# 2. DFS 把这一整块陆地改成 '2'，以后扫描到它们就不会重复计数。\n# 3. BFS 版本用队列替代递归，在入队时标记，避免重复入队和递归爆栈。\n# 4. 动态版本用并查集：新陆地先独立成岛，每成功合并一个邻岛就减一。\n# ===== 代码结构 =====\n# - 网格本身就是隐式图，无需 build_graph；通过四个方向生成相邻格子。\n# - num_islands(grid)：扫描网格，调用内部 flood_fill 递归淹没陆地。\n# - num_islands_bfs(grid)：扫描网格，用队列淹没陆地。\n# - num_islands2(m, n, positions)：维护稀疏并查集，返回每步岛屿数。\n# - main：初始化字符网格，执行样例、边界和 follow-up 测试。\n# ===== 复杂度 =====\n# 令 N=m*n，L 为添加次数，K 为实际添加的不同陆地数。\n# DFS：时间 O(N)，每格最多访问一次；额外空间 O(N)，最坏递归深度为 N。\n# BFS：时间 O(N)，每格最多入队一次；额外空间保守上界 O(N)，队列存待处理格子。\n# 并查集：期望时间 O(L*α(K+1))，路径压缩和按大小合并；空间 O(K+L)，含输出。\n# 对比：静态逐格反复搜索而不保留访问状态可达 O(N²)，统一标记后只需 O(N)。\n# 动态每次重扫需 O(L*N)，并查集只处理新增点及其四邻居。\n# ===== 解法对比 =====\n# - 朴素逐点搜索：时间 O(N²)，空间 O(N)；每个陆地独立搜索并仅在它是块内最小坐标时计数。\n#   优势：容易构造暴力基准；劣势：反复遍历同一岛；什么时候选它：小网格对拍。\n# - 主解 DFS：时间 O(N)，空间 O(N)；优势：原地标记、逻辑直接；劣势：长岛可能爆栈。\n#   什么时候选它：网格较小、递归深度可控时。\n# - BFS：时间 O(N)，空间 O(N)；优势：不受递归深度限制；劣势：需要维护队列。\n#   什么时候选它：大网格或可能出现很长的岛时。\n# - 动态朴素重扫：时间 O(L*N)，空间 O(N+L)，含网格、搜索状态和输出。\n#   优势：直接复用静态算法；劣势：每次添加都全图扫描；什么时候选它：添加次数少且网格小时。\n# - 动态并查集：期望时间 O(L*α(K+1))，空间 O(K+L)；优势：只处理新增陆地的邻接关系。\n#   劣势：不能直接支持删除陆地；什么时候选它：只有添加操作、需要每步答案时。\n\nfrom collections import deque\n\n\ndef num_islands(grid: list[list[str]]) -> int:\n    \"\"\"统计四连通岛屿；原地将已访问陆地标成 '2'。\"\"\"\n    if not grid or not grid[0]:\n        return 0\n\n    row_count = len(grid)  # 行数 row count\n    column_count = len(grid[0])  # 列数 column count\n    directions = ((1, 0), (-1, 0), (0, 1), (0, -1))  # 四方向 offsets\n    island_count = 0  # 岛屿数 island count\n\n    def flood_fill(r: int, c: int) -> None:\n        grid[r][c] = '2'\n        for row_offset, column_offset in directions:\n            next_row = r + row_offset  # 邻居行 neighbor row\n            next_column = c + column_offset  # 邻居列 neighbor column\n            if (0 <= next_row < row_count\n                    and 0 <= next_column < column_count\n                    and grid[next_row][next_column] == '1'):\n                flood_fill(next_row, next_column)\n\n    for r in range(row_count):\n        for c in range(column_count):\n            if grid[r][c] == '1':\n                island_count += 1\n                flood_fill(r, c)\n    return island_count\n\n\n# ===== Follow-up 1：网格太大，递归爆栈，改用 BFS =====\n# 复杂度：时间 O(N)，每格最多入队一次；空间 O(N)，最坏队列存 O(N) 个格子。\n# N=m*n 为网格格子数；与 DFS 同为线性时间，用队列替换递归栈，避免递归深度限制。\ndef num_islands_bfs(grid: list[list[str]]) -> int:\n    \"\"\"使用队列统计岛屿，同样会修改输入网格。\"\"\"\n    if not grid or not grid[0]:\n        return 0\n\n    row_count = len(grid)  # 行数 row count\n    column_count = len(grid[0])  # 列数 column count\n    directions = ((1, 0), (-1, 0), (0, 1), (0, -1))  # 四方向 offsets\n    island_count = 0  # 岛屿数 island count\n\n    for r in range(row_count):\n        for c in range(column_count):\n            if grid[r][c] == '1':\n                island_count += 1\n                # 🔴 改动1：用显式队列代替递归调用，避免调用栈溢出。\n                pending_cells = deque([(r, c)])  # 待处理格子 BFS queue\n                # 🔴 改动2：起点入队时标记，防止相邻格子再次把它入队。\n                grid[r][c] = '2'\n                # 🔴 改动3：循环出队处理整座岛，替代 flood_fill 的递归展开。\n                while pending_cells:\n                    current_row, current_column = pending_cells.popleft()\n                    for row_offset, column_offset in directions:\n                        next_row = current_row + row_offset  # 邻居行 neighbor row\n                        next_column = current_column + column_offset  # 邻居列 neighbor column\n                        if (0 <= next_row < row_count\n                                and 0 <= next_column < column_count\n                                and grid[next_row][next_column] == '1'):\n                            # 🔴 改动4：邻居入队前就标记，保证每格最多入队一次。\n                            grid[next_row][next_column] = '2'\n                            # 🔴 改动5：邻居交给队列后续处理，替代递归调用。\n                            pending_cells.append((next_row, next_column))\n    return island_count\n\n\n# ===== Follow-up 2：陆地逐个加入，用并查集维护连通块 =====\n# 复杂度：期望时间 O(L*α(K+1))，每次最多四次按大小合并和路径压缩；空间 O(K+L)。\n# L 为添加次数，K 为不同陆地数，α 为反阿克曼函数；字典存 K 个点，输出存 L 个答案。\n# 对比：每次重新扫描需 O(L*N)，并查集无需重复遍历已有陆地；N=m*n。\n# 输入和状态均已改变，因此这里保留四方向邻接规则，替换静态扫描流程。\ndef num_islands2(m: int, n: int, positions: list[list[int]]) -> list[int]:\n    \"\"\"从 m 行 n 列的全水网格开始，返回每次添加后的岛屿数。\"\"\"\n    # 🔴 改动1：只存已加入的陆地及其父节点，避免分配整个巨大网格。\n    parent = {}  # 父节点映射 parent map，键和值均为 (row, column)\n    # 🔴 改动2：记录根的集合大小，合并时把小树挂到大树上。\n    component_size = {}  # 连通块大小 component sizes\n    results = []  # 每次添加后的答案 results\n    island_count = 0  # 当前岛屿数 current island count\n    directions = ((1, 0), (-1, 0), (0, 1), (0, -1))  # 四方向 offsets\n\n    # 🔴 改动3：迭代查根并压缩路径，以连通性查询替代整岛遍历。\n    def find_root(cell: tuple[int, int]) -> tuple[int, int]:\n        while parent[cell] != cell:\n            parent[cell] = parent[parent[cell]]\n            cell = parent[cell]\n        return cell\n\n    # 🔴 改动4：只在两个不同连通块之间合并，返回是否真正减少了岛屿数。\n    def union(first_cell: tuple[int, int], second_cell: tuple[int, int]) -> bool:\n        first_root = find_root(first_cell)  # 第一个根 first root\n        second_root = find_root(second_cell)  # 第二个根 second root\n        if first_root == second_root:\n            return False\n        if component_size[first_root] < component_size[second_root]:\n            first_root, second_root = second_root, first_root\n        parent[second_root] = first_root\n        component_size[first_root] += component_size[second_root]\n        return True\n\n    # 🔴 改动5：按添加顺序处理，不再反复扫描整个网格。\n    for r, c in positions:\n        cell = (r, c)  # 本次添加坐标 new land cell\n        # 🔴 改动6：重复添加直接记录现有答案，不能重复增加岛屿数。\n        if cell in parent:\n            results.append(island_count)\n            continue\n        parent[cell] = cell\n        component_size[cell] = 1\n        island_count += 1\n        for row_offset, column_offset in directions:\n            next_row = r + row_offset  # 邻居行 neighbor row\n            next_column = c + column_offset  # 邻居列 neighbor column\n            neighbor = (next_row, next_column)  # 邻居坐标 neighbor cell\n            if (0 <= next_row < m and 0 <= next_column < n\n                    and neighbor in parent):\n                # 🔴 改动7：只有成功合并才减一，防止同一个邻岛被重复扣减。\n                if union(cell, neighbor):\n                    island_count -= 1\n        results.append(island_count)\n    return results\n\n\n# ===== 常见追问：网格放不下内存 =====\n# 按行读取，只保留上一行和当前行的连通标签；合并相邻标签，结算不再活跃的岛。\n# 回收已离开扫描前沿的标签，工作内存可控制在 O(n)，n 为列数。\n# ===== 常见追问：多线程 =====\n# 把网格切成横带，各线程独立标记并计数；给各带的连通块分配唯一标签。\n# 再合并边界行相邻陆地所属的标签，总岛屿数减去成功合并次数。\n# BFS 在任意障碍网格中的队列不能一概保证 O(min(m,n))，这里采用 O(N) 上界。\n\n\nif __name__ == '__main__':\n    # 初始化输入 init input：每次调用都复制，避免原地标记影响其他测试。\n    sample_grid = [list(row) for row in ('11000', '11000', '00100', '00011')]\n\n    # 测试用例 test cases：空、边界、全水、全陆地、对角线、多个岛。\n    for solver in (num_islands, num_islands_bfs):\n        assert solver([row[:] for row in sample_grid]) == 3\n        assert solver([]) == 0\n        assert solver([[]]) == 0\n        assert solver([list('0')]) == 0\n        assert solver([list('1')]) == 1\n        assert solver([list('000'), list('000')]) == 0\n        assert solver([list('111'), list('111')]) == 1\n        assert solver([list('10'), list('01')]) == 2\n        assert solver([list('10101')]) == 3\n\n    # 长岛 long island：BFS 不依赖递归深度。\n    assert num_islands_bfs([list('1' * 5000)]) == 1\n    assert num_islands2(3, 3, [[0, 0], [0, 1], [1, 2], [2, 1], [1, 1]]) == [1, 1, 2, 3, 1]\n    assert num_islands2(1, 1, [[0, 0], [0, 0]]) == [1, 1]\n    assert num_islands2(0, 0, []) == []\n    assert num_islands2(2, 2, [[0, 0], [0, 1], [1, 0], [1, 1]]) == [1, 1, 1, 1]\n\n    # 小网格穷举 exhaustive check：并查集每一步与重新 BFS 的答案一致。\n    from itertools import permutations\n\n    all_cells = [(r, c) for r in range(2) for c in range(3)]\n    for additions in permutations(all_cells):\n        reference_grid = [['0'] * 3 for _ in range(2)]  # 暴力网格 reference grid\n        expected_counts = []  # 暴力答案 reference counts\n        for r, c in additions:\n            reference_grid[r][c] = '1'\n            expected_counts.append(num_islands_bfs([row[:] for row in reference_grid]))\n        assert num_islands2(2, 3, [list(cell) for cell in additions]) == expected_counts\n        assert num_islands([row[:] for row in reference_grid]) == expected_counts[-1]\n    print('ok')\n"};
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const SRC = D.code, LINES = SRC.split('\n');
+const HLL = pyHL(SRC);
+const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { RED.add(i); if (/^\s*#/.test(l) && i + 1 < LINES.length && LINES[i + 1].trim()) RED.add(i + 1); } });
+
+/* ---------- 静态部分 ---------- */
+$('lead').innerHTML = D.lead;
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+$('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
+$('whyT').textContent = D.why.title;
+$('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('whyB').innerHTML = D.why.boxes.map(b => '<div class="box ' + (b.win ? 'win' : 'lose') + '"><span class="tag">' + esc(b.tag) + '</span><h3>' + b.title + '</h3><ol>' + b.items.map(x => '<li>' + x + '</li>').join('') + '</ol></div>').join('');
+
+/* 规模滑块：rows 的 expr 是参数的 JS 表达式 */
+const S = D.scale;
+$('scT').textContent = S.title;
+$('scI').innerHTML = (S.intro || []).map(p => '<p>' + p + '</p>').join('');
+const fmt = n => n >= 1e12 ? (n / 1e12).toFixed(1) + ' 万亿' : n >= 1e8 ? (n / 1e8).toFixed(1) + ' 亿' : n >= 1e4 ? (n / 1e4).toFixed(1) + ' 万' : (Math.round(n * 10) / 10).toString();
+$('scS').innerHTML = S.params.map(p => '<div class="sl"><label for="sp_' + p.id + '">' + esc(p.label) + '</label><input id="sp_' + p.id + '" type="range" min="' + p.min + '" max="' + p.max + '" step="' + (p.step || (p.log ? 0.1 : 1)) + '" value="' + p.val + '"><span class="big" id="spv_' + p.id + '"></span></div>').join('');
+const exprs = S.groups.map(g => g.rows.map(r => new Function(...S.params.map(p => p.id), 'const lg=x=>Math.max(1,Math.log2(Math.max(1,x)));return (' + r[1] + ');')));
+function scaleDraw() {
+  const vals = S.params.map(p => { const raw = +$('sp_' + p.id).value; let v = p.log ? Math.round(10 ** raw) : raw; if (p.min_of) v = Math.min(v, vals_tmp[p.min_of] ?? v); vals_tmp[p.id] = v; return v; });
+  S.params.forEach((p, i) => $('spv_' + p.id).textContent = fmt(vals[i]));
+  $('scB').innerHTML = S.groups.map((g, gi) => {
+    const v = g.rows.map((r, ri) => Math.max(0, exprs[gi][ri](...vals))); const mx = Math.max(...v, 1e-9);
+    return '<div class="bars"><h3>' + esc(g.title) + '</h3>' + g.rows.map((r, ri) => '<div class="row"><span>' + esc(r[0]) + '</span><div class="bar ' + (r[2] || '') + '" style="width:' + Math.max(1.5, v[ri] / mx * 100) + '%"></div><span class="v">' + fmt(v[ri]) + esc(g.unit || '') + '</span></div>').join('') + '</div>';
+  }).join('');
+}
+const vals_tmp = {};
+S.params.forEach(p => $('sp_' + p.id).oninput = scaleDraw); scaleDraw();
+$('scN').textContent = S.note || '';
+
+$('opT').textContent = D.ops.title;
+$('opI').innerHTML = (D.ops.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('opH').innerHTML = '<tr>' + D.ops.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>';
+$('opR').innerHTML = D.ops.rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + c + '</b>' : D.ops.code_col === i ? '<code>' + esc(c) + '</code>' : D.ops.cost_col === i ? '<span class="big">' + c + '</span>' : c) + '</td>').join('') + '</tr>').join('');
+
+/* 解法对比：解析代码里的「===== 解法对比 =====」注释 */
+{
+  const a = LINES.findIndex(l => /^# =+ 解法对比/.test(l)); const out = [];
+  if (a >= 0) {
+    let cur = null;
+    for (let i = a + 1; i < LINES.length && LINES[i].startsWith('#') && !/^# =+/.test(LINES[i]); i++) {
+      const l = LINES[i].replace(/^#\s?/, '');
+      if (/^- /.test(l)) { cur = l.slice(2); out.push(cur); } else if (cur !== null) out[out.length - 1] += ' ' + l.trim();
+    }
+  }
+  const KW = /(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/g;
+  const rows = out.map(t => {
+    const ci = t.search(/[：:]/); const name = ci >= 0 ? t.slice(0, ci) : t; const body = ci >= 0 ? t.slice(ci + 1) : '';
+    const fk = body.search(/(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/);
+    const head = (fk >= 0 ? body.slice(0, fk) : body).replace(/[|；;。，,\s]+$/, '');
+    const parts = {}; let m; const re = new RegExp(KW.source, 'g'); const idx = [];
+    while ((m = re.exec(body))) idx.push([m.index, m[1], m.index + m[0].length]);
+    idx.forEach(([i, k, j], n) => { const v = body.slice(j, n + 1 < idx.length ? idx[n + 1][0] : body.length).replace(/[|；;。，,\s]+$/, '').trim(); const key = k === '优势' ? 'a' : k === '劣势' ? 'd' : 'w'; parts[key] = parts[key] ? parts[key] + '；' + v : v; });
+    const spm = head.match(/(额外|辅助)?空间/); const sp = spm ? spm.index : -1;   // 「额外空间」整个算空间列的标签，别把「额外」留在时间列
+    let tm = (sp >= 0 ? head.slice(0, sp) : head).replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim();
+    let spc = sp >= 0 ? head.slice(sp + spm[0].length).replace(/^[\s：:]+/, '').trim() : '';
+    const both = head.match(/时间\s*[\/、和]\s*空间(?:均为|都是|均)?\s*(O\([^)]*\))/);   // 「初始化时间/空间 O(S)，抽样 O(1)」：两列共用 O(S)
+    if (both) { tm = head.replace(both[0], " " + both[1]).replace(/\s+/g, " ").replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim(); spc = both[1]; }
+    if (!parts.w && parts.d) { let k = parts.d.search(/\s*\|\s*/); if (k < 0) k = parts.d.search(/[；;，,]\s*(?=适合|适用|选用)/); if (k >= 0) { parts.w = parts.d.slice(k).replace(/^[\s|；;，,]+/, ''); parts.d = parts.d.slice(0, k).trim(); } }
+    if (!parts.w && parts.a) { const k = parts.a.search(/[；;]\s*(?=适合|适用)/); if (k >= 0) { parts.w = parts.a.slice(k + 1).trim(); parts.a = parts.a.slice(0, k).trim(); } }
+    parts.w = (parts.w || '').replace(/^(适合|适用|选用)(?:于|在)?[：:]?\s*/, '')   // 「适用于…」要连「于」一起去掉.replace(/[|。\s]+$/, '');
+    return [name, tm, spc, parts.a || '', parts.d || '', parts.w || ''];
+  });
+  $('cmpR').innerHTML = rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + esc(c) + '</b>' : i < 3 ? '<span class="big">' + esc(c) + '</span>' : esc(c)) + '</td>').join('') + '</tr>').join('');
+  $('cmpN').innerHTML = D.cmp_note || '';
+}
+
+$('extra').innerHTML = (D.extra || []).map((x, i) => '<section class="band" id="' + x.id + '"' + (i % 2 ? '' : ' style="background:var(--skyp)"') + '><div class="wrap"><h2>' + esc(x.title) + '</h2><div class="extra">' + x.html + '</div></div></section>').join('');
+$('umlB').innerHTML = D.uml.map((u, i) => '<div><h3>' + esc(u.title) + '</h3><div class="mermaid" id="m' + i + '">' + esc(u.src) + '</div></div>').join('');
+$('full').innerHTML = HLL.map((h, i) => RED.has(i) ? '<span class="red">' + h + '\n</span>' : h + '\n').join('');
+const copyTo = (id, text, label) => { $(id).onclick = async () => { try { await navigator.clipboard.writeText(text); $(id).textContent = '已复制'; setTimeout(() => $(id).textContent = label, 1500); } catch (e) { $(id).textContent = '复制失败，请手动选中'; } }; };
+copyTo('copy', SRC, '复制代码'); copyTo('copymd', '```python\n' + SRC + '\n```\n', '复制 Markdown');
+
+/* ---------- 代码面板：显示当前行所在的顶层函数/类 ---------- */
+const blocks = [];
+for (let i = 0; i < LINES.length; i++) {
+  if (/^(def |class |async def |@)/.test(LINES[i]) && !(i > 0 && /^@/.test(LINES[i - 1]))) {
+    let j = i + 1; while (j < LINES.length && (LINES[j] === '' || /^\s/.test(LINES[j]) || /^@/.test(LINES[j - 1]) && /^(def|class)/.test(LINES[j]))) j++;
+    while (j > i + 1 && LINES[j - 1] === '') j--;
+    blocks.push([i, j]);
+  }
+}
+let shown = null;
+function showCode(line) {
+  const idx = line - 1; let b = blocks.find(([s, e]) => idx >= s && idx < e);
+  if (!b) b = [Math.max(0, idx - 12), Math.min(LINES.length, idx + 13)];
+  const key = b.join(',');
+  if (shown !== key) {
+    shown = key;
+    $('code').innerHTML = LINES.slice(b[0], b[1]).map((l, k) => {
+      const n = b[0] + k; const body = HLL[n];
+      return '<span class="ln' + (RED.has(n) ? ' red' : '') + '" data-n="' + (n + 1) + '">' + (body || ' ') + '</span>';
+    }).join('');
+    const hd = LINES.slice(b[0], b[1]).find(l => /^(?:async )?(?:def|class) /.test(l)) || ''; const m = hd.match(/^(?:async )?(?:def|class) (\w+)/); $('fn').textContent = m ? (hd.startsWith('class') ? 'class ' : 'def ') + m[1] + '  ·  第 ' + (b[0] + 1) + '–' + b[1] + ' 行' : '第 ' + (b[0] + 1) + '–' + b[1] + ' 行';
+  }
+  document.querySelectorAll('.codep .ln').forEach(el => el.classList.toggle('hl', +el.dataset.n === line));
+  const hl = document.querySelector('.codep .ln.hl'); if (hl) { const pre = $('code'); pre.scrollTop = Math.max(0, hl.offsetTop - pre.clientHeight / 2); }
+}
+
+/* ---------- 视图渲染器 ---------- */
+const cls = (v, k) => (v.marks && v.marks[k]) || '';
+const hasHi = (v, k) => (v.hi || []).some(h => String(h) === String(k));
+const R = {
+  array(v) {
+    const ptr = {}; for (const [n, i] of Object.entries(v.ptrs || {})) { if (Array.isArray(i)) (ptr[n] = ptr[n] || []).push(...i); else if (i !== null && i !== undefined) (ptr[i] = ptr[i] || []).push(n); }
+    return '<div class="arr">' + v.items.map((x, i) => '<div class="c ' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '"><span class="i">' + esc(v.labels ? v.labels[i] : i) + '</span><div class="v">' + esc(x) + '</div><span class="p">' + esc((ptr[i] || []).join(' ')) + '</span></div>').join('') + (v.items.length ? '' : '<span class="note">空</span>') + '</div>';
+  },
+  grid(v) {
+    const rl = v.rowlab, cl = v.collab;
+    return '<div class="scroll"><table class="grid">' + (cl ? '<tr>' + (rl ? '<th></th>' : '') + cl.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + v.cells.map((row, r) => '<tr>' + (rl ? '<th>' + esc(rl[r]) + '</th>' : '') + row.map((x, c) => '<td><div class="' + cls(v, r + ',' + c) + (hasHi(v, r + ',' + c) ? ' hi' : '') + '">' + esc(x) + '</div></td>').join('') + '</tr>').join('') + '</table></div>';
+  },
+  list(v) {
+    return '<div class="lst' + (v.vertical ? ' vert' : '') + '">' + (v.items.length ? v.items.map((x, i) => '<span class="' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '">' + esc(x) + '</span>').join('') : '<span class="dim">空</span>') + '</div>';
+  },
+  kv(v) {
+    return '<div class="scroll"><table class="kv">' + (v.cols ? '<tr>' + v.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + (v.rows.length ? v.rows.map(r => '<tr class="' + cls(v, r[0]) + (hasHi(v, r[0]) ? ' cur' : '') + '">' + r.map(c => '<td>' + esc(c) + '</td>').join('') + '</tr>').join('') : '<tr><td class="note">空</td></tr>') + '</table></div>';
+  },
+  intervals(v) {
+    const lo = v.lo, hi = v.hi_x, span = Math.max(1e-9, hi - lo), x = t => (t - lo) / span * 100;
+    const rows = {}; v.bars.forEach(b => (rows[b.row ?? b.label] = rows[b.row ?? b.label] || []).push(b));
+    return '<div class="ivs">' + Object.entries(rows).map(([r, bs]) => '<div class="row"><span>' + esc(r) + '</span><div class="lane">' + bs.map(b => '<div class="b ' + (b.cls || '') + '" style="left:' + x(b.s) + '%;width:' + Math.max(1, x(b.e) - x(b.s)) + '%" title="' + esc(b.s + '–' + b.e) + '">' + esc(b.text ?? (b.s + '–' + b.e)) + '</div>').join('') + (v.cursor !== undefined && v.cursor !== null ? '<div class="cursor" style="left:' + x(v.cursor) + '%"></div>' : '') + '</div></div>').join('') + '<div class="axis"><span>' + esc(lo) + '</span><span>' + esc(hi) + '</span></div></div>';
+  },
+  text(v) { return '<div class="txt">' + v.html + '</div>'; },
+  heap(v) { return svgTree(v.items.map((it, i) => ({id: i, label: Array.isArray(it) ? it[0] : it, sub: Array.isArray(it) ? it[1] : '', parent: i ? (i - 1) >> 1 : null})), v, true); },
+  tree(v) { return svgTree(v.nodes, v, false); },
+  graph(v) {
+    const W = 460, H = v.height || 300, n = v.nodes.length, P = {};
+    v.nodes.forEach((nd, i) => { const a = 2 * Math.PI * i / Math.max(1, n) - Math.PI / 2; P[nd.id] = [(nd.x ?? (.5 + .4 * Math.cos(a))) * (W - 70) + 35, (nd.y ?? (.5 + .4 * Math.sin(a))) * (H - 70) + 35]; });
+    let s = '<defs><marker id="ar" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--mute)"/></marker><marker id="arh" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--coral)"/></marker></defs>';
+    for (const e of v.edges) {
+      const [a, b] = [P[e.a], P[e.b]]; if (!a || !b) continue; const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1, r = 22;
+      const x1 = a[0] + dx / L * r, y1 = a[1] + dy / L * r, x2 = b[0] - dx / L * r, y2 = b[1] - dy / L * r;
+      const col = e.cls === 'hi' || e.cls === 'cur' ? 'var(--coral)' : e.cls === 'ok' ? 'var(--good)' : e.cls === 'dim' ? 'var(--line)' : e.cls === 'bad' ? 'var(--coral)' : 'var(--mute)';
+      s += '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" stroke="' + col + '" stroke-width="' + (e.cls && e.cls !== 'dim' ? 4 : 2) + '"' + (e.cls === 'bad' ? ' stroke-dasharray="6 5"' : '') + (v.directed ? ' marker-end="url(#' + (e.cls === 'hi' || e.cls === 'cur' ? 'arh' : 'ar') + ')"' : '') + '/>';
+      if (e.label !== undefined && e.label !== '') s += '<text x="' + ((x1 + x2) / 2 + 4) + '" y="' + ((y1 + y2) / 2 - 4) + '" font-size="12" fill="var(--ink)">' + esc(e.label) + '</text>';
+    }
+    for (const nd of v.nodes) s += node(P[nd.id][0], P[nd.id][1], nd.label ?? nd.id, nd.sub, cls(v, nd.id), hasHi(v, nd.id), 22);
+    return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="图">' + s + '</svg>';
+  },
+};
+function node(x, y, label, sub, c, h, r) {
+  const fill = {cur: 'var(--sun)', ok: 'var(--good)', bad: 'var(--coral)', done: 'var(--sky)', sel: '#a78bfa', dim: 'var(--card)'}[c] || 'var(--card)';
+  const ink = c === 'done' || c === 'ok' || c === 'bad' ? '#fff' : c === 'cur' || c === 'sel' ? '#14142b' : 'var(--ink)';
+  let s = '<circle cx="' + x + '" cy="' + y + '" r="' + r + '" fill="' + fill + '" stroke="' + (h ? 'var(--coral)' : 'var(--line)') + '" stroke-width="' + (h ? 5 : 2) + '"' + (c === 'dim' ? ' opacity=".45"' : '') + '/>';
+  s += '<text x="' + x + '" y="' + (y + (sub !== undefined && sub !== '' ? -2 : 5)) + '" text-anchor="middle" font-size="' + (String(label).length > 4 ? 11 : 15) + '" font-weight="600" fill="' + ink + '">' + esc(String(label).slice(0, 9)) + '</text>';
+  if (sub !== undefined && sub !== '') s += '<text x="' + x + '" y="' + (y + 13) + '" text-anchor="middle" font-size="10" fill="' + ink + '">' + esc(String(sub).slice(0, 10)) + '</text>';
+  return s;
+}
+function svgTree(nodes, v, isHeap) {
+  if (!nodes.length) return '<p class="note">空</p>';
+  const kids = {}, byId = {}; let root = null;
+  nodes.forEach(n => { byId[n.id] = n; if (n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))) root = root ?? n.id; else (kids[n.parent] = kids[n.parent] || []).push(n.id); });
+  const roots = nodes.filter(n => n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))).map(n => n.id);
+  const pos = {}; let leaf = 0, maxd = 0;
+  const lay = (id, d) => { maxd = Math.max(maxd, d); const ks = kids[id] || []; if (!ks.length) { pos[id] = [leaf++, d]; return; } ks.forEach(k => lay(k, d + 1)); pos[id] = [(pos[ks[0]][0] + pos[ks[ks.length - 1]][0]) / 2, d]; };
+  roots.forEach(r => lay(r, 0));
+  const W = 460, rowH = 74, H = (maxd + 1) * rowH + 30, r = 24, X = i => (i + .5) / Math.max(1, leaf) * W, Y = d => 40 + d * rowH;
+  let s = '';
+  nodes.forEach(n => { if (pos[n.parent] && pos[n.id]) s += '<line x1="' + X(pos[n.parent][0]) + '" y1="' + Y(pos[n.parent][1]) + '" x2="' + X(pos[n.id][0]) + '" y2="' + Y(pos[n.id][1]) + '" stroke="var(--line)" stroke-width="3"/>'; });
+  nodes.forEach(n => { const [i, d] = pos[n.id]; s += node(X(i), Y(d), n.label ?? n.id, n.sub, cls(v, n.id), hasHi(v, n.id), r); if (isHeap) s += '<text x="' + (X(i) + r + 2) + '" y="' + (Y(d) - r + 4) + '" font-size="10" fill="var(--mute)">[' + n.id + ']</text>'; });
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="树">' + s + '</svg>';
+}
+
+/* ---------- 先把题目读懂：白话 + 样例输入输出图 + 易读错的规则 + 先问清 ---------- */
+const U = D.understand;
+const drawViews = vs => Object.entries(vs || {}).map(([lab, v]) => '<div class="lab">' + esc(lab) + '</div><div class="vw">' + (typeof v === 'string' ? '<p>' + v + '</p>' : R[v.type](v)) + '</div>').join('');
+if (U) {
+  let h = '<h2>先把题目读懂</h2>' + (U.plain || []).map(p => '<p>' + p + '</p>').join('');
+  (U.examples || []).forEach(ex => {
+    h += '<h3>' + esc(ex.name || '样例') + '</h3><div class="io"><div class="side"><h4>输入</h4>' + drawViews(ex.input) + '</div><div class="arrow" aria-hidden="true">→</div><div class="side"><h4>输出</h4>' + drawViews(ex.output) + '</div></div>' + (ex.why ? '<div class="why">' + ex.why + '</div>' : '');
+  });
+  const I = U.idea || {}; const ol = xs => '<ol>' + xs.map(x => '<li>' + x + '</li>').join('') + '</ol>';
+  if (I.signals || I.derive) h += '<h3>怎么想到这个算法</h3>' + (I.signals ? '<p><b>题目里的信号：</b></p>' + ol(I.signals) : '') + (I.derive ? '<p><b>从手算一步步推到算法：</b></p>' + ol(I.derive) : '');
+  if (I.why) h += '<h3>为什么这个算法能解这道题</h3>' + ol(I.why);
+  if (I.not) h += '<h3>直觉做法为什么不行</h3>' + ol(I.not);
+  if (U.rules && U.rules.length) h += '<h3>容易读错的规则</h3><table class="rules">' + U.rules.map(r => '<tr><td>' + r.rule + '</td><td>' + (r.eg || '') + '</td></tr>').join('') + '</table>';
+  if (U.ask && U.ask.length) h += '<h3>开写前先问清</h3><ol>' + U.ask.map(a => '<li>' + a + '</li>').join('') + '</ol>';
+  h += '<p class="note">下面第一个动画「' + esc((D.scenes.find(s => s.kind === 'read') || {}).name || '读题') + '」不跑代码，像人一样把样例手算一遍；后面的动画才跑真实代码。</p>';
+  $('und').innerHTML = h; $('und').hidden = false;
+  $('card').innerHTML = U.card || ((U.plain || []).map(p => '<p>' + p + '</p>').join(''));
+}
+
+/* ---------- 动画 ---------- */
+let SC = 0, step = -1, timer = null;
+$('scenes').innerHTML = D.scenes.length > 1 ? D.scenes.map((s, i) => '<button data-i="' + i + '" aria-pressed="' + (i === 0) + '">' + esc(s.name) + '</button>').join('') : '';
+$('scenes').onclick = e => { const b = e.target.closest('button'); if (!b) return; stop(); SC = +b.dataset.i; step = -1; document.querySelectorAll('#scenes button').forEach(x => x.setAttribute('aria-pressed', x === b)); build(); render(); };
+function build() {
+  const sc = D.scenes[SC];
+  $('views').className = 'views' + (sc.panels.length > 1 && sc.panels.every(p => !p.wide) && sc.panels.length % 2 === 0 ? ' two-col' : '');
+  $('views').innerHTML = sc.panels.map(p => '<div class="panel' + (p.wide ? ' wide' : '') + '"><h3>' + esc(p.title) + '</h3><div class="vw" id="v_' + p.id + '"></div>' + (p.note ? '<div class="note">' + esc(p.note) + '</div>' : '') + '</div>').join('');
+  shown = null;
+}
+function render() {
+  const sc = D.scenes[SC], F = sc.frames, st = step < 0 ? sc.start || F[0] : F[step];
+  for (const p of sc.panels) { const v = st.views[p.id]; $('v_' + p.id).innerHTML = v ? R[v.type || p.type](v) : '<p class="note">（这一步没用到）</p>'; }
+  const rd = sc.kind === 'read';
+  $('code').hidden = rd; $('card').hidden = !rd; $('codeT').textContent = rd ? '题目卡（读题，不跑代码）' : '正在执行哪一行';
+  if (rd) { $('fn').textContent = '照题意手算样例'; shown = null; } else showCode(st.line);
+  $('say').innerHTML = step < 0 ? (sc.intro || '点「下一步」开始。') : st.say;
+  $('stats').innerHTML = Object.entries(st.stats || {}).map(([k, v]) => '<span>' + esc(k) + ' <b>' + esc(v) + '</b></span>').join('');
+  $('bar').style.width = ((step + 1) / F.length * 100) + '%';
+}
+const go = d => { step = Math.max(-1, Math.min(D.scenes[SC].frames.length - 1, step + d)); render(); if (step === D.scenes[SC].frames.length - 1) stop(); };
+const stop = () => { clearInterval(timer); timer = null; $('play').textContent = '自动播放'; };
+$('next').onclick = () => go(1); $('prev').onclick = () => go(-1);
+$('reset').onclick = () => { stop(); step = -1; render(); };
+$('play').onclick = () => { if (timer) return stop(); if (step === D.scenes[SC].frames.length - 1) step = -1; $('play').textContent = '暂停'; timer = setInterval(() => go(1), +$('speed').value); };
+$('speed').onchange = () => { if (timer) { stop(); $('play').click(); } };
+document.addEventListener('keydown', e => { if (e.target.closest('input,select')) return; if (e.key === 'ArrowRight') go(1); if (e.key === 'ArrowLeft') go(-1); });
+build(); render();
+window.__viz = {scenes: D.scenes.length, frames: D.scenes.map(s => s.frames.length), go, pick: i => $('scenes').querySelectorAll('button')[i]?.click()};
+
+try { mermaid.initialize({startOnLoad: false, theme: matchMedia('(prefers-color-scheme: dark)').matches || document.documentElement.dataset.theme === 'dark' ? 'dark' : 'default'}); mermaid.run({nodes: document.querySelectorAll('.mermaid')}); } catch (e) {}
+}
+</script>
+</body>
+</html>

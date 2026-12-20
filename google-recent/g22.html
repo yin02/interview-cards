@@ -1,0 +1,532 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 22 题 · 树上所有点的距离和（换根 DP）</title>
+<meta name="claude:search" content="一个讲解树中距离之和（Sum of Distances in Tree，LC 834，换根 DP / re-rooting）的交互动画页：先用 BFS 把 0 当根定父子和顺序，再逆序把子树大小和子树内距离和并到父亲，最后正序用 answer[child] = answer[parent] + n − 2·size[child] 换根。页面对比每点 BFS、递归换根、迭代换根的时间空间，讲清为什么逆序算子树、正序换根，为什么不用递归，有规模滑块、操作代价表、流程图和类图、完整 Python 代码。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=ZCOOL+KuaiLe&family=Noto+Sans+SC:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0e1020);--ink:light-dark(#14142b,#f1f1fa);--mute:light-dark(#5b5b78,#a9a9c4);
+--sky:light-dark(#2b6fff,#4d86ff);--skyp:light-dark(#e8efff,#161c3a);--coral:light-dark(#ff4f6d,#ff6b85);--sun:#ffc93c;
+--card:light-dark(#f6f7fb,#171a30);--line:light-dark(#dcdff0,#2a2e4c);--good:light-dark(#0f9d6b,#34d399);--code:light-dark(#0f1226,#0a0c1a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Noto Sans SC",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"ZCOOL KuaiLe","Noto Sans SC",sans-serif;font-weight:400;line-height:1.1;margin:0 0 .4em}
+h1{font-size:clamp(32px,5vw,50px)}h2{font-size:clamp(26px,3.4vw,38px)}h3{font-size:22px}
+p{margin:.3em 0 .8em;max-width:70ch}
+.band{padding-block:clamp(28px,4vw,60px);padding-inline:max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.hero{background:var(--sky);color:#fff}
+.hero p{color:#eaf0ff;font-size:17px}
+.hero b{color:var(--sun)}
+pre,.scroll{overflow-x:auto}
+code,pre{font-family:"JetBrains Mono",ui-monospace,monospace}
+nav.scroll{display:flex;gap:8px;flex-wrap:nowrap;margin-top:14px}
+nav.scroll a{flex:none;color:#fff;background:rgba(255,255,255,.16);padding:8px 14px;border-radius:999px;text-decoration:none;font-size:14px}
+/* stage */
+.stage{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.25fr) minmax(0,1.15fr);gap:14px;margin-top:18px}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.codep{grid-column:1/-1}}
+@media(max-width:640px){.stage{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.panel h3{font-size:19px;margin-bottom:8px}
+.tree div{display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:8px;font-size:14px;transition:background .25s}
+.tree .sz{margin-left:auto;font:600 13px "JetBrains Mono",monospace;padding:1px 7px;border-radius:999px;background:var(--card)}
+.tree .cur{background:var(--sun);color:#14142b}
+.tree .inheap .sz{background:var(--sky);color:#fff}
+.tree .gone{opacity:.45;text-decoration:line-through}
+.tree .queued{outline:2px dashed var(--sky)}
+.q{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;min-height:30px}
+.q span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:2px 8px}
+.qlab{font-size:13px;color:var(--mute);margin-top:10px}
+svg text{font-family:"JetBrains Mono",monospace}
+#heap{width:100%;height:300px;display:block}
+.incoming{display:flex;align-items:center;gap:10px;min-height:46px;font-size:15px}
+.chip{font:600 14px "JetBrains Mono",monospace;padding:6px 12px;border-radius:12px;background:var(--coral);color:#fff}
+.chip.ok{background:var(--good)}.chip.no{background:var(--mute)}
+.codep pre{margin:0;background:var(--code);color:#dfe3ff;border-radius:12px;padding:10px 0;font-size:12.5px;line-height:1.55;max-height:430px}
+.codep .ln{display:block;padding:0 12px;white-space:pre}
+.codep .ln.hl{background:rgba(255,201,60,.28);box-shadow:inset 4px 0 0 var(--sun)}
+.codep .cm{color:#8f97c9}
+.say{grid-column:1/-1;display:grid;grid-template-columns:auto minmax(0,1fr);gap:14px;align-items:center}
+.bubble{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px 18px;font-size:17px;position:relative;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.bubble:before{content:"";position:absolute;left:-12px;top:22px;border:8px solid transparent;border-right:12px solid var(--bg)}
+.ctl{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button,select{font:600 16px "Noto Sans SC",sans-serif;min-height:44px;padding:0 18px;border-radius:12px;border:0;background:#fff;color:#14142b;cursor:pointer}
+button.main{background:var(--sun)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--sun);outline-offset:2px}
+.stats{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}
+.stats span{background:rgba(255,255,255,.16);padding:6px 12px;border-radius:10px;font-size:14px}
+.stats b{font:600 16px "JetBrains Mono",monospace;color:var(--sun)}
+.prog{flex:1 1 160px;height:8px;background:rgba(255,255,255,.25);border-radius:9px;overflow:hidden}
+.prog i{display:block;height:100%;background:var(--sun);width:0}
+/* sections */
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}
+@media(max-width:760px){.two{grid-template-columns:minmax(0,1fr)}}
+.box{background:var(--card);border-radius:18px;padding:18px}
+.box.win{box-shadow:inset 0 0 0 3px var(--good)}
+.box.lose{box-shadow:inset 0 0 0 3px var(--coral)}
+.tag{display:inline-block;font-size:13px;font-weight:800;padding:2px 10px;border-radius:999px;color:#fff;background:var(--good);margin-bottom:8px}
+.box.lose .tag{background:var(--coral)}
+ol,ul{padding-left:1.3em;margin:.3em 0}li{margin:.25em 0}
+.bars .row{display:grid;grid-template-columns:7.5em minmax(0,1fr) 9em;gap:10px;align-items:center;margin:8px 0;font-size:15px}
+.bars .bar{height:22px;border-radius:7px;background:var(--sky);transition:width .3s}
+.bars .bar.c{background:var(--coral)}.bars .bar.g{background:var(--good)}
+.bars .v{font:13px "JetBrains Mono",monospace;color:var(--mute);text-align:right}
+.sl{display:grid;grid-template-columns:7.5em minmax(0,1fr) 6em;gap:10px;align-items:center;margin:10px 0}
+input[type=range]{width:100%;accent-color:var(--sky);height:32px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:800}
+td code{font-size:13px;background:var(--card);padding:1px 6px;border-radius:6px}
+.big{font:600 15px "JetBrains Mono",monospace;color:var(--sky)}
+.mermaid{background:var(--card);border-radius:18px;padding:14px;overflow-x:auto}
+.full pre{background:var(--code);color:#dfe3ff;border-radius:14px;padding:16px;font-size:13px;line-height:1.55;max-height:640px}
+.copy{float:right;margin-bottom:8px}
+.note{font-size:13px;color:var(--mute)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:800}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* Python 高亮配色（深色代码底，两种主题都用同一套） */
+pre .kw{color:#c792ea}pre .bi{color:#82aaff}pre .fn{color:#ffcb6b;font-weight:600}pre .ca{color:#89ddff}
+pre .st{color:#c3e88d}pre .nu{color:#f78c6c}pre .dc{color:#f07178}pre .cm{color:#8f97c9;font-style:italic}
+pre .red{display:block;background:rgba(255,80,80,.16);box-shadow:inset 3px 0 #ff5a5a}
+code,pre{font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0}
+.copyrow{display:flex;gap:8px;margin:0 0 10px}
+
+/* ---- 通用视图 ---- */
+.stage{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr)}}
+.views{display:grid;gap:14px;align-content:start}
+.views.two-col{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+@media(max-width:640px){.views.two-col{grid-template-columns:minmax(0,1fr)}}
+.panel.wide{grid-column:1/-1}
+.panel .note{margin-top:6px}
+.vw svg{width:100%;display:block}
+.arr{display:flex;flex-wrap:wrap;gap:6px 4px}
+.arr .c{display:flex;flex-direction:column;align-items:center;min-width:42px}
+.arr .v{min-width:42px;min-height:40px;padding:0 8px;display:grid;place-items:center;border-radius:10px;background:var(--card);border:2px solid var(--line);font:600 15px "JetBrains Mono",monospace;transition:background .2s}
+.arr .i{font:11px "JetBrains Mono",monospace;color:var(--mute)}
+.arr .p{font:600 11px "Noto Sans SC",sans-serif;color:var(--coral);min-height:15px;text-align:center;line-height:1.2}
+.grid{border-collapse:separate;border-spacing:4px;width:auto}
+.grid td,.grid th{padding:0;border:0;text-align:center;font:600 14px "JetBrains Mono",monospace}
+.grid td>div{min-width:38px;height:38px;padding:0 4px;display:grid;place-items:center;border-radius:9px;background:var(--card);border:2px solid var(--line);transition:background .2s}
+.grid th{font:11px "JetBrains Mono",monospace;color:var(--mute);font-weight:400;padding:0 4px}
+.kv{width:100%;font-size:14px}
+.kv td,.kv th{padding:6px 8px}
+.kv td:first-child{font:600 13px "JetBrains Mono",monospace}
+.kv tr.cur td{background:var(--sun);color:#14142b}
+.kv tr.ok td{background:color-mix(in srgb,var(--good) 22%,transparent)}
+.kv tr.bad td{background:color-mix(in srgb,var(--coral) 22%,transparent)}
+.kv tr.dim td{opacity:.45}
+.lst{display:flex;flex-wrap:wrap;gap:6px;min-height:30px}
+.lst span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:3px 9px;border:2px solid transparent}
+.lst.vert{flex-direction:column;align-items:stretch}
+.ivs .row{display:grid;grid-template-columns:6.5em minmax(0,1fr);gap:8px;align-items:center;margin:5px 0;font-size:13px}
+.ivs .lane{position:relative;height:24px;background:var(--card);border-radius:7px}
+.ivs .b{position:absolute;top:2px;bottom:2px;border-radius:6px;background:var(--sky);color:#fff;font:600 11px "JetBrains Mono",monospace;display:grid;place-items:center;overflow:hidden;white-space:nowrap}
+.ivs .cursor{position:absolute;top:-4px;bottom:-4px;width:3px;background:var(--coral);border-radius:2px}
+.ivs .axis{display:flex;justify-content:space-between;font:11px "JetBrains Mono",monospace;color:var(--mute);margin-left:calc(6.5em + 8px)}
+.txt{font-size:15px}
+/* 标记颜色 */
+.cur{--mk:var(--sun)}.ok{--mk:var(--good)}.bad{--mk:var(--coral)}.done{--mk:var(--sky)}.sel{--mk:#a78bfa}
+.arr .cur .v,.arr .ok .v,.arr .bad .v,.arr .done .v,.arr .sel .v,.grid td>div.cur,.grid td>div.ok,.grid td>div.bad,.grid td>div.done,.grid td>div.sel,.lst span.cur,.lst span.ok,.lst span.bad,.lst span.done,.lst span.sel{background:var(--mk);border-color:var(--mk);color:#14142b}
+.arr .done .v,.grid td>div.done,.lst span.done,.ivs .b.done{color:#fff}
+.arr .hi .v,.grid td>div.hi,.lst span.hi{border-color:var(--coral);box-shadow:0 0 0 3px color-mix(in srgb,var(--coral) 35%,transparent)}
+.arr .dim,.grid td>div.dim,.lst span.dim{opacity:.4}
+.ivs .b.ok{background:var(--good)}.ivs .b.bad{background:var(--coral)}.ivs .b.cur{background:var(--sun);color:#14142b}.ivs .b.dim{opacity:.35}.ivs .b.sel{background:#a78bfa}
+.scenes{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.scenes button{background:rgba(255,255,255,.16);color:#fff}
+.scenes button[aria-pressed=true]{background:#fff;color:#14142b}
+.fnname{font:600 12px "JetBrains Mono",monospace;color:var(--mute);margin:-4px 0 6px}
+.extra{max-width:900px}
+.codep pre{position:relative}
+.und{background:var(--bg);color:var(--ink);border-radius:22px;padding:18px 20px;margin:16px 0 18px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.und h2{margin:0 0 8px;font-size:22px}.und h3{margin:16px 0 8px;font-size:17px}
+.und p,.und li{color:var(--ink);font-size:15.5px;line-height:1.7}.und p{margin:4px 0}
+.und .io{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:12px;align-items:center;margin:8px 0}
+.und .io .side{background:var(--card);border-radius:14px;padding:10px 12px;min-width:0}
+.und .io .side h4{margin:0 0 6px;font-size:13px;color:var(--mute);letter-spacing:.04em}
+.und .io .arrow{font-size:28px;font-weight:700;color:var(--sky)}
+.und .io .lab{font-size:12.5px;color:var(--mute);margin:6px 0 2px}
+.und .why{background:color-mix(in srgb,var(--sun) 22%,transparent);border-radius:12px;padding:8px 12px;margin:6px 0 4px}
+.und table.rules{width:100%;border-collapse:collapse;font-size:14.5px}.und table.rules td{border-top:1px solid var(--line);padding:7px 6px;vertical-align:top}
+.und table.rules td:first-child{width:46%;font-weight:600}
+@media(max-width:640px){.und .io{grid-template-columns:minmax(0,1fr)}.und .io .arrow{transform:rotate(90deg);justify-self:center}.und table.rules td{display:block;width:auto!important}}
+.codep .card{background:var(--bg);color:var(--ink);border-radius:12px;padding:12px 14px;font-size:14px;line-height:1.7;max-height:430px;overflow:auto}
+.codep .card p{margin:4px 0;color:var(--ink)}
+.und b,.codep .card b{color:var(--ink);background:color-mix(in srgb,var(--sun) 45%,transparent);padding:0 3px;border-radius:4px}
+td code{overflow-wrap:anywhere;word-break:break-all}
+.kv tr.sel td{background:color-mix(in srgb,#a78bfa 30%,transparent)}
+.kv tr.done td{background:color-mix(in srgb,var(--sky) 25%,transparent)}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<section class="band hero" id="top">
+<div class="wrap">
+<h1 id="h1">第 22 题 · 树上所有点的距离和（换根 DP）</h1>
+<p id="lead"></p>
+<div class="und" id="und" hidden></div>
+<nav class="scroll" id="nav"></nav>
+<div class="scenes" id="scenes"></div>
+<div class="stage" id="stage">
+  <div class="views" id="views"></div>
+  <div class="panel codep">
+    <h3 id="codeT">正在执行哪一行</h3>
+    <div class="fnname" id="fn"></div>
+    <pre id="code"></pre>
+    <div class="card" id="card" hidden></div>
+  </div>
+  <div class="say">
+    <svg width="74" height="84" viewBox="0 0 74 84" aria-hidden="true">
+      <ellipse cx="37" cy="80" rx="22" ry="4" fill="rgba(0,0,0,.18)"/>
+      <path d="M14 70 Q37 46 60 70 Z" fill="#ff4f6d"/>
+      <circle cx="37" cy="36" r="24" fill="#ffe1cf"/>
+      <path d="M13 34 Q14 10 37 9 Q61 10 61 34 Q52 22 37 24 Q22 22 13 34Z" fill="#2a2350"/>
+      <path d="M24 8 L30 0 L37 7 L44 0 L50 8 Z" fill="#ffc93c"/>
+      <circle cx="28" cy="38" r="4.5" fill="#2a2350"/><circle cx="46" cy="38" r="4.5" fill="#2a2350"/>
+      <circle cx="29.5" cy="36.5" r="1.6" fill="#fff"/><circle cx="47.5" cy="36.5" r="1.6" fill="#fff"/>
+      <ellipse cx="22" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/><ellipse cx="52" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/>
+      <path d="M32 48 Q37 52 42 48" stroke="#2a2350" stroke-width="2" fill="none" stroke-linecap="round"/>
+    </svg>
+    <div class="bubble" id="say">点「下一步」开始。</div>
+  </div>
+  <div class="ctl">
+    <button id="prev">上一步</button>
+    <button id="next" class="main">下一步</button>
+    <button id="play">自动播放</button>
+    <select id="speed" aria-label="播放速度"><option value="1700">慢</option><option value="1050" selected>中</option><option value="550">快</option></select>
+    <button id="reset">重来</button>
+    <div class="prog" aria-hidden="true"><i id="bar"></i></div>
+    <div class="stats" id="stats"></div>
+  </div>
+</div>
+</div>
+</section>
+
+<section class="band" id="why">
+<div class="wrap">
+<h2 id="whyT"></h2>
+<div id="whyI"></div>
+<div class="two" id="whyB"></div>
+</div>
+</section>
+
+<section class="band" id="scale">
+<div class="wrap">
+<h2 id="scT"></h2>
+<div id="scI"></div>
+<div id="scS"></div>
+<div id="scB"></div>
+<p class="note" id="scN"></p>
+</div>
+</section>
+
+<section class="band" id="ops" style="background:var(--skyp)">
+<div class="wrap">
+<h2 id="opT"></h2>
+<div id="opI"></div>
+<table class="stack"><thead id="opH"></thead><tbody id="opR"></tbody></table>
+</div>
+</section>
+
+<section class="band" id="cmp">
+<div class="wrap">
+<h2>各解法的优势和劣势</h2>
+<p>下表直接取自题解文件里的「解法对比」注释，和代码同一处维护。</p>
+<table class="stack">
+<thead><tr><th>做法</th><th>时间</th><th>空间</th><th>优势</th><th>劣势</th><th>什么时候选</th></tr></thead>
+<tbody id="cmpR"></tbody>
+</table>
+<p class="note" id="cmpN"></p>
+</div>
+</section>
+
+<div id="extra"></div>
+
+<section class="band" id="uml" style="background:var(--card)">
+<div class="wrap">
+<h2>UML 与流程图</h2>
+<div class="two" id="umlB"></div>
+</div>
+</section>
+
+<section class="band full" id="code-all">
+<div class="wrap">
+<h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
+<div class="copyrow"><button class="copy" id="copy">复制代码</button><button class="copy" id="copymd">复制 Markdown</button></div>
+<pre id="full"></pre>
+</div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<script>
+{
+/* 12-14 用户要求「我要高亮的」：Python 语法高亮。整段源码一次切 token（三引号字符串可跨行），再按行拆，
+   这样逐行渲染的代码框和完整代码共用同一套。返回每行一段 HTML。🔴 所在行整行加红底。 */
+function pyHL(src) {
+  const KW = 'False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case';
+  const BI = 'abs all any bool dict enumerate filter float frozenset getattr hasattr heapq int isinstance len list map max min next object print range repr reversed round self set sorted str sum super tuple type zip deque defaultdict Counter bisect_left bisect_right heappush heappop heapify heappushpop heapreplace cls';
+  const kw = new Set(KW.split(' ')), bi = new Set(BI.split(' '));
+  const re = /(#[^\n]*)|([rRbBuUfF]{0,2}(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'))|(@[\w.]+)|\b(\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)\b|([A-Za-z_]\w*)/g;
+  const out = []; let last = 0, m, prevWord = '';
+  const push = (cls, t) => out.push([cls, t]);
+  while ((m = re.exec(src))) {
+    if (m.index > last) push('', src.slice(last, m.index));
+    if (m[1]) push('cm', m[1]);
+    else if (m[2]) push('st', m[2]);
+    else if (m[3]) push('dc', m[3]);
+    else if (m[4]) push('nu', m[4]);
+    else {
+      const w = m[5];
+      if (prevWord === 'def' || prevWord === 'class') push('fn', w);
+      else if (kw.has(w)) push('kw', w);
+      else if (bi.has(w)) push('bi', w);
+      else if (src[re.lastIndex] === '(') push('ca', w);
+      else push('', w);
+      prevWord = w;
+      last = re.lastIndex; continue;
+    }
+    prevWord = '';
+    last = re.lastIndex;
+  }
+  if (last < src.length) push('', src.slice(last));
+  const e = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const lines = [''];
+  for (const [cls, t] of out) {
+    t.split('\n').forEach((piece, i) => {
+      if (i > 0) lines.push('');
+      if (piece) lines[lines.length - 1] += cls ? '<span class="' + cls + '">' + e(piece) + '</span>' : e(piece);
+    });
+  }
+  return lines;
+}
+
+const D = {"sol": "p_tree_dist", "title": "第 22 题 · 树上所有点的距离和（换根 DP）", "search": "一个讲解树中距离之和（Sum of Distances in Tree，LC 834，换根 DP / re-rooting）的交互动画页：先用 BFS 把 0 当根定父子和顺序，再逆序把子树大小和子树内距离和并到父亲，最后正序用 answer[child] = answer[parent] + n − 2·size[child] 换根。页面对比每点 BFS、递归换根、迭代换根的时间空间，讲清为什么逆序算子树、正序换根，为什么不用递归，有规模滑块、操作代价表、流程图和类图、完整 Python 代码。", "lead": "骨架一句话：<b>根从 parent 挪到相邻的 child，child 那一侧 size 个点各近 1，其余 n − size 个点各远 1<\/b>，所以 answer[child] = answer[parent] + n − 2·size[child]。先算出一个点（0）的答案，其余全靠这个 O(1) 公式推。下面的动画跑的是 Codex 写的真实代码，每一步都是执行时记录下来的。", "scenes": [{"name": "读题：手算样例 1", "kind": "read", "intro": "先不看代码，像人一样站到每个点上，把样例 1 数一遍。点「下一步」开始。", "panels": [{"id": "tree", "type": "tree", "title": "样例 1 的树（黄 = 你站的点，蓝 = 数过的点，节点下 = 离你几步；绿 = 近了 1 步，红 = 远了 1 步）", "wide": true}, {"id": "ans", "type": "array", "title": "每个点的答案（按编号，? = 还没数）", "note": "绿 = 已经数出来的。", "wide": true}], "frames": [{"line": 0, "say": "先看清题目给了什么：<b>6 个点<\/b>、5 条边，画出来就是这棵树：0 连着 1 和 2，2 下面挂着 3、4、5。每条边长 1。题目要：<b>站到每个点上<\/b>，数到其余每个点各要几步，加起来。", "stats": {"点数 n": 6}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "", "parent": null}, {"id": 1, "label": "1", "sub": "", "parent": 0}, {"id": 2, "label": "2", "sub": "", "parent": 0}, {"id": 3, "label": "3", "sub": "", "parent": 2}, {"id": 4, "label": "4", "sub": "", "parent": 2}, {"id": 5, "label": "5", "sub": "", "parent": 2}], "hi": [], "marks": {}}, "ans": {"type": "array", "items": ["?", "?", "?", "?", "?", "?"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["点 0", "点 1", "点 2", "点 3", "点 4", "点 5"]}}}, {"line": 0, "say": "先站在 <b>0<\/b>（黄）。1 和 2 和它直接相连，各 <b>1 步<\/b>。", "stats": {"站在": 0, "已数的和": 2}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "自己", "parent": null}, {"id": 1, "label": "1", "sub": "1 步", "parent": 0}, {"id": 2, "label": "2", "sub": "1 步", "parent": 0}, {"id": 3, "label": "3", "sub": "", "parent": 2}, {"id": 4, "label": "4", "sub": "", "parent": 2}, {"id": 5, "label": "5", "sub": "", "parent": 2}], "hi": [], "marks": {"1": "done", "2": "done", "0": "cur"}}, "ans": {"type": "array", "items": ["?", "?", "?", "?", "?", "?"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["点 0", "点 1", "点 2", "点 3", "点 4", "点 5"]}}}, {"line": 0, "say": "3、4、5 要先走到 2，再走一步，各 <b>2 步<\/b>。加起来 1 + 1 + 2 + 2 + 2 = <b>8<\/b>。这就是 0 的答案。", "stats": {"站在": 0, "已数的和": 8}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "自己", "parent": null}, {"id": 1, "label": "1", "sub": "1 步", "parent": 0}, {"id": 2, "label": "2", "sub": "1 步", "parent": 0}, {"id": 3, "label": "3", "sub": "2 步", "parent": 2}, {"id": 4, "label": "4", "sub": "2 步", "parent": 2}, {"id": 5, "label": "5", "sub": "2 步", "parent": 2}], "hi": [], "marks": {"1": "done", "2": "done", "3": "done", "4": "done", "5": "done", "0": "cur"}}, "ans": {"type": "array", "items": ["8", "?", "?", "?", "?", "?"], "hi": [], "marks": {"0": "ok"}, "ptrs": {}, "labels": ["点 0", "点 1", "点 2", "点 3", "点 4", "点 5"]}}}, {"line": 0, "say": "站在 <b>1<\/b>：0 是 1 步；2 要绕过 0，2 步；3、4、5 各 3 步。1 + 2 + 3 × 3 = <b>12<\/b>。1 挂在最边上，离谁都远，所以最大。", "stats": {"站在": 1, "已数的和": 12}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "1 步", "parent": null}, {"id": 1, "label": "1", "sub": "自己", "parent": 0}, {"id": 2, "label": "2", "sub": "2 步", "parent": 0}, {"id": 3, "label": "3", "sub": "3 步", "parent": 2}, {"id": 4, "label": "4", "sub": "3 步", "parent": 2}, {"id": 5, "label": "5", "sub": "3 步", "parent": 2}], "hi": [], "marks": {"0": "done", "2": "done", "3": "done", "4": "done", "5": "done", "1": "cur"}}, "ans": {"type": "array", "items": ["8", "12", "?", "?", "?", "?"], "hi": [], "marks": {"0": "ok", "1": "ok"}, "ptrs": {}, "labels": ["点 0", "点 1", "点 2", "点 3", "点 4", "点 5"]}}}, {"line": 0, "say": "站在 <b>2<\/b>：0、3、4、5 都直接相连，各 1 步；1 要绕过 0，2 步。1 × 4 + 2 = <b>6<\/b>。2 在正中间，所以最小。", "stats": {"站在": 2, "已数的和": 6}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "1 步", "parent": null}, {"id": 1, "label": "1", "sub": "2 步", "parent": 0}, {"id": 2, "label": "2", "sub": "自己", "parent": 0}, {"id": 3, "label": "3", "sub": "1 步", "parent": 2}, {"id": 4, "label": "4", "sub": "1 步", "parent": 2}, {"id": 5, "label": "5", "sub": "1 步", "parent": 2}], "hi": [], "marks": {"0": "done", "1": "done", "3": "done", "4": "done", "5": "done", "2": "cur"}}, "ans": {"type": "array", "items": ["8", "12", "6", "?", "?", "?"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok"}, "ptrs": {}, "labels": ["点 0", "点 1", "点 2", "点 3", "点 4", "点 5"]}}}, {"line": 0, "say": "站在 <b>3<\/b>：2 是 1 步；0、4、5 都要先到 2 再走一步，各 2 步；1 最远，3 步。1 + 2 × 3 + 3 = <b>10<\/b>。", "stats": {"站在": 3, "已数的和": 10}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "2 步", "parent": null}, {"id": 1, "label": "1", "sub": "3 步", "parent": 0}, {"id": 2, "label": "2", "sub": "1 步", "parent": 0}, {"id": 3, "label": "3", "sub": "自己", "parent": 2}, {"id": 4, "label": "4", "sub": "2 步", "parent": 2}, {"id": 5, "label": "5", "sub": "2 步", "parent": 2}], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "4": "done", "5": "done", "3": "cur"}}, "ans": {"type": "array", "items": ["8", "12", "6", "10", "?", "?"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok"}, "ptrs": {}, "labels": ["点 0", "点 1", "点 2", "点 3", "点 4", "点 5"]}}}, {"line": 0, "say": "4、5 和 3 位置一模一样（都挂在 2 下面），不用再数，也是 <b>10<\/b>、<b>10<\/b>。按编号排：答案 = <b>[8, 12, 6, 10, 10, 10]<\/b>。", "stats": {"答案": "[8,12,6,10,10,10]"}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "2 步", "parent": null}, {"id": 1, "label": "1", "sub": "3 步", "parent": 0}, {"id": 2, "label": "2", "sub": "1 步", "parent": 0}, {"id": 3, "label": "3", "sub": "2 步", "parent": 2}, {"id": 4, "label": "4", "sub": "自己", "parent": 2}, {"id": 5, "label": "5", "sub": "2 步", "parent": 2}], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "5": "done", "4": "cur"}}, "ans": {"type": "array", "items": ["8", "12", "6", "10", "10", "10"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok", "4": "ok", "5": "ok"}, "ptrs": {}, "labels": ["点 0", "点 1", "点 2", "点 3", "点 4", "点 5"]}}}, {"line": 0, "say": "规则提醒：数的是<b>边<\/b>不是点（只有两个点时答案是 [1, 1]），要的是<b>和<\/b>不是最远的那一个（链 0-1-2-3 是 [6, 4, 4, 6]，不是 [3, 2, 2, 3]）。", "stats": {"答案": "[8,12,6,10,10,10]"}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "", "parent": null}, {"id": 1, "label": "1", "sub": "", "parent": 0}, {"id": 2, "label": "2", "sub": "", "parent": 0}, {"id": 3, "label": "3", "sub": "", "parent": 2}, {"id": 4, "label": "4", "sub": "", "parent": 2}, {"id": 5, "label": "5", "sub": "", "parent": 2}], "hi": [], "marks": {}}, "ans": {"type": "array", "items": ["8", "12", "6", "10", "10", "10"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok", "4": "ok", "5": "ok"}, "ptrs": {}, "labels": ["点 0", "点 1", "点 2", "点 3", "点 4", "点 5"]}}}, {"line": 0, "say": "刚才每个点都从头数了一遍：6 个点 × 每次走遍全树。n = 10^5 时就是 10^10 步，太慢。回头对比一下 <b>站在 0<\/b> 和 <b>站在 2<\/b>……", "stats": {"站在": 0, "和": 8}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "自己", "parent": null}, {"id": 1, "label": "1", "sub": "1 步", "parent": 0}, {"id": 2, "label": "2", "sub": "1 步", "parent": 0}, {"id": 3, "label": "3", "sub": "2 步", "parent": 2}, {"id": 4, "label": "4", "sub": "2 步", "parent": 2}, {"id": 5, "label": "5", "sub": "2 步", "parent": 2}], "hi": [], "marks": {"1": "done", "2": "done", "3": "done", "4": "done", "5": "done", "0": "cur"}}, "ans": {"type": "array", "items": ["8", "12", "6", "10", "10", "10"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok", "4": "ok", "5": "ok"}, "ptrs": {}, "labels": ["点 0", "点 1", "点 2", "点 3", "点 4", "点 5"]}}}, {"line": 0, "say": "从 0 挪到 2：2 那一侧的 <b>4 个点<\/b>（2、3、4、5，绿）每个都<b>近了 1 步<\/b>；0 那一侧的 <b>2 个点<\/b>（0、1，红）每个都<b>远了 1 步<\/b>。", "stats": {"近了": 4, "远了": 2}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "1 步", "parent": null}, {"id": 1, "label": "1", "sub": "2 步", "parent": 0}, {"id": 2, "label": "2", "sub": "自己", "parent": 0}, {"id": 3, "label": "3", "sub": "1 步", "parent": 2}, {"id": 4, "label": "4", "sub": "1 步", "parent": 2}, {"id": 5, "label": "5", "sub": "1 步", "parent": 2}], "hi": [], "marks": {"0": "bad", "1": "bad", "3": "ok", "4": "ok", "5": "ok", "2": "cur"}}, "ans": {"type": "array", "items": ["8", "12", "6", "10", "10", "10"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok", "4": "ok", "5": "ok"}, "ptrs": {}, "labels": ["点 0", "点 1", "点 2", "点 3", "点 4", "点 5"]}}}, {"line": 0, "say": "所以 2 的答案 = 8 − 4 + 2 = <b>6<\/b>，和刚才数的一样，却不用再走一遍树。手算的套路：<b>先老老实实数出一个点的答案，相邻点只差「远了几个 − 近了几个」<\/b>，而「近了几个」就是那一侧的点数。后面的动画看代码怎么一遍数出这些点数、再一遍推出所有答案。", "stats": {"answer[2]": "8 - 4 + 2 = 6"}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "1 步", "parent": null}, {"id": 1, "label": "1", "sub": "2 步", "parent": 0}, {"id": 2, "label": "2", "sub": "自己", "parent": 0}, {"id": 3, "label": "3", "sub": "1 步", "parent": 2}, {"id": 4, "label": "4", "sub": "1 步", "parent": 2}, {"id": 5, "label": "5", "sub": "1 步", "parent": 2}], "hi": [], "marks": {"0": "bad", "1": "bad", "3": "ok", "4": "ok", "5": "ok", "2": "cur"}}, "ans": {"type": "array", "items": ["8", "12", "6", "10", "10", "10"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok", "4": "ok", "5": "ok"}, "ptrs": {}, "labels": ["点 0", "点 1", "点 2", "点 3", "点 4", "点 5"]}}}]}, {"name": "主解：BFS 序 + 逆序统计 + 正序换根", "intro": "n = 6，edges = [[0,1],[0,2],[2,3],[2,4],[2,5]]，答案 [8,12,6,10,10,10]。点「下一步」开始。", "panels": [{"id": "tree", "type": "tree", "title": "以 0 为根的树（节点下：s = subtree_sizes，d = distance_sums）", "note": "黄色是正在处理的点，红框是它的父亲/孩子，蓝色是已经处理完的点。"}, {"id": "tab", "type": "kv", "title": "parents / subtree_sizes / distance_sums", "note": "size = subtree_sizes，dist = distance_sums；绿色行 = dist 已经是全树答案。"}, {"id": "order", "type": "array", "title": "traversal_order（父亲一定在孩子前面）", "note": "BFS 时黄色是 order_index；逆序/正序时黄色是当前点，紫色是刚排进来的孩子。"}, {"id": "formula", "type": "text", "title": "这一遍在做什么"}], "frames": [{"line": 52, "say": "建好邻接表，<b>临时把 0 当根<\/b>，用 BFS 给每个点定父亲，并记下「父亲一定排在孩子前面」的顺序 traversal_order。从队列（traversal_order）取 order_index=0 的点 <b>0<\/b>，看它的邻居 graph[0] = [1, 2]。 这里不 pop，order_index 往后挪就是出队。", "stats": {"阶段": "BFS", "看过的邻接": 0, "逆序合并": 0, "正序换根": 0}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "", "parent": null}], "hi": [], "marks": {"0": "cur"}}, "order": {"type": "array", "items": ["0"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"order_index": 0}}, "tab": {"type": "kv", "rows": [["0", "-1", "-", "-"], ["1", "-1", "-", "-"], ["2", "-1", "-", "-"], ["3", "-1", "-", "-"], ["4", "-1", "-", "-"], ["5", "-1", "-", "-"]], "hi": [], "marks": {}, "cols": ["点", "parents", "size", "dist"]}, "formula": {"type": "text", "html": "第 1 遍：BFS 定父子关系和顺序<br>父亲一定排在孩子前面"}}}, {"line": 57, "say": "邻居 <b>1<\/b> 是孩子：parents[1] = 0，排到 traversal_order 末尾。", "stats": {"阶段": "BFS", "看过的邻接": 1, "逆序合并": 0, "正序换根": 0}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "", "parent": null}, {"id": 1, "label": "1", "sub": "", "parent": 0}], "hi": [1], "marks": {"0": "cur"}}, "order": {"type": "array", "items": ["0", "1"], "hi": [], "marks": {"0": "cur", "1": "sel"}, "ptrs": {"order_index": 0}}, "tab": {"type": "kv", "rows": [["0", "-1", "-", "-"], ["1", "0", "-", "-"], ["2", "-1", "-", "-"], ["3", "-1", "-", "-"], ["4", "-1", "-", "-"], ["5", "-1", "-", "-"]], "hi": ["1"], "marks": {}, "cols": ["点", "parents", "size", "dist"]}, "formula": {"type": "text", "html": "第 1 遍：BFS 定父子关系和顺序<br>父亲一定排在孩子前面"}}}, {"line": 57, "say": "邻居 <b>2<\/b> 是孩子：parents[2] = 0，排到 traversal_order 末尾。", "stats": {"阶段": "BFS", "看过的邻接": 2, "逆序合并": 0, "正序换根": 0}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "", "parent": null}, {"id": 1, "label": "1", "sub": "", "parent": 0}, {"id": 2, "label": "2", "sub": "", "parent": 0}], "hi": [2], "marks": {"0": "cur"}}, "order": {"type": "array", "items": ["0", "1", "2"], "hi": [], "marks": {"0": "cur", "2": "sel"}, "ptrs": {"order_index": 0}}, "tab": {"type": "kv", "rows": [["0", "-1", "-", "-"], ["1", "0", "-", "-"], ["2", "0", "-", "-"], ["3", "-1", "-", "-"], ["4", "-1", "-", "-"], ["5", "-1", "-", "-"]], "hi": ["2"], "marks": {}, "cols": ["点", "parents", "size", "dist"]}, "formula": {"type": "text", "html": "第 1 遍：BFS 定父子关系和顺序<br>父亲一定排在孩子前面"}}}, {"line": 52, "say": "从队列（traversal_order）取 order_index=1 的点 <b>1<\/b>，看它的邻居 graph[1] = [0]。", "stats": {"阶段": "BFS", "看过的邻接": 2, "逆序合并": 0, "正序换根": 0}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "", "parent": null}, {"id": 1, "label": "1", "sub": "", "parent": 0}, {"id": 2, "label": "2", "sub": "", "parent": 0}], "hi": [], "marks": {"1": "cur"}}, "order": {"type": "array", "items": ["0", "1", "2"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {"order_index": 1}}, "tab": {"type": "kv", "rows": [["0", "-1", "-", "-"], ["1", "0", "-", "-"], ["2", "0", "-", "-"], ["3", "-1", "-", "-"], ["4", "-1", "-", "-"], ["5", "-1", "-", "-"]], "hi": [], "marks": {}, "cols": ["点", "parents", "size", "dist"]}, "formula": {"type": "text", "html": "第 1 遍：BFS 定父子关系和顺序<br>父亲一定排在孩子前面"}}}, {"line": 54, "say": "邻居 0 就是 1 的<b>父亲<\/b>，跳过。输入是树，除了父亲以外的邻居一定是还没访问过的孩子，所以<b>不需要 visited 数组<\/b>。", "stats": {"阶段": "BFS", "看过的邻接": 3, "逆序合并": 0, "正序换根": 0}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "", "parent": null}, {"id": 1, "label": "1", "sub": "", "parent": 0}, {"id": 2, "label": "2", "sub": "", "parent": 0}], "hi": [0], "marks": {"1": "cur"}}, "order": {"type": "array", "items": ["0", "1", "2"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {"order_index": 1}}, "tab": {"type": "kv", "rows": [["0", "-1", "-", "-"], ["1", "0", "-", "-"], ["2", "0", "-", "-"], ["3", "-1", "-", "-"], ["4", "-1", "-", "-"], ["5", "-1", "-", "-"]], "hi": [], "marks": {}, "cols": ["点", "parents", "size", "dist"]}, "formula": {"type": "text", "html": "第 1 遍：BFS 定父子关系和顺序<br>父亲一定排在孩子前面"}}}, {"line": 52, "say": "从队列（traversal_order）取 order_index=2 的点 <b>2<\/b>，看它的邻居 graph[2] = [0, 3, 4, 5]。", "stats": {"阶段": "BFS", "看过的邻接": 3, "逆序合并": 0, "正序换根": 0}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "", "parent": null}, {"id": 1, "label": "1", "sub": "", "parent": 0}, {"id": 2, "label": "2", "sub": "", "parent": 0}], "hi": [], "marks": {"2": "cur"}}, "order": {"type": "array", "items": ["0", "1", "2"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {"order_index": 2}}, "tab": {"type": "kv", "rows": [["0", "-1", "-", "-"], ["1", "0", "-", "-"], ["2", "0", "-", "-"], ["3", "-1", "-", "-"], ["4", "-1", "-", "-"], ["5", "-1", "-", "-"]], "hi": [], "marks": {}, "cols": ["点", "parents", "size", "dist"]}, "formula": {"type": "text", "html": "第 1 遍：BFS 定父子关系和顺序<br>父亲一定排在孩子前面"}}}, {"line": 54, "say": "邻居 0 就是 2 的<b>父亲<\/b>，跳过。输入是树，除了父亲以外的邻居一定是还没访问过的孩子，所以<b>不需要 visited 数组<\/b>。", "stats": {"阶段": "BFS", "看过的邻接": 4, "逆序合并": 0, "正序换根": 0}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "", "parent": null}, {"id": 1, "label": "1", "sub": "", "parent": 0}, {"id": 2, "label": "2", "sub": "", "parent": 0}], "hi": [0], "marks": {"2": "cur"}}, "order": {"type": "array", "items": ["0", "1", "2"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {"order_index": 2}}, "tab": {"type": "kv", "rows": [["0", "-1", "-", "-"], ["1", "0", "-", "-"], ["2", "0", "-", "-"], ["3", "-1", "-", "-"], ["4", "-1", "-", "-"], ["5", "-1", "-", "-"]], "hi": [], "marks": {}, "cols": ["点", "parents", "size", "dist"]}, "formula": {"type": "text", "html": "第 1 遍：BFS 定父子关系和顺序<br>父亲一定排在孩子前面"}}}, {"line": 57, "say": "邻居 <b>3<\/b> 是孩子：parents[3] = 2，排到 traversal_order 末尾。", "stats": {"阶段": "BFS", "看过的邻接": 5, "逆序合并": 0, "正序换根": 0}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "", "parent": null}, {"id": 1, "label": "1", "sub": "", "parent": 0}, {"id": 2, "label": "2", "sub": "", "parent": 0}, {"id": 3, "label": "3", "sub": "", "parent": 2}], "hi": [3], "marks": {"2": "cur"}}, "order": {"type": "array", "items": ["0", "1", "2", "3"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur", "3": "sel"}, "ptrs": {"order_index": 2}}, "tab": {"type": "kv", "rows": [["0", "-1", "-", "-"], ["1", "0", "-", "-"], ["2", "0", "-", "-"], ["3", "2", "-", "-"], ["4", "-1", "-", "-"], ["5", "-1", "-", "-"]], "hi": ["3"], "marks": {}, "cols": ["点", "parents", "size", "dist"]}, "formula": {"type": "text", "html": "第 1 遍：BFS 定父子关系和顺序<br>父亲一定排在孩子前面"}}}, {"line": 57, "say": "邻居 <b>4<\/b> 是孩子：parents[4] = 2，排到 traversal_order 末尾。", "stats": {"阶段": "BFS", "看过的邻接": 6, "逆序合并": 0, "正序换根": 0}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "", "parent": null}, {"id": 1, "label": "1", "sub": "", "parent": 0}, {"id": 2, "label": "2", "sub": "", "parent": 0}, {"id": 3, "label": "3", "sub": "", "parent": 2}, {"id": 4, "label": "4", "sub": "", "parent": 2}], "hi": [4], "marks": {"2": "cur"}}, "order": {"type": "array", "items": ["0", "1", "2", "3", "4"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur", "4": "sel"}, "ptrs": {"order_index": 2}}, "tab": {"type": "kv", "rows": [["0", "-1", "-", "-"], ["1", "0", "-", "-"], ["2", "0", "-", "-"], ["3", "2", "-", "-"], ["4", "2", "-", "-"], ["5", "-1", "-", "-"]], "hi": ["4"], "marks": {}, "cols": ["点", "parents", "size", "dist"]}, "formula": {"type": "text", "html": "第 1 遍：BFS 定父子关系和顺序<br>父亲一定排在孩子前面"}}}, {"line": 57, "say": "邻居 <b>5<\/b> 是孩子：parents[5] = 2，排到 traversal_order 末尾。", "stats": {"阶段": "BFS", "看过的邻接": 7, "逆序合并": 0, "正序换根": 0}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "", "parent": null}, {"id": 1, "label": "1", "sub": "", "parent": 0}, {"id": 2, "label": "2", "sub": "", "parent": 0}, {"id": 3, "label": "3", "sub": "", "parent": 2}, {"id": 4, "label": "4", "sub": "", "parent": 2}, {"id": 5, "label": "5", "sub": "", "parent": 2}], "hi": [5], "marks": {"2": "cur"}}, "order": {"type": "array", "items": ["0", "1", "2", "3", "4", "5"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur", "5": "sel"}, "ptrs": {"order_index": 2}}, "tab": {"type": "kv", "rows": [["0", "-1", "-", "-"], ["1", "0", "-", "-"], ["2", "0", "-", "-"], ["3", "2", "-", "-"], ["4", "2", "-", "-"], ["5", "2", "-", "-"]], "hi": ["5"], "marks": {}, "cols": ["点", "parents", "size", "dist"]}, "formula": {"type": "text", "html": "第 1 遍：BFS 定父子关系和顺序<br>父亲一定排在孩子前面"}}}, {"line": 52, "say": "从队列（traversal_order）取 order_index=3 的点 <b>3<\/b>，看它的邻居 graph[3] = [2]。", "stats": {"阶段": "BFS", "看过的邻接": 7, "逆序合并": 0, "正序换根": 0}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "", "parent": null}, {"id": 1, "label": "1", "sub": "", "parent": 0}, {"id": 2, "label": "2", "sub": "", "parent": 0}, {"id": 3, "label": "3", "sub": "", "parent": 2}, {"id": 4, "label": "4", "sub": "", "parent": 2}, {"id": 5, "label": "5", "sub": "", "parent": 2}], "hi": [], "marks": {"3": "cur"}}, "order": {"type": "array", "items": ["0", "1", "2", "3", "4", "5"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "cur"}, "ptrs": {"order_index": 3}}, "tab": {"type": "kv", "rows": [["0", "-1", "-", "-"], ["1", "0", "-", "-"], ["2", "0", "-", "-"], ["3", "2", "-", "-"], ["4", "2", "-", "-"], ["5", "2", "-", "-"]], "hi": [], "marks": {}, "cols": ["点", "parents", "size", "dist"]}, "formula": {"type": "text", "html": "第 1 遍：BFS 定父子关系和顺序<br>父亲一定排在孩子前面"}}}, {"line": 54, "say": "邻居 2 就是 3 的<b>父亲<\/b>，跳过。输入是树，除了父亲以外的邻居一定是还没访问过的孩子，所以<b>不需要 visited 数组<\/b>。", "stats": {"阶段": "BFS", "看过的邻接": 8, "逆序合并": 0, "正序换根": 0}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "", "parent": null}, {"id": 1, "label": "1", "sub": "", "parent": 0}, {"id": 2, "label": "2", "sub": "", "parent": 0}, {"id": 3, "label": "3", "sub": "", "parent": 2}, {"id": 4, "label": "4", "sub": "", "parent": 2}, {"id": 5, "label": "5", "sub": "", "parent": 2}], "hi": [2], "marks": {"3": "cur"}}, "order": {"type": "array", "items": ["0", "1", "2", "3", "4", "5"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "cur"}, "ptrs": {"order_index": 3}}, "tab": {"type": "kv", "rows": [["0", "-1", "-", "-"], ["1", "0", "-", "-"], ["2", "0", "-", "-"], ["3", "2", "-", "-"], ["4", "2", "-", "-"], ["5", "2", "-", "-"]], "hi": [], "marks": {}, "cols": ["点", "parents", "size", "dist"]}, "formula": {"type": "text", "html": "第 1 遍：BFS 定父子关系和顺序<br>父亲一定排在孩子前面"}}}, {"line": 52, "say": "从队列（traversal_order）取 order_index=4 的点 <b>4<\/b>，看它的邻居 graph[4] = [2]。", "stats": {"阶段": "BFS", "看过的邻接": 8, "逆序合并": 0, "正序换根": 0}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "", "parent": null}, {"id": 1, "label": "1", "sub": "", "parent": 0}, {"id": 2, "label": "2", "sub": "", "parent": 0}, {"id": 3, "label": "3", "sub": "", "parent": 2}, {"id": 4, "label": "4", "sub": "", "parent": 2}, {"id": 5, "label": "5", "sub": "", "parent": 2}], "hi": [], "marks": {"4": "cur"}}, "order": {"type": "array", "items": ["0", "1", "2", "3", "4", "5"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "cur"}, "ptrs": {"order_index": 4}}, "tab": {"type": "kv", "rows": [["0", "-1", "-", "-"], ["1", "0", "-", "-"], ["2", "0", "-", "-"], ["3", "2", "-", "-"], ["4", "2", "-", "-"], ["5", "2", "-", "-"]], "hi": [], "marks": {}, "cols": ["点", "parents", "size", "dist"]}, "formula": {"type": "text", "html": "第 1 遍：BFS 定父子关系和顺序<br>父亲一定排在孩子前面"}}}, {"line": 54, "say": "邻居 2 就是 4 的<b>父亲<\/b>，跳过。输入是树，除了父亲以外的邻居一定是还没访问过的孩子，所以<b>不需要 visited 数组<\/b>。", "stats": {"阶段": "BFS", "看过的邻接": 9, "逆序合并": 0, "正序换根": 0}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "", "parent": null}, {"id": 1, "label": "1", "sub": "", "parent": 0}, {"id": 2, "label": "2", "sub": "", "parent": 0}, {"id": 3, "label": "3", "sub": "", "parent": 2}, {"id": 4, "label": "4", "sub": "", "parent": 2}, {"id": 5, "label": "5", "sub": "", "parent": 2}], "hi": [2], "marks": {"4": "cur"}}, "order": {"type": "array", "items": ["0", "1", "2", "3", "4", "5"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "cur"}, "ptrs": {"order_index": 4}}, "tab": {"type": "kv", "rows": [["0", "-1", "-", "-"], ["1", "0", "-", "-"], ["2", "0", "-", "-"], ["3", "2", "-", "-"], ["4", "2", "-", "-"], ["5", "2", "-", "-"]], "hi": [], "marks": {}, "cols": ["点", "parents", "size", "dist"]}, "formula": {"type": "text", "html": "第 1 遍：BFS 定父子关系和顺序<br>父亲一定排在孩子前面"}}}, {"line": 52, "say": "从队列（traversal_order）取 order_index=5 的点 <b>5<\/b>，看它的邻居 graph[5] = [2]。", "stats": {"阶段": "BFS", "看过的邻接": 9, "逆序合并": 0, "正序换根": 0}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "", "parent": null}, {"id": 1, "label": "1", "sub": "", "parent": 0}, {"id": 2, "label": "2", "sub": "", "parent": 0}, {"id": 3, "label": "3", "sub": "", "parent": 2}, {"id": 4, "label": "4", "sub": "", "parent": 2}, {"id": 5, "label": "5", "sub": "", "parent": 2}], "hi": [], "marks": {"5": "cur"}}, "order": {"type": "array", "items": ["0", "1", "2", "3", "4", "5"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "cur"}, "ptrs": {"order_index": 5}}, "tab": {"type": "kv", "rows": [["0", "-1", "-", "-"], ["1", "0", "-", "-"], ["2", "0", "-", "-"], ["3", "2", "-", "-"], ["4", "2", "-", "-"], ["5", "2", "-", "-"]], "hi": [], "marks": {}, "cols": ["点", "parents", "size", "dist"]}, "formula": {"type": "text", "html": "第 1 遍：BFS 定父子关系和顺序<br>父亲一定排在孩子前面"}}}, {"line": 54, "say": "邻居 2 就是 5 的<b>父亲<\/b>，跳过。输入是树，除了父亲以外的邻居一定是还没访问过的孩子，所以<b>不需要 visited 数组<\/b>。", "stats": {"阶段": "BFS", "看过的邻接": 10, "逆序合并": 0, "正序换根": 0}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "", "parent": null}, {"id": 1, "label": "1", "sub": "", "parent": 0}, {"id": 2, "label": "2", "sub": "", "parent": 0}, {"id": 3, "label": "3", "sub": "", "parent": 2}, {"id": 4, "label": "4", "sub": "", "parent": 2}, {"id": 5, "label": "5", "sub": "", "parent": 2}], "hi": [2], "marks": {"5": "cur"}}, "order": {"type": "array", "items": ["0", "1", "2", "3", "4", "5"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "cur"}, "ptrs": {"order_index": 5}}, "tab": {"type": "kv", "rows": [["0", "-1", "-", "-"], ["1", "0", "-", "-"], ["2", "0", "-", "-"], ["3", "2", "-", "-"], ["4", "2", "-", "-"], ["5", "2", "-", "-"]], "hi": [], "marks": {}, "cols": ["点", "parents", "size", "dist"]}, "formula": {"type": "text", "html": "第 1 遍：BFS 定父子关系和顺序<br>父亲一定排在孩子前面"}}}, {"line": 63, "say": "BFS 完：order = [0, 1, 2, 3, 4, 5]，parents = [-1, 0, 0, 2, 2, 2]。第 2 遍<b>逆着<\/b>这个顺序走：轮到一个点时，它的孩子都排在它后面，<b>已经先处理完<\/b>。每个点 subtree_sizes 初始 1（自己），distance_sums 初始 0，含义是「到<b>自己子树<\/b>里所有点的距离和」。", "stats": {"阶段": "逆序", "看过的邻接": 10, "逆序合并": 0, "正序换根": 0}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "s1 d0", "parent": null}, {"id": 1, "label": "1", "sub": "s1 d0", "parent": 0}, {"id": 2, "label": "2", "sub": "s1 d0", "parent": 0}, {"id": 3, "label": "3", "sub": "s1 d0", "parent": 2}, {"id": 4, "label": "4", "sub": "s1 d0", "parent": 2}, {"id": 5, "label": "5", "sub": "s1 d0", "parent": 2}], "hi": [], "marks": {}}, "order": {"type": "array", "items": ["0", "1", "2", "3", "4", "5"], "hi": [], "marks": {}, "ptrs": {}}, "tab": {"type": "kv", "rows": [["0", "-1", "1", "0"], ["1", "0", "1", "0"], ["2", "0", "1", "0"], ["3", "2", "1", "0"], ["4", "2", "1", "0"], ["5", "2", "1", "0"]], "hi": [], "marks": {}, "cols": ["点", "parents", "size", "dist（子树内）"]}, "formula": {"type": "text", "html": "第 2 遍（逆序）：<br>size[p] += size[c]<br>dist[p] += dist[c] + size[c]"}}}, {"line": 67, "say": "逆序到 <b>5<\/b>，把它的子树并到父亲 <b>2<\/b>：size[2] += 1 → <b>2<\/b>；dist[2] += dist[5] + size[5] = 0 + 1 → <b>1<\/b>。 为什么要 + size[5]：从 2 出发去 5 子树里的每个点，都比从 5 出发多走 2→5 这一条边，子树里有 size 个点，就多 size。", "stats": {"阶段": "逆序", "看过的邻接": 10, "逆序合并": 1, "正序换根": 0}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "s1 d0", "parent": null}, {"id": 1, "label": "1", "sub": "s1 d0", "parent": 0}, {"id": 2, "label": "2", "sub": "s2 d1", "parent": 0}, {"id": 3, "label": "3", "sub": "s1 d0", "parent": 2}, {"id": 4, "label": "4", "sub": "s1 d0", "parent": 2}, {"id": 5, "label": "5", "sub": "s1 d0", "parent": 2}], "hi": [5], "marks": {"5": "done", "2": "cur"}}, "order": {"type": "array", "items": ["0", "1", "2", "3", "4", "5"], "hi": [], "marks": {"5": "cur"}, "ptrs": {}}, "tab": {"type": "kv", "rows": [["0", "-1", "1", "0"], ["1", "0", "1", "0"], ["2", "0", "2", "1"], ["3", "2", "1", "0"], ["4", "2", "1", "0"], ["5", "2", "1", "0"]], "hi": ["5", "2"], "marks": {}, "cols": ["点", "parents", "size", "dist（子树内）"]}, "formula": {"type": "text", "html": "第 2 遍（逆序）：<br>size[p] += size[c]<br>dist[p] += dist[c] + size[c]"}}}, {"line": 67, "say": "逆序到 <b>4<\/b>，把它的子树并到父亲 <b>2<\/b>：size[2] += 1 → <b>3<\/b>；dist[2] += dist[4] + size[4] = 0 + 1 → <b>2<\/b>。", "stats": {"阶段": "逆序", "看过的邻接": 10, "逆序合并": 2, "正序换根": 0}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "s1 d0", "parent": null}, {"id": 1, "label": "1", "sub": "s1 d0", "parent": 0}, {"id": 2, "label": "2", "sub": "s3 d2", "parent": 0}, {"id": 3, "label": "3", "sub": "s1 d0", "parent": 2}, {"id": 4, "label": "4", "sub": "s1 d0", "parent": 2}, {"id": 5, "label": "5", "sub": "s1 d0", "parent": 2}], "hi": [4], "marks": {"4": "done", "5": "done", "2": "cur"}}, "order": {"type": "array", "items": ["0", "1", "2", "3", "4", "5"], "hi": [], "marks": {"5": "done", "4": "cur"}, "ptrs": {}}, "tab": {"type": "kv", "rows": [["0", "-1", "1", "0"], ["1", "0", "1", "0"], ["2", "0", "3", "2"], ["3", "2", "1", "0"], ["4", "2", "1", "0"], ["5", "2", "1", "0"]], "hi": ["4", "2"], "marks": {}, "cols": ["点", "parents", "size", "dist（子树内）"]}, "formula": {"type": "text", "html": "第 2 遍（逆序）：<br>size[p] += size[c]<br>dist[p] += dist[c] + size[c]"}}}, {"line": 67, "say": "逆序到 <b>3<\/b>，把它的子树并到父亲 <b>2<\/b>：size[2] += 1 → <b>4<\/b>；dist[2] += dist[3] + size[3] = 0 + 1 → <b>3<\/b>。", "stats": {"阶段": "逆序", "看过的邻接": 10, "逆序合并": 3, "正序换根": 0}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "s1 d0", "parent": null}, {"id": 1, "label": "1", "sub": "s1 d0", "parent": 0}, {"id": 2, "label": "2", "sub": "s4 d3", "parent": 0}, {"id": 3, "label": "3", "sub": "s1 d0", "parent": 2}, {"id": 4, "label": "4", "sub": "s1 d0", "parent": 2}, {"id": 5, "label": "5", "sub": "s1 d0", "parent": 2}], "hi": [3], "marks": {"3": "done", "4": "done", "5": "done", "2": "cur"}}, "order": {"type": "array", "items": ["0", "1", "2", "3", "4", "5"], "hi": [], "marks": {"4": "done", "5": "done", "3": "cur"}, "ptrs": {}}, "tab": {"type": "kv", "rows": [["0", "-1", "1", "0"], ["1", "0", "1", "0"], ["2", "0", "4", "3"], ["3", "2", "1", "0"], ["4", "2", "1", "0"], ["5", "2", "1", "0"]], "hi": ["3", "2"], "marks": {}, "cols": ["点", "parents", "size", "dist（子树内）"]}, "formula": {"type": "text", "html": "第 2 遍（逆序）：<br>size[p] += size[c]<br>dist[p] += dist[c] + size[c]"}}}, {"line": 67, "say": "逆序到 <b>2<\/b>，把它的子树并到父亲 <b>0<\/b>：size[0] += 4 → <b>5<\/b>；dist[0] += dist[2] + size[2] = 3 + 4 → <b>7<\/b>。", "stats": {"阶段": "逆序", "看过的邻接": 10, "逆序合并": 4, "正序换根": 0}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "s5 d7", "parent": null}, {"id": 1, "label": "1", "sub": "s1 d0", "parent": 0}, {"id": 2, "label": "2", "sub": "s4 d3", "parent": 0}, {"id": 3, "label": "3", "sub": "s1 d0", "parent": 2}, {"id": 4, "label": "4", "sub": "s1 d0", "parent": 2}, {"id": 5, "label": "5", "sub": "s1 d0", "parent": 2}], "hi": [2], "marks": {"2": "done", "3": "done", "4": "done", "5": "done", "0": "cur"}}, "order": {"type": "array", "items": ["0", "1", "2", "3", "4", "5"], "hi": [], "marks": {"3": "done", "4": "done", "5": "done", "2": "cur"}, "ptrs": {}}, "tab": {"type": "kv", "rows": [["0", "-1", "5", "7"], ["1", "0", "1", "0"], ["2", "0", "4", "3"], ["3", "2", "1", "0"], ["4", "2", "1", "0"], ["5", "2", "1", "0"]], "hi": ["2", "0"], "marks": {}, "cols": ["点", "parents", "size", "dist（子树内）"]}, "formula": {"type": "text", "html": "第 2 遍（逆序）：<br>size[p] += size[c]<br>dist[p] += dist[c] + size[c]"}}}, {"line": 67, "say": "逆序到 <b>1<\/b>，把它的子树并到父亲 <b>0<\/b>：size[0] += 1 → <b>6<\/b>；dist[0] += dist[1] + size[1] = 0 + 1 → <b>8<\/b>。 逆序结束：distance_sums[0] = <b>8<\/b>，就是 0 到全树的距离和，answer[0] 已经对了。", "stats": {"阶段": "逆序", "看过的邻接": 10, "逆序合并": 5, "正序换根": 0}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "s6 d8", "parent": null}, {"id": 1, "label": "1", "sub": "s1 d0", "parent": 0}, {"id": 2, "label": "2", "sub": "s4 d3", "parent": 0}, {"id": 3, "label": "3", "sub": "s1 d0", "parent": 2}, {"id": 4, "label": "4", "sub": "s1 d0", "parent": 2}, {"id": 5, "label": "5", "sub": "s1 d0", "parent": 2}], "hi": [1], "marks": {"1": "done", "2": "done", "3": "done", "4": "done", "5": "done", "0": "cur"}}, "order": {"type": "array", "items": ["0", "1", "2", "3", "4", "5"], "hi": [], "marks": {"2": "done", "3": "done", "4": "done", "5": "done", "1": "cur"}, "ptrs": {}}, "tab": {"type": "kv", "rows": [["0", "-1", "6", "8"], ["1", "0", "1", "0"], ["2", "0", "4", "3"], ["3", "2", "1", "0"], ["4", "2", "1", "0"], ["5", "2", "1", "0"]], "hi": ["1", "0"], "marks": {}, "cols": ["点", "parents", "size", "dist（子树内）"]}, "formula": {"type": "text", "html": "第 2 遍（逆序）：<br>size[p] += size[c]<br>dist[p] += dist[c] + size[c]"}}}, {"line": 70, "say": "第 3 遍<b>正着<\/b>走：轮到 child 时，它的父亲已经拿到<b>全树<\/b>答案。根从 parent 挪到 child：child 那一侧 size 个点各近 1，其余 n − size 个点各远 1，净变化 <b>n − 2·size<\/b>。现在只有 0 的答案是全树的（绿色）。", "stats": {"阶段": "正序", "看过的邻接": 10, "逆序合并": 5, "正序换根": 0}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "s6 d8", "parent": null}, {"id": 1, "label": "1", "sub": "s1 d0", "parent": 0}, {"id": 2, "label": "2", "sub": "s4 d3", "parent": 0}, {"id": 3, "label": "3", "sub": "s1 d0", "parent": 2}, {"id": 4, "label": "4", "sub": "s1 d0", "parent": 2}, {"id": 5, "label": "5", "sub": "s1 d0", "parent": 2}], "hi": [], "marks": {"0": "done"}}, "order": {"type": "array", "items": ["0", "1", "2", "3", "4", "5"], "hi": [], "marks": {}, "ptrs": {}}, "tab": {"type": "kv", "rows": [["0", "-1", "6", "8"], ["1", "0", "1", "0"], ["2", "0", "4", "3"], ["3", "2", "1", "0"], ["4", "2", "1", "0"], ["5", "2", "1", "0"]], "hi": ["0"], "marks": {"0": "ok"}, "cols": ["点", "parents", "size", "dist"]}, "formula": {"type": "text", "html": "第 3 遍（正序换根）：<br>answer[c] = answer[p] + n − 2·size[c]<br>n = 6"}}}, {"line": 74, "say": "换根 0 → <b>1<\/b>：answer[1] = answer[0] + n − 2·size[1] = 8 + 6 − 2·1 = <b>12<\/b>（覆盖掉子树内的旧值 0）。 1 这一侧只有 1 个点变近，另外 5 个点变远，所以答案变大。 注意 size[1] 仍是「以 0 为根」的子树大小，正好就是「边 0−1 的 1 那一侧有几个点」。", "stats": {"阶段": "正序", "看过的邻接": 10, "逆序合并": 5, "正序换根": 1}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "s6 d8", "parent": null}, {"id": 1, "label": "1", "sub": "s1 d12", "parent": 0}, {"id": 2, "label": "2", "sub": "s4 d3", "parent": 0}, {"id": 3, "label": "3", "sub": "s1 d0", "parent": 2}, {"id": 4, "label": "4", "sub": "s1 d0", "parent": 2}, {"id": 5, "label": "5", "sub": "s1 d0", "parent": 2}], "hi": [0], "marks": {"0": "done", "1": "cur"}}, "order": {"type": "array", "items": ["0", "1", "2", "3", "4", "5"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {}}, "tab": {"type": "kv", "rows": [["0", "-1", "6", "8"], ["1", "0", "1", "12"], ["2", "0", "4", "3"], ["3", "2", "1", "0"], ["4", "2", "1", "0"], ["5", "2", "1", "0"]], "hi": ["1", "0"], "marks": {"0": "ok", "1": "ok"}, "cols": ["点", "parents", "size", "dist"]}, "formula": {"type": "text", "html": "第 3 遍（正序换根）：<br>answer[c] = answer[p] + n − 2·size[c]<br>n = 6"}}}, {"line": 74, "say": "换根 0 → <b>2<\/b>：answer[2] = answer[0] + n − 2·size[2] = 8 + 6 − 2·4 = <b>6<\/b>（覆盖掉子树内的旧值 3）。 2 这一侧有 4 个点变近，只有 2 个点变远，所以答案变小。", "stats": {"阶段": "正序", "看过的邻接": 10, "逆序合并": 5, "正序换根": 2}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "s6 d8", "parent": null}, {"id": 1, "label": "1", "sub": "s1 d12", "parent": 0}, {"id": 2, "label": "2", "sub": "s4 d6", "parent": 0}, {"id": 3, "label": "3", "sub": "s1 d0", "parent": 2}, {"id": 4, "label": "4", "sub": "s1 d0", "parent": 2}, {"id": 5, "label": "5", "sub": "s1 d0", "parent": 2}], "hi": [0], "marks": {"0": "done", "1": "done", "2": "cur"}}, "order": {"type": "array", "items": ["0", "1", "2", "3", "4", "5"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {}}, "tab": {"type": "kv", "rows": [["0", "-1", "6", "8"], ["1", "0", "1", "12"], ["2", "0", "4", "6"], ["3", "2", "1", "0"], ["4", "2", "1", "0"], ["5", "2", "1", "0"]], "hi": ["2", "0"], "marks": {"0": "ok", "1": "ok", "2": "ok"}, "cols": ["点", "parents", "size", "dist"]}, "formula": {"type": "text", "html": "第 3 遍（正序换根）：<br>answer[c] = answer[p] + n − 2·size[c]<br>n = 6"}}}, {"line": 74, "say": "换根 2 → <b>3<\/b>：answer[3] = answer[2] + n − 2·size[3] = 6 + 6 − 2·1 = <b>10<\/b>（覆盖掉子树内的旧值 0）。 3 这一侧只有 1 个点变近，另外 5 个点变远，所以答案变大。", "stats": {"阶段": "正序", "看过的邻接": 10, "逆序合并": 5, "正序换根": 3}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "s6 d8", "parent": null}, {"id": 1, "label": "1", "sub": "s1 d12", "parent": 0}, {"id": 2, "label": "2", "sub": "s4 d6", "parent": 0}, {"id": 3, "label": "3", "sub": "s1 d10", "parent": 2}, {"id": 4, "label": "4", "sub": "s1 d0", "parent": 2}, {"id": 5, "label": "5", "sub": "s1 d0", "parent": 2}], "hi": [2], "marks": {"0": "done", "1": "done", "2": "done", "3": "cur"}}, "order": {"type": "array", "items": ["0", "1", "2", "3", "4", "5"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "cur"}, "ptrs": {}}, "tab": {"type": "kv", "rows": [["0", "-1", "6", "8"], ["1", "0", "1", "12"], ["2", "0", "4", "6"], ["3", "2", "1", "10"], ["4", "2", "1", "0"], ["5", "2", "1", "0"]], "hi": ["3", "2"], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok"}, "cols": ["点", "parents", "size", "dist"]}, "formula": {"type": "text", "html": "第 3 遍（正序换根）：<br>answer[c] = answer[p] + n − 2·size[c]<br>n = 6"}}}, {"line": 74, "say": "换根 2 → <b>4<\/b>：answer[4] = answer[2] + n − 2·size[4] = 6 + 6 − 2·1 = <b>10<\/b>（覆盖掉子树内的旧值 0）。 4 这一侧只有 1 个点变近，另外 5 个点变远，所以答案变大。", "stats": {"阶段": "正序", "看过的邻接": 10, "逆序合并": 5, "正序换根": 4}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "s6 d8", "parent": null}, {"id": 1, "label": "1", "sub": "s1 d12", "parent": 0}, {"id": 2, "label": "2", "sub": "s4 d6", "parent": 0}, {"id": 3, "label": "3", "sub": "s1 d10", "parent": 2}, {"id": 4, "label": "4", "sub": "s1 d10", "parent": 2}, {"id": 5, "label": "5", "sub": "s1 d0", "parent": 2}], "hi": [2], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "cur"}}, "order": {"type": "array", "items": ["0", "1", "2", "3", "4", "5"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "cur"}, "ptrs": {}}, "tab": {"type": "kv", "rows": [["0", "-1", "6", "8"], ["1", "0", "1", "12"], ["2", "0", "4", "6"], ["3", "2", "1", "10"], ["4", "2", "1", "10"], ["5", "2", "1", "0"]], "hi": ["4", "2"], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok", "4": "ok"}, "cols": ["点", "parents", "size", "dist"]}, "formula": {"type": "text", "html": "第 3 遍（正序换根）：<br>answer[c] = answer[p] + n − 2·size[c]<br>n = 6"}}}, {"line": 74, "say": "换根 2 → <b>5<\/b>：answer[5] = answer[2] + n − 2·size[5] = 6 + 6 − 2·1 = <b>10<\/b>（覆盖掉子树内的旧值 0）。 5 这一侧只有 1 个点变近，另外 5 个点变远，所以答案变大。", "stats": {"阶段": "正序", "看过的邻接": 10, "逆序合并": 5, "正序换根": 5}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "s6 d8", "parent": null}, {"id": 1, "label": "1", "sub": "s1 d12", "parent": 0}, {"id": 2, "label": "2", "sub": "s4 d6", "parent": 0}, {"id": 3, "label": "3", "sub": "s1 d10", "parent": 2}, {"id": 4, "label": "4", "sub": "s1 d10", "parent": 2}, {"id": 5, "label": "5", "sub": "s1 d10", "parent": 2}], "hi": [2], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "cur"}}, "order": {"type": "array", "items": ["0", "1", "2", "3", "4", "5"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "cur"}, "ptrs": {}}, "tab": {"type": "kv", "rows": [["0", "-1", "6", "8"], ["1", "0", "1", "12"], ["2", "0", "4", "6"], ["3", "2", "1", "10"], ["4", "2", "1", "10"], ["5", "2", "1", "10"]], "hi": ["5", "2"], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok", "4": "ok", "5": "ok"}, "cols": ["点", "parents", "size", "dist"]}, "formula": {"type": "text", "html": "第 3 遍（正序换根）：<br>answer[c] = answer[p] + n − 2·size[c]<br>n = 6"}}}, {"line": 75, "say": "返回 <b>[8, 12, 6, 10, 10, 10]<\/b>。三遍线性扫描：BFS 每条边从两头各看一次，逆序、正序每个点 O(1)，总 <b>O(N)<\/b>；邻接表、parents、order、两个数组都是 O(N) 空间。没有递归，链长 10^5 也不会爆栈。顺手：距离和最小的点 2 就是树的重心（follow-up 3）。", "stats": {"阶段": "正序", "看过的邻接": 10, "逆序合并": 5, "正序换根": 5}, "views": {"tree": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "s6 d8", "parent": null}, {"id": 1, "label": "1", "sub": "s1 d12", "parent": 0}, {"id": 2, "label": "2", "sub": "s4 d6", "parent": 0}, {"id": 3, "label": "3", "sub": "s1 d10", "parent": 2}, {"id": 4, "label": "4", "sub": "s1 d10", "parent": 2}, {"id": 5, "label": "5", "sub": "s1 d10", "parent": 2}], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "done"}}, "order": {"type": "array", "items": ["0", "1", "2", "3", "4", "5"], "hi": [], "marks": {}, "ptrs": {}}, "tab": {"type": "kv", "rows": [["0", "-1", "6", "8"], ["1", "0", "1", "12"], ["2", "0", "4", "6"], ["3", "2", "1", "10"], ["4", "2", "1", "10"], ["5", "2", "1", "10"]], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok", "4": "ok", "5": "ok"}, "cols": ["点", "parents", "size", "dist"]}, "formula": {"type": "text", "html": "第 3 遍（正序换根）：<br>answer[c] = answer[p] + n − 2·size[c]<br>n = 6"}}}]}], "why": {"title": "为什么换根，为什么用 BFS 顺序代替递归", "nav": "为什么这样做", "intro": ["关键一句：<b>相邻两个点的答案只差 n − 2·size<\/b>。树里 parent−child 这条边是两边唯一的通道，换根时每个点的距离恰好 +1 或 −1，所以只要一个点的答案，其余 n−1 个都能 O(1) 推出来。", "最自然的做法是每个点 BFS 一次再求和：相邻两个点的 BFS 几乎走同样的路，却每次从头再走，O(N²)。"], "boxes": [{"win": true, "tag": "主解：迭代换根 DP", "title": "三遍线性扫描，O(N)", "items": ["BFS 定父子和顺序：父亲一定排在孩子前面。", "逆序：孩子都先处理完，size[p] += size[c]，dist[p] += dist[c] + size[c]（子树里每个点多走一条边）。", "正序：父亲已是全树答案，answer[c] = answer[p] + n − 2·size[c]。", "没有递归：链长 10^5 也只要约 0.03 s。"]}, {"win": false, "tag": "最自然的替代：每个点 BFS", "title": "N 次全树搜索", "items": ["O(N²) 时间、O(N) 空间（复用队列和距离数组）。", "n = 3000 的随机树：暴力 0.58 s，主解 0.0007 s，结果一致。", "n = 10^5 时 10^10 步，跑不完。", "优势：直观、不会写错，适合对拍。"]}, {"win": false, "tag": "替代：递归换根 DP", "title": "同样 O(N)，但深链爆栈", "items": ["两个递归 dfs：后序算子树，前序换根，写法最贴合定义。", "树退化成链时递归深度 = n：链长 999 就 RecursionError（Python 默认上限 1000）。", "setrecursionlimit 调大后链长 10^5 可能直接把 C 栈撑爆，进程崩溃，比异常更难查。", "主解把后序换成「逆 BFS 序」、前序换成「正 BFS 序」，效果一样，不用栈。"]}]}, "scale": {"title": "规模一变，谁先扛不住", "intro": ["左边滑块调节点数 N。条长是按最坏情况估的基本操作数，每组按最大的那条画满。"], "params": [{"id": "N", "label": "节点数 N", "min": 1, "max": 7, "val": 4, "log": true}], "groups": [{"title": "时间", "unit": " 次", "rows": [["迭代换根 O(N)", "2*(N-1)*2+N+N", "g"], ["递归换根 O(N)", "2*(N-1)*2+N+N", "g"], ["每点 BFS O(N²)", "N*(N+2*(N-1))", "c"]]}, {"title": "空间", "unit": " 格", "rows": [["迭代换根：邻接表 + 4 个数组", "2*(N-1)+4*N", "g"], ["递归换根：同上 + 递归栈（链最坏 N 层）", "2*(N-1)+3*N+N", ""], ["每点 BFS：队列 + 距离数组", "2*N+2*(N-1)", "g"]]}], "note": "时间按「建图 2(N−1) 次 append + BFS 每条边看两次 + 逆序 N + 正序 N」估；每点 BFS 每次访问 N 个点、2(N−1) 个邻接。递归和迭代的总步数一样，差别在递归栈：链形树时 N 层，Python 1000 层就报错。"}, "ops": {"title": "每个操作到底花多少", "intro": ["树有 N 个点、N−1 条边。下面是代码里每种动作的代价。"], "cols": ["操作", "代码", "做了什么", "代价", "动画里在哪"], "code_col": 1, "cost_col": 3, "rows": [["建邻接表", "graph[a].append(b) / graph[b].append(a)", "每条无向边存两次", "O(1)，共 2(N−1) 次", "（动画开始前）"], ["BFS 出队", "node = traversal_order[order_index]", "order_index 往后挪就是出队，不 pop", "O(1)，每个点 1 次", "前段 order 黄色指针右移"], ["跳过父亲", "if neighbor == parents[node]: continue", "树里除父亲外的邻居都是孩子，不用 visited", "O(1)，每条边两头各看一次", "前段「跳过父亲」帧"], ["并到父亲", "subtree_sizes[parent] += ...; distance_sums[parent] += ... + size", "孩子子树的点数和距离和加到父亲上", "O(1)，每个点 1 次", "中段逆序，父亲 s/d 变大"], ["换根", "distance_sums[node] = distance_sums[parent] + n - 2 * size", "父亲全树答案 → 孩子全树答案", "O(1)，每个点 1 次", "后段正序，表格变绿"], ["找重心（follow-up 3）", "min(range(n), key=answer)", "距离和最小的点", "O(N)", "最后一帧"]]}, "cmp_note": "N 是节点数，E = N−1 是边数。面试先给每点 BFS 的 O(N²)，再推出换根公式 n − 2·size；写的时候主动说「树可能很深，我用 BFS 序代替递归」，这就是递归版和迭代版的 trade-off。", "extra": [{"id": "proof", "title": "为什么答案一定对（不变量）", "nav": "为什么一定对", "html": "<ol><li><b>BFS 顺序<\/b>：每个点被它父亲发现时才排进 traversal_order，所以父亲一定排在孩子前面。<\/li><li><b>逆序不变量<\/b>：逆序处理到某个点之前，排在它后面的每个点的 subtree_sizes / distance_sums 已经是「完整子树」的值。叶子子树大小 1、距离和 0；父亲的子树距离和 = Σ（孩子子树距离和 + 孩子子树大小），因为孩子子树里每个点到父亲都多走一条边。逆序结束时 distance_sums[0] 就是 0 到全树的距离和。<\/li><li><b>换根公式<\/b>：树里 parent−child 这条边是两侧唯一的通道。child 那一侧 size[child] 个点到 child 比到 parent 近 1，其余 n − size[child] 个点远 1，净变化 n − 2·size[child]，精确成立。<\/li><li><b>正序不变量<\/b>：正序处理到某个点之前，排在它前面的每个点 distance_sums 已经是全树答案；它的父亲排在它前面，所以公式右边是对的。<\/li><li><b>结束<\/b>：所有点都被正序推过一次，答案全部正确。注意第 3 遍用的 subtree_sizes 仍是以 0 为根的值，恰好就是「这条边 child 那一侧的点数」。<\/li><\/ol>"}, {"id": "pitfalls", "title": "易错现场", "nav": "易错", "html": "<ol><li><b>换根漏了乘 2<\/b>（写成 n − size）：样例得到 [8,13,10,15,15,15]，只有根对。<\/li><li><b>第一遍漏了 + size[child]<\/b>：子树里每个点多出来的那条边没算，样例得到 [0,4,−2,2,2,2]，还出了负数。<\/li><li><b>第一遍用正序<\/b>：处理孩子时孙子还没并上来，样例得到 [2,6,0,4,4,4]。<\/li><li><b>第二遍用逆序<\/b>：孙子先用了父亲还没换根的旧值，样例得到 [8,12,6,7,7,7]，0、1、2 碰巧对，只测根发现不了。<\/li><li><b>用递归写<\/b>：链长 999 就 RecursionError。<\/li><\/ol>"}], "uml": [{"title": "主流程：三遍扫描", "src": "flowchart TD\n  A[n, edges] --> B[build_graph 邻接表]\n  B --> C[BFS 从 0 出发 记 parents 和 traversal_order]\n  C --> D[size 全 1, dist 全 0]\n  D --> E[逆序遍历 node]\n  E --> E1{有父亲?}\n  E1 -- 是 --> E2[size p += size node, dist p += dist node + size node] --> E\n  E1 -- 否, 根 --> E\n  E -- 走完 --> F[dist 0 = 全树答案]\n  F --> G[正序遍历 node]\n  G --> G1{有父亲?}\n  G1 -- 是 --> G2[dist node = dist p + n - 2 size node] --> G\n  G1 -- 否 --> G\n  G -- 走完 --> H[返回 distance_sums]"}, {"title": "类图：函数和数组", "src": "classDiagram\n  class TreeDistModule {\n    +build_graph(n, edges) list\n    +sum_of_distances(n, edges) list\n  }\n  class BfsState {\n    +graph list of list\n    +parents list\n    +traversal_order list\n    +order_index int\n  }\n  class RerootState {\n    +subtree_sizes list 以 0 为根\n    +distance_sums list 先子树内 后全树\n  }\n  TreeDistModule ..> BfsState : 第 1 遍\n  BfsState --> RerootState : 逆序统计 正序换根"}, {"title": "时序图：换根 0 到 2", "src": "sequenceDiagram\n  participant P as 节点 0\n  participant C as 节点 2\n  Note over P: answer 0 = 8\n  P->>C: size 2 = 4, n = 6\n  Note over C: 子树 2 3 4 5 共 4 个点各近 1\n  Note over C: 其余 0 1 共 2 个点各远 1\n  C->>C: answer 2 = 8 + 6 - 8 = 6"}], "understand": {"plain": ["给你一棵树：<b>n<\/b> 个点（编号 0..n−1），<b>edges<\/b> 是 n−1 条无向边，每条边长 1。", "要你求：<b>站到每一个点上<\/b>，数它到其余每个点各要几步（路径上的边数），加起来；n 个点各一个数，按编号排成数组返回。", "树里两点之间只有一条路，所以「几步」是唯一的。n 可以到 10^5，树也可能是一条长链。"], "examples": [{"name": "样例 1", "input": {"n": {"type": "array", "items": ["6"], "hi": [], "marks": {}, "ptrs": {}}, "edges 画成树": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "", "parent": null}, {"id": 1, "label": "1", "sub": "", "parent": 0}, {"id": 2, "label": "2", "sub": "", "parent": 0}, {"id": 3, "label": "3", "sub": "", "parent": 2}, {"id": 4, "label": "4", "sub": "", "parent": 2}, {"id": 5, "label": "5", "sub": "", "parent": 2}], "hi": [], "marks": {}}}, "output": {"每个点的距离和（按编号）": {"type": "array", "items": ["8", "12", "6", "10", "10", "10"], "hi": [], "marks": {"2": "ok"}, "ptrs": {}, "labels": ["点 0", "点 1", "点 2", "点 3", "点 4", "点 5"]}}, "why": "站在 0：1、2 各 1 步，3、4、5 各 2 步，和 <b>8<\/b>；站在 2（正中间）最小 <b>6<\/b>；站在 1（最边上）最大 <b>12<\/b>；3、4、5 各 <b>10<\/b>。"}, {"name": "样例 2（一条链）", "input": {"n": {"type": "array", "items": ["4"], "hi": [], "marks": {}, "ptrs": {}}, "edges 画成树": {"type": "tree", "nodes": [{"id": 0, "label": "0", "sub": "", "parent": null}, {"id": 1, "label": "1", "sub": "", "parent": 0}, {"id": 2, "label": "2", "sub": "", "parent": 1}, {"id": 3, "label": "3", "sub": "", "parent": 2}], "hi": [], "marks": {}}}, "output": {"每个点的距离和": {"type": "array", "items": ["6", "4", "4", "6"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["点 0", "点 1", "点 2", "点 3"]}}, "why": "站在 0：1 + 2 + 3 = <b>6<\/b>；站在 1：1 + 1 + 2 = <b>4<\/b>；两头对称。"}], "rules": [{"rule": "距离数的是<b>边<\/b>，不是点。", "eg": "n = 2，edges = [[1, 0]] -> [1, 1]（不是 [2, 2]）。"}, {"rule": "要的是到所有点的<b>和<\/b>，不是到最远点的距离。", "eg": "链 0-1-2-3 -> [6, 4, 4, 6]；理解成最远距离会写出 [3, 2, 2, 3]。"}, {"rule": "自己到自己是 0，只有一个点时也要返回。", "eg": "n = 1，edges = [] -> [0]。"}, {"rule": "边没有方向，给的顺序也无所谓。", "eg": "edges 倒过来写成 [[2,5],[2,4],[2,3],[0,2],[0,1]]，答案还是 [8, 12, 6, 10, 10, 10]。"}], "idea": {"signals": ["「<b>每个点<\/b>都要答案」+ n 到 10^5：每点 BFS 一次是 10^10，必须让相邻点复用结果。", "「<b>树<\/b>」：一条边切开就是两半，两半之间只有这一条路 -> 根从一头挪到另一头，每个点的距离只会 +1 或 −1。", "「距离<b>和<\/b>」：只要知道「近了几个、远了几个」就能更新，不用知道每个点具体多远。"], "derive": ["手算时我们站到每个点上从头数一遍：这就是暴力，每点 BFS，O(n²)。", "对比 0 和 2 发现：挪一步只是 2 那一侧 4 个点各近 1、另一侧 2 个点各远 1，answer[2] = answer[0] + 2 − 4。", "「那一侧有几个点」= 以 0 为根时 2 的<b>子树大小<\/b> size[2]，所以 answer[child] = answer[parent] + n − 2·size[child]。", "于是只缺两样：每个点的子树大小 + 一个点（0）的答案。自底向上走一遍全有了，再自顶向下每个点 O(1) 推一次。", "「自底向上 / 自顶向下」都要「父亲在孩子前面」的顺序：BFS 记一遍，逆着走、顺着走，不用递归，长链也不爆栈。"], "why": ["<b>公式是精确的<\/b>：parent−child 这条边是两侧唯一的通道，child 那一侧每个点恰好近 1，另一侧恰好远 1，没有第三种点。", "<b>起点是对的<\/b>：逆序把孩子子树的距离和 + 点数加到父亲上（子树里每个点到父亲多走一条边），结束时 distance_sums[0] 就是 0 的全树答案。", "<b>不会用到没算好的值<\/b>：正序时父亲排在孩子前面，轮到孩子时父亲已经是全树答案；每个点推一次，全部算到。"], "not": ["「每个点都 BFS 一遍」：结果对，但随机树 n = 3000 实跑 0.72 s，主解 0.0008 s；n = 10^5 要 10^10 步。", "「换根时距离只变 1」写成 answer[child] = answer[parent] + n − size[child]（漏了乘 2）：样例得到 [8, 13, 10, 15, 15, 15]，只有根是对的。"]}, "ask": ["点编号是 0..n−1 吗？保证连通无环、n >= 1 吗？（是）", "边权都是 1 吗？（是；带权是追问）", "n 多大、树会不会退化成链？（10^5，会，所以别用递归）", "只要每个点的答案，还是要距离和最小的那个点？（后者是 follow-up 3）"], "card": "<p><b>题目<\/b>：n 个点的树，每条边长 1。<\/p><p><b>求<\/b>：每个点到其余所有点的距离之和，按编号返回。<\/p><p><b>样例 1<\/b>：n = 6，edges = [[0,1],[0,2],[2,3],[2,4],[2,5]] -> <b>[8, 12, 6, 10, 10, 10]<\/b>。<\/p><p>左边先像人一样站到每个点上数一遍，不看代码。<\/p>"}, "code": "# ===== 题目理解 =====\n# 给定一棵无根树，返回每个点到所有其他点的距离之和，结果按点编号排列。\n# 假设：点编号为 0..n-1，输入保证连通无环，所有边权都是 1，n >= 1。\n# 使用显式遍历顺序处理深树，不依赖 Python 的递归深度。\n# ===== 样例答案 =====\n# 输入 n = 6，edges = [[0,1],[0,2],[2,3],[2,4],[2,5]]\n# 输出 [8,12,6,10,10,10]。\n# ===== 核心思路（分步骤）=====\n# 1. 建立双向邻接表，临时把 0 当根，记录每个点的父节点和遍历顺序。\n#    顺序保证父节点先于子节点出现；反过来处理时，子树一定已经处理完成。\n# 2. 每个点的子树大小初始为 1，子树内距离和初始为 0。\n#    逆序处理子节点 child，将其大小累加到父节点 parent；\n#    父节点到该子树的距离和为 distance_sum[child] + subtree_size[child]。\n#    原因：从父节点出发，到子树里的每个点都要额外走一条边。\n#    逆序结束后，distance_sum[0] 就是 0 到整棵树的距离和。\n# 3. 正序从父节点向子节点换根。设子树大小为 size：\n#    子树内 size 个点的距离各减 1，其余 n-size 个点的距离各加 1。\n#    因此 answer[child] = answer[parent] + n - 2 * size。\n# 4. 父节点答案确定后才能推子节点，正序恰好满足这个依赖，最终得到全部答案。\n# ===== 代码结构 =====\n# - build_graph(n, edges)：把无向边转换为邻接表。\n# - sum_of_distances(n, edges)：建立父子顺序，逆序统计，再正序换根。\n# - main：初始化样例，验证单点、链、星形和深链，最后打印 ok。\n# ===== 复杂度 =====\n# N 为节点数，E 为边数；树中 E = N-1。\n# 主解：时间 O(N)，因为建图及三次遍历各处理 O(N) 个节点或边。\n# 主解：空间 O(N)，因为邻接表、父节点、遍历顺序和统计数组都是线性大小。\n# 朴素每点 BFS：时间 O(N^2)，因为 N 次搜索各访问整棵树；空间 O(N)，用于队列和距离。\n# 对比：换根复用父节点的距离和，将 N 次全树搜索缩减为常数次线性遍历。\n# ===== 解法对比 =====\n# - 每点 BFS：时间 O(N^2)，空间 O(N) | 优势：直观 | 劣势：重复搜索 | 选择：小树或对拍。\n# - 递归换根 DP：时间 O(N)，空间 O(N) | 优势：贴合子树定义 | 劣势：深链爆栈 | 选择：深度受控。\n# - 迭代换根 DP（主解）：时间 O(N)，空间 O(N) | 优势：支持深链 | 劣势：需保存顺序 | 选择：大树。\n\n\ndef build_graph(n: int, edges: list[list[int]]) -> list[list[int]]:\n    # 邻接表 adjacency list，graph[node] 保存该节点的所有邻居。\n    graph = [[] for _ in range(n)]\n    for first_node, second_node in edges:  # 无向边端点 undirected edge endpoints\n        graph[first_node].append(second_node)\n        graph[second_node].append(first_node)\n    return graph\n\n\ndef sum_of_distances(n: int, edges: list[list[int]]) -> list[int]:\n    # 输入 input：N 个节点和 N-1 条无向边；输出 output：按编号排列的距离和。\n    graph = build_graph(n, edges)  # 树的邻接表 tree adjacency list\n    parents = [-1] * n  # 父节点 parent nodes，根节点没有父节点\n    traversal_order = [0]  # 父先子后的顺序 parent-before-child order\n    order_index = 0  # 当前处理位置 current traversal index\n    while order_index < len(traversal_order):\n        node = traversal_order[order_index]  # 当前节点 current node\n        for neighbor in graph[node]:  # 相邻节点 adjacent node\n            if neighbor == parents[node]:\n                continue\n            # 输入是一棵树，除父节点外的邻居都是尚未访问的子节点。\n            parents[neighbor] = node\n            traversal_order.append(neighbor)\n        order_index += 1\n\n    subtree_sizes = [1] * n  # 子树节点数 subtree sizes，包含节点自身\n    distance_sums = [0] * n  # 先存子树距离和，换根后存全树距离和 distance sums\n    for node in reversed(traversal_order):\n        parent = parents[node]  # 当前节点的父节点 current node's parent\n        if parent == -1:\n            continue\n        subtree_sizes[parent] += subtree_sizes[node]\n        distance_sums[parent] += distance_sums[node] + subtree_sizes[node]\n\n    for node in traversal_order:\n        parent = parents[node]\n        if parent == -1:\n            continue\n        distance_sums[node] = distance_sums[parent] + n - 2 * subtree_sizes[node]\n    return distance_sums\n\n\n# ===== Follow-up 1：先给 O(N^2) 暴力 =====\n# 复杂度：时间 O(N^2)，因为每个起点都 BFS 整棵树；空间 O(N)，因为复用队列和距离数组。\n# 按题面要求只讲思路，不贴 brute 代码：每个起点独立 BFS，将各层深度累加。\n\n# ===== Follow-up 2：树很深，递归爆栈 =====\n# 复杂度：时间 O(N)，因为仍只扫描常数次节点和边；空间 O(N)，因为显式保存遍历顺序。\n# 按题面要求只讲改法：递归后序统计改为逆 BFS 序，递归换根改为正 BFS 序。\n# 主解已经直接采用此版本，N = 100000 的链也不会触发递归深度限制，无需额外改动行。\n\n# ===== Follow-up 3：求距离和最小的点（树的重心） =====\n# 复杂度：时间 O(N)，因为换根后再线性找最小值；空间 O(N)，因为保留换根所需数组。\n# 按题面要求不另写函数：在返回数组里取最小值对应的编号；若要所有重心，收集所有并列项。\n# 假设：只需一个点时，同分选编号最小的点。无权树上这样的点正是树的重心。\n\n# ===== 常见追问：树放不进内存 =====\n# 思路：借助外存遍历求重心并分片，记录块边界、块大小，以及边界到块内节点的距离和。\n# 块间用“距离和 + 节点数 * 额外距离”合并；块大小本身不足以恢复全部距离和。\n# 复杂度：具体时间和 I/O 次数依赖分片、边界数量及外存算法，不能直接保证 O(N)。\n# 空间：内存由单块与边界缓存大小决定，外存至少 O(N)，因为必须存储树和输出。\n\n# ===== 常见追问：多次修改边 =====\n# 思路：先明确是改边权，还是切边并连接新边，以及每次查询一个点还是全部点。\n# 动态树可考虑 Link-Cut Tree 配合额外距离聚合信息；已知全部操作时也可考虑离线分治。\n# 复杂度：取决于操作和聚合设计，不能把普通 Link-Cut Tree 直接当作距离和维护算法。\n# 若每次要求输出全部 N 个答案，单次输出就需要 Omega(N) 时间、O(N) 结果空间。\n\n\nif __name__ == '__main__':\n    # 初始化输入 init input\n    node_count = 6  # 节点总数 total node count\n    example_edges = [[0, 1], [0, 2], [2, 3], [2, 4], [2, 5]]  # 样例边 example edges\n\n    # 测试用例 test cases：输入保证为树，不测试空树、自环、重边或不连通图。\n    assert sum_of_distances(node_count, example_edges) == [8, 12, 6, 10, 10, 10]\n    assert sum_of_distances(1, []) == [0]\n    assert sum_of_distances(2, [[1, 0]]) == [1, 1]\n    assert sum_of_distances(4, [[0, 1], [1, 2], [2, 3]]) == [6, 4, 4, 6]\n    assert sum_of_distances(5, [[3, 0], [3, 1], [3, 2], [3, 4]]) == [7, 7, 7, 4, 7]\n    assert sum_of_distances(6, list(reversed(example_edges))) == [8, 12, 6, 10, 10, 10]\n\n    deep_count = 100000  # 深链长度 deep chain length\n    chain_edges = [[node - 1, node] for node in range(1, deep_count)]  # 链边 chain edges\n    chain_answers = sum_of_distances(deep_count, chain_edges)  # 深链答案 deep chain answers\n    for node, actual_sum in enumerate(chain_answers):\n        left_count = node  # 左侧节点数 nodes to the left\n        right_count = deep_count - node - 1  # 右侧节点数 nodes to the right\n        expected_sum = left_count * (left_count + 1) // 2 + right_count * (right_count + 1) // 2\n        assert actual_sum == expected_sum\n    print('ok')\n"};
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const SRC = D.code, LINES = SRC.split('\n');
+const HLL = pyHL(SRC);
+const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { RED.add(i); if (/^\s*#/.test(l) && i + 1 < LINES.length && LINES[i + 1].trim()) RED.add(i + 1); } });
+
+/* ---------- 静态部分 ---------- */
+$('lead').innerHTML = D.lead;
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+$('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
+$('whyT').textContent = D.why.title;
+$('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('whyB').innerHTML = D.why.boxes.map(b => '<div class="box ' + (b.win ? 'win' : 'lose') + '"><span class="tag">' + esc(b.tag) + '</span><h3>' + b.title + '</h3><ol>' + b.items.map(x => '<li>' + x + '</li>').join('') + '</ol></div>').join('');
+
+/* 规模滑块：rows 的 expr 是参数的 JS 表达式 */
+const S = D.scale;
+$('scT').textContent = S.title;
+$('scI').innerHTML = (S.intro || []).map(p => '<p>' + p + '</p>').join('');
+const fmt = n => n >= 1e12 ? (n / 1e12).toFixed(1) + ' 万亿' : n >= 1e8 ? (n / 1e8).toFixed(1) + ' 亿' : n >= 1e4 ? (n / 1e4).toFixed(1) + ' 万' : (Math.round(n * 10) / 10).toString();
+$('scS').innerHTML = S.params.map(p => '<div class="sl"><label for="sp_' + p.id + '">' + esc(p.label) + '</label><input id="sp_' + p.id + '" type="range" min="' + p.min + '" max="' + p.max + '" step="' + (p.step || (p.log ? 0.1 : 1)) + '" value="' + p.val + '"><span class="big" id="spv_' + p.id + '"></span></div>').join('');
+const exprs = S.groups.map(g => g.rows.map(r => new Function(...S.params.map(p => p.id), 'const lg=x=>Math.max(1,Math.log2(Math.max(1,x)));return (' + r[1] + ');')));
+function scaleDraw() {
+  const vals = S.params.map(p => { const raw = +$('sp_' + p.id).value; let v = p.log ? Math.round(10 ** raw) : raw; if (p.min_of) v = Math.min(v, vals_tmp[p.min_of] ?? v); vals_tmp[p.id] = v; return v; });
+  S.params.forEach((p, i) => $('spv_' + p.id).textContent = fmt(vals[i]));
+  $('scB').innerHTML = S.groups.map((g, gi) => {
+    const v = g.rows.map((r, ri) => Math.max(0, exprs[gi][ri](...vals))); const mx = Math.max(...v, 1e-9);
+    return '<div class="bars"><h3>' + esc(g.title) + '</h3>' + g.rows.map((r, ri) => '<div class="row"><span>' + esc(r[0]) + '</span><div class="bar ' + (r[2] || '') + '" style="width:' + Math.max(1.5, v[ri] / mx * 100) + '%"></div><span class="v">' + fmt(v[ri]) + esc(g.unit || '') + '</span></div>').join('') + '</div>';
+  }).join('');
+}
+const vals_tmp = {};
+S.params.forEach(p => $('sp_' + p.id).oninput = scaleDraw); scaleDraw();
+$('scN').textContent = S.note || '';
+
+$('opT').textContent = D.ops.title;
+$('opI').innerHTML = (D.ops.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('opH').innerHTML = '<tr>' + D.ops.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>';
+$('opR').innerHTML = D.ops.rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + c + '</b>' : D.ops.code_col === i ? '<code>' + esc(c) + '</code>' : D.ops.cost_col === i ? '<span class="big">' + c + '</span>' : c) + '</td>').join('') + '</tr>').join('');
+
+/* 解法对比：解析代码里的「===== 解法对比 =====」注释 */
+{
+  const a = LINES.findIndex(l => /^# =+ 解法对比/.test(l)); const out = [];
+  if (a >= 0) {
+    let cur = null;
+    for (let i = a + 1; i < LINES.length && LINES[i].startsWith('#') && !/^# =+/.test(LINES[i]); i++) {
+      const l = LINES[i].replace(/^#\s?/, '');
+      if (/^- /.test(l)) { cur = l.slice(2); out.push(cur); } else if (cur !== null) out[out.length - 1] += ' ' + l.trim();
+    }
+  }
+  const KW = /(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/g;
+  const rows = out.map(t => {
+    const ci = t.search(/[：:]/); const name = ci >= 0 ? t.slice(0, ci) : t; const body = ci >= 0 ? t.slice(ci + 1) : '';
+    const fk = body.search(/(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/);
+    const head = (fk >= 0 ? body.slice(0, fk) : body).replace(/[|；;。，,\s]+$/, '');
+    const parts = {}; let m; const re = new RegExp(KW.source, 'g'); const idx = [];
+    while ((m = re.exec(body))) idx.push([m.index, m[1], m.index + m[0].length]);
+    idx.forEach(([i, k, j], n) => { const v = body.slice(j, n + 1 < idx.length ? idx[n + 1][0] : body.length).replace(/[|；;。，,\s]+$/, '').trim(); const key = k === '优势' ? 'a' : k === '劣势' ? 'd' : 'w'; parts[key] = parts[key] ? parts[key] + '；' + v : v; });
+    const spm = head.match(/(额外|辅助)?空间/); const sp = spm ? spm.index : -1;   // 「额外空间」整个算空间列的标签，别把「额外」留在时间列
+    let tm = (sp >= 0 ? head.slice(0, sp) : head).replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim();
+    let spc = sp >= 0 ? head.slice(sp + spm[0].length).replace(/^[\s：:]+/, '').trim() : '';
+    const both = head.match(/时间\s*[\/、和]\s*空间(?:均为|都是|均)?\s*(O\([^)]*\))/);   // 「初始化时间/空间 O(S)，抽样 O(1)」：两列共用 O(S)
+    if (both) { tm = head.replace(both[0], " " + both[1]).replace(/\s+/g, " ").replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim(); spc = both[1]; }
+    if (!parts.w && parts.d) { let k = parts.d.search(/\s*\|\s*/); if (k < 0) k = parts.d.search(/[；;，,]\s*(?=适合|适用|选用)/); if (k >= 0) { parts.w = parts.d.slice(k).replace(/^[\s|；;，,]+/, ''); parts.d = parts.d.slice(0, k).trim(); } }
+    if (!parts.w && parts.a) { const k = parts.a.search(/[；;]\s*(?=适合|适用)/); if (k >= 0) { parts.w = parts.a.slice(k + 1).trim(); parts.a = parts.a.slice(0, k).trim(); } }
+    parts.w = (parts.w || '').replace(/^(适合|适用|选用)(?:于|在)?[：:]?\s*/, '')   // 「适用于…」要连「于」一起去掉.replace(/[|。\s]+$/, '');
+    return [name, tm, spc, parts.a || '', parts.d || '', parts.w || ''];
+  });
+  $('cmpR').innerHTML = rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + esc(c) + '</b>' : i < 3 ? '<span class="big">' + esc(c) + '</span>' : esc(c)) + '</td>').join('') + '</tr>').join('');
+  $('cmpN').innerHTML = D.cmp_note || '';
+}
+
+$('extra').innerHTML = (D.extra || []).map((x, i) => '<section class="band" id="' + x.id + '"' + (i % 2 ? '' : ' style="background:var(--skyp)"') + '><div class="wrap"><h2>' + esc(x.title) + '</h2><div class="extra">' + x.html + '</div></div></section>').join('');
+$('umlB').innerHTML = D.uml.map((u, i) => '<div><h3>' + esc(u.title) + '</h3><div class="mermaid" id="m' + i + '">' + esc(u.src) + '</div></div>').join('');
+$('full').innerHTML = HLL.map((h, i) => RED.has(i) ? '<span class="red">' + h + '\n</span>' : h + '\n').join('');
+const copyTo = (id, text, label) => { $(id).onclick = async () => { try { await navigator.clipboard.writeText(text); $(id).textContent = '已复制'; setTimeout(() => $(id).textContent = label, 1500); } catch (e) { $(id).textContent = '复制失败，请手动选中'; } }; };
+copyTo('copy', SRC, '复制代码'); copyTo('copymd', '```python\n' + SRC + '\n```\n', '复制 Markdown');
+
+/* ---------- 代码面板：显示当前行所在的顶层函数/类 ---------- */
+const blocks = [];
+for (let i = 0; i < LINES.length; i++) {
+  if (/^(def |class |async def |@)/.test(LINES[i]) && !(i > 0 && /^@/.test(LINES[i - 1]))) {
+    let j = i + 1; while (j < LINES.length && (LINES[j] === '' || /^\s/.test(LINES[j]) || /^@/.test(LINES[j - 1]) && /^(def|class)/.test(LINES[j]))) j++;
+    while (j > i + 1 && LINES[j - 1] === '') j--;
+    blocks.push([i, j]);
+  }
+}
+let shown = null;
+function showCode(line) {
+  const idx = line - 1; let b = blocks.find(([s, e]) => idx >= s && idx < e);
+  if (!b) b = [Math.max(0, idx - 12), Math.min(LINES.length, idx + 13)];
+  const key = b.join(',');
+  if (shown !== key) {
+    shown = key;
+    $('code').innerHTML = LINES.slice(b[0], b[1]).map((l, k) => {
+      const n = b[0] + k; const body = HLL[n];
+      return '<span class="ln' + (RED.has(n) ? ' red' : '') + '" data-n="' + (n + 1) + '">' + (body || ' ') + '</span>';
+    }).join('');
+    const hd = LINES.slice(b[0], b[1]).find(l => /^(?:async )?(?:def|class) /.test(l)) || ''; const m = hd.match(/^(?:async )?(?:def|class) (\w+)/); $('fn').textContent = m ? (hd.startsWith('class') ? 'class ' : 'def ') + m[1] + '  ·  第 ' + (b[0] + 1) + '–' + b[1] + ' 行' : '第 ' + (b[0] + 1) + '–' + b[1] + ' 行';
+  }
+  document.querySelectorAll('.codep .ln').forEach(el => el.classList.toggle('hl', +el.dataset.n === line));
+  const hl = document.querySelector('.codep .ln.hl'); if (hl) { const pre = $('code'); pre.scrollTop = Math.max(0, hl.offsetTop - pre.clientHeight / 2); }
+}
+
+/* ---------- 视图渲染器 ---------- */
+const cls = (v, k) => (v.marks && v.marks[k]) || '';
+const hasHi = (v, k) => (v.hi || []).some(h => String(h) === String(k));
+const R = {
+  array(v) {
+    const ptr = {}; for (const [n, i] of Object.entries(v.ptrs || {})) { if (Array.isArray(i)) (ptr[n] = ptr[n] || []).push(...i); else if (i !== null && i !== undefined) (ptr[i] = ptr[i] || []).push(n); }
+    return '<div class="arr">' + v.items.map((x, i) => '<div class="c ' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '"><span class="i">' + esc(v.labels ? v.labels[i] : i) + '</span><div class="v">' + esc(x) + '</div><span class="p">' + esc((ptr[i] || []).join(' ')) + '</span></div>').join('') + (v.items.length ? '' : '<span class="note">空</span>') + '</div>';
+  },
+  grid(v) {
+    const rl = v.rowlab, cl = v.collab;
+    return '<div class="scroll"><table class="grid">' + (cl ? '<tr>' + (rl ? '<th></th>' : '') + cl.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + v.cells.map((row, r) => '<tr>' + (rl ? '<th>' + esc(rl[r]) + '</th>' : '') + row.map((x, c) => '<td><div class="' + cls(v, r + ',' + c) + (hasHi(v, r + ',' + c) ? ' hi' : '') + '">' + esc(x) + '</div></td>').join('') + '</tr>').join('') + '</table></div>';
+  },
+  list(v) {
+    return '<div class="lst' + (v.vertical ? ' vert' : '') + '">' + (v.items.length ? v.items.map((x, i) => '<span class="' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '">' + esc(x) + '</span>').join('') : '<span class="dim">空</span>') + '</div>';
+  },
+  kv(v) {
+    return '<div class="scroll"><table class="kv">' + (v.cols ? '<tr>' + v.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + (v.rows.length ? v.rows.map(r => '<tr class="' + cls(v, r[0]) + (hasHi(v, r[0]) ? ' cur' : '') + '">' + r.map(c => '<td>' + esc(c) + '</td>').join('') + '</tr>').join('') : '<tr><td class="note">空</td></tr>') + '</table></div>';
+  },
+  intervals(v) {
+    const lo = v.lo, hi = v.hi_x, span = Math.max(1e-9, hi - lo), x = t => (t - lo) / span * 100;
+    const rows = {}; v.bars.forEach(b => (rows[b.row ?? b.label] = rows[b.row ?? b.label] || []).push(b));
+    return '<div class="ivs">' + Object.entries(rows).map(([r, bs]) => '<div class="row"><span>' + esc(r) + '</span><div class="lane">' + bs.map(b => '<div class="b ' + (b.cls || '') + '" style="left:' + x(b.s) + '%;width:' + Math.max(1, x(b.e) - x(b.s)) + '%" title="' + esc(b.s + '–' + b.e) + '">' + esc(b.text ?? (b.s + '–' + b.e)) + '</div>').join('') + (v.cursor !== undefined && v.cursor !== null ? '<div class="cursor" style="left:' + x(v.cursor) + '%"></div>' : '') + '</div></div>').join('') + '<div class="axis"><span>' + esc(lo) + '</span><span>' + esc(hi) + '</span></div></div>';
+  },
+  text(v) { return '<div class="txt">' + v.html + '</div>'; },
+  heap(v) { return svgTree(v.items.map((it, i) => ({id: i, label: Array.isArray(it) ? it[0] : it, sub: Array.isArray(it) ? it[1] : '', parent: i ? (i - 1) >> 1 : null})), v, true); },
+  tree(v) { return svgTree(v.nodes, v, false); },
+  graph(v) {
+    const W = 460, H = v.height || 300, n = v.nodes.length, P = {};
+    v.nodes.forEach((nd, i) => { const a = 2 * Math.PI * i / Math.max(1, n) - Math.PI / 2; P[nd.id] = [(nd.x ?? (.5 + .4 * Math.cos(a))) * (W - 70) + 35, (nd.y ?? (.5 + .4 * Math.sin(a))) * (H - 70) + 35]; });
+    let s = '<defs><marker id="ar" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--mute)"/></marker><marker id="arh" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--coral)"/></marker></defs>';
+    for (const e of v.edges) {
+      const [a, b] = [P[e.a], P[e.b]]; if (!a || !b) continue; const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1, r = 22;
+      const x1 = a[0] + dx / L * r, y1 = a[1] + dy / L * r, x2 = b[0] - dx / L * r, y2 = b[1] - dy / L * r;
+      const col = e.cls === 'hi' || e.cls === 'cur' ? 'var(--coral)' : e.cls === 'ok' ? 'var(--good)' : e.cls === 'dim' ? 'var(--line)' : e.cls === 'bad' ? 'var(--coral)' : 'var(--mute)';
+      s += '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" stroke="' + col + '" stroke-width="' + (e.cls && e.cls !== 'dim' ? 4 : 2) + '"' + (e.cls === 'bad' ? ' stroke-dasharray="6 5"' : '') + (v.directed ? ' marker-end="url(#' + (e.cls === 'hi' || e.cls === 'cur' ? 'arh' : 'ar') + ')"' : '') + '/>';
+      if (e.label !== undefined && e.label !== '') s += '<text x="' + ((x1 + x2) / 2 + 4) + '" y="' + ((y1 + y2) / 2 - 4) + '" font-size="12" fill="var(--ink)">' + esc(e.label) + '</text>';
+    }
+    for (const nd of v.nodes) s += node(P[nd.id][0], P[nd.id][1], nd.label ?? nd.id, nd.sub, cls(v, nd.id), hasHi(v, nd.id), 22);
+    return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="图">' + s + '</svg>';
+  },
+};
+function node(x, y, label, sub, c, h, r) {
+  const fill = {cur: 'var(--sun)', ok: 'var(--good)', bad: 'var(--coral)', done: 'var(--sky)', sel: '#a78bfa', dim: 'var(--card)'}[c] || 'var(--card)';
+  const ink = c === 'done' || c === 'ok' || c === 'bad' ? '#fff' : c === 'cur' || c === 'sel' ? '#14142b' : 'var(--ink)';
+  let s = '<circle cx="' + x + '" cy="' + y + '" r="' + r + '" fill="' + fill + '" stroke="' + (h ? 'var(--coral)' : 'var(--line)') + '" stroke-width="' + (h ? 5 : 2) + '"' + (c === 'dim' ? ' opacity=".45"' : '') + '/>';
+  s += '<text x="' + x + '" y="' + (y + (sub !== undefined && sub !== '' ? -2 : 5)) + '" text-anchor="middle" font-size="' + (String(label).length > 4 ? 11 : 15) + '" font-weight="600" fill="' + ink + '">' + esc(String(label).slice(0, 9)) + '</text>';
+  if (sub !== undefined && sub !== '') s += '<text x="' + x + '" y="' + (y + 13) + '" text-anchor="middle" font-size="10" fill="' + ink + '">' + esc(String(sub).slice(0, 10)) + '</text>';
+  return s;
+}
+function svgTree(nodes, v, isHeap) {
+  if (!nodes.length) return '<p class="note">空</p>';
+  const kids = {}, byId = {}; let root = null;
+  nodes.forEach(n => { byId[n.id] = n; if (n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))) root = root ?? n.id; else (kids[n.parent] = kids[n.parent] || []).push(n.id); });
+  const roots = nodes.filter(n => n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))).map(n => n.id);
+  const pos = {}; let leaf = 0, maxd = 0;
+  const lay = (id, d) => { maxd = Math.max(maxd, d); const ks = kids[id] || []; if (!ks.length) { pos[id] = [leaf++, d]; return; } ks.forEach(k => lay(k, d + 1)); pos[id] = [(pos[ks[0]][0] + pos[ks[ks.length - 1]][0]) / 2, d]; };
+  roots.forEach(r => lay(r, 0));
+  const W = 460, rowH = 74, H = (maxd + 1) * rowH + 30, r = 24, X = i => (i + .5) / Math.max(1, leaf) * W, Y = d => 40 + d * rowH;
+  let s = '';
+  nodes.forEach(n => { if (pos[n.parent] && pos[n.id]) s += '<line x1="' + X(pos[n.parent][0]) + '" y1="' + Y(pos[n.parent][1]) + '" x2="' + X(pos[n.id][0]) + '" y2="' + Y(pos[n.id][1]) + '" stroke="var(--line)" stroke-width="3"/>'; });
+  nodes.forEach(n => { const [i, d] = pos[n.id]; s += node(X(i), Y(d), n.label ?? n.id, n.sub, cls(v, n.id), hasHi(v, n.id), r); if (isHeap) s += '<text x="' + (X(i) + r + 2) + '" y="' + (Y(d) - r + 4) + '" font-size="10" fill="var(--mute)">[' + n.id + ']</text>'; });
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="树">' + s + '</svg>';
+}
+
+/* ---------- 先把题目读懂：白话 + 样例输入输出图 + 易读错的规则 + 先问清 ---------- */
+const U = D.understand;
+const drawViews = vs => Object.entries(vs || {}).map(([lab, v]) => '<div class="lab">' + esc(lab) + '</div><div class="vw">' + (typeof v === 'string' ? '<p>' + v + '</p>' : R[v.type](v)) + '</div>').join('');
+if (U) {
+  let h = '<h2>先把题目读懂</h2>' + (U.plain || []).map(p => '<p>' + p + '</p>').join('');
+  (U.examples || []).forEach(ex => {
+    h += '<h3>' + esc(ex.name || '样例') + '</h3><div class="io"><div class="side"><h4>输入</h4>' + drawViews(ex.input) + '</div><div class="arrow" aria-hidden="true">→</div><div class="side"><h4>输出</h4>' + drawViews(ex.output) + '</div></div>' + (ex.why ? '<div class="why">' + ex.why + '</div>' : '');
+  });
+  const I = U.idea || {}; const ol = xs => '<ol>' + xs.map(x => '<li>' + x + '</li>').join('') + '</ol>';
+  if (I.signals || I.derive) h += '<h3>怎么想到这个算法</h3>' + (I.signals ? '<p><b>题目里的信号：</b></p>' + ol(I.signals) : '') + (I.derive ? '<p><b>从手算一步步推到算法：</b></p>' + ol(I.derive) : '');
+  if (I.why) h += '<h3>为什么这个算法能解这道题</h3>' + ol(I.why);
+  if (I.not) h += '<h3>直觉做法为什么不行</h3>' + ol(I.not);
+  if (U.rules && U.rules.length) h += '<h3>容易读错的规则</h3><table class="rules">' + U.rules.map(r => '<tr><td>' + r.rule + '</td><td>' + (r.eg || '') + '</td></tr>').join('') + '</table>';
+  if (U.ask && U.ask.length) h += '<h3>开写前先问清</h3><ol>' + U.ask.map(a => '<li>' + a + '</li>').join('') + '</ol>';
+  h += '<p class="note">下面第一个动画「' + esc((D.scenes.find(s => s.kind === 'read') || {}).name || '读题') + '」不跑代码，像人一样把样例手算一遍；后面的动画才跑真实代码。</p>';
+  $('und').innerHTML = h; $('und').hidden = false;
+  $('card').innerHTML = U.card || ((U.plain || []).map(p => '<p>' + p + '</p>').join(''));
+}
+
+/* ---------- 动画 ---------- */
+let SC = 0, step = -1, timer = null;
+$('scenes').innerHTML = D.scenes.length > 1 ? D.scenes.map((s, i) => '<button data-i="' + i + '" aria-pressed="' + (i === 0) + '">' + esc(s.name) + '</button>').join('') : '';
+$('scenes').onclick = e => { const b = e.target.closest('button'); if (!b) return; stop(); SC = +b.dataset.i; step = -1; document.querySelectorAll('#scenes button').forEach(x => x.setAttribute('aria-pressed', x === b)); build(); render(); };
+function build() {
+  const sc = D.scenes[SC];
+  $('views').className = 'views' + (sc.panels.length > 1 && sc.panels.every(p => !p.wide) && sc.panels.length % 2 === 0 ? ' two-col' : '');
+  $('views').innerHTML = sc.panels.map(p => '<div class="panel' + (p.wide ? ' wide' : '') + '"><h3>' + esc(p.title) + '</h3><div class="vw" id="v_' + p.id + '"></div>' + (p.note ? '<div class="note">' + esc(p.note) + '</div>' : '') + '</div>').join('');
+  shown = null;
+}
+function render() {
+  const sc = D.scenes[SC], F = sc.frames, st = step < 0 ? sc.start || F[0] : F[step];
+  for (const p of sc.panels) { const v = st.views[p.id]; $('v_' + p.id).innerHTML = v ? R[v.type || p.type](v) : '<p class="note">（这一步没用到）</p>'; }
+  const rd = sc.kind === 'read';
+  $('code').hidden = rd; $('card').hidden = !rd; $('codeT').textContent = rd ? '题目卡（读题，不跑代码）' : '正在执行哪一行';
+  if (rd) { $('fn').textContent = '照题意手算样例'; shown = null; } else showCode(st.line);
+  $('say').innerHTML = step < 0 ? (sc.intro || '点「下一步」开始。') : st.say;
+  $('stats').innerHTML = Object.entries(st.stats || {}).map(([k, v]) => '<span>' + esc(k) + ' <b>' + esc(v) + '</b></span>').join('');
+  $('bar').style.width = ((step + 1) / F.length * 100) + '%';
+}
+const go = d => { step = Math.max(-1, Math.min(D.scenes[SC].frames.length - 1, step + d)); render(); if (step === D.scenes[SC].frames.length - 1) stop(); };
+const stop = () => { clearInterval(timer); timer = null; $('play').textContent = '自动播放'; };
+$('next').onclick = () => go(1); $('prev').onclick = () => go(-1);
+$('reset').onclick = () => { stop(); step = -1; render(); };
+$('play').onclick = () => { if (timer) return stop(); if (step === D.scenes[SC].frames.length - 1) step = -1; $('play').textContent = '暂停'; timer = setInterval(() => go(1), +$('speed').value); };
+$('speed').onchange = () => { if (timer) { stop(); $('play').click(); } };
+document.addEventListener('keydown', e => { if (e.target.closest('input,select')) return; if (e.key === 'ArrowRight') go(1); if (e.key === 'ArrowLeft') go(-1); });
+build(); render();
+window.__viz = {scenes: D.scenes.length, frames: D.scenes.map(s => s.frames.length), go, pick: i => $('scenes').querySelectorAll('button')[i]?.click()};
+
+try { mermaid.initialize({startOnLoad: false, theme: matchMedia('(prefers-color-scheme: dark)').matches || document.documentElement.dataset.theme === 'dark' ? 'dark' : 'default'}); mermaid.run({nodes: document.querySelectorAll('.mermaid')}); } catch (e) {}
+}
+</script>
+</body>
+</html>

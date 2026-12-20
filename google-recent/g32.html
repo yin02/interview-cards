@@ -1,0 +1,532 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 32 题 · 恰好 K 种不同整数的子数组</title>
+<meta name="claude:search" content="一个讲解 Subarrays with K Different Integers（LC 992，恰好 K 个不同整数的子数组）的交互动画页：逐步看「至多 k 种」滑动窗口怎么加右端、缩左端、每步加 right − left + 1，再看恰好 k = 至多 k − 至多 (k−1) 为什么对；follow-up 用 far/near/right 三指针一次遍历。有规模滑块、操作代价表、易错现场、流程图和类图、完整 Python 代码。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=ZCOOL+KuaiLe&family=Noto+Sans+SC:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0e1020);--ink:light-dark(#14142b,#f1f1fa);--mute:light-dark(#5b5b78,#a9a9c4);
+--sky:light-dark(#2b6fff,#4d86ff);--skyp:light-dark(#e8efff,#161c3a);--coral:light-dark(#ff4f6d,#ff6b85);--sun:#ffc93c;
+--card:light-dark(#f6f7fb,#171a30);--line:light-dark(#dcdff0,#2a2e4c);--good:light-dark(#0f9d6b,#34d399);--code:light-dark(#0f1226,#0a0c1a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Noto Sans SC",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"ZCOOL KuaiLe","Noto Sans SC",sans-serif;font-weight:400;line-height:1.1;margin:0 0 .4em}
+h1{font-size:clamp(32px,5vw,50px)}h2{font-size:clamp(26px,3.4vw,38px)}h3{font-size:22px}
+p{margin:.3em 0 .8em;max-width:70ch}
+.band{padding-block:clamp(28px,4vw,60px);padding-inline:max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.hero{background:var(--sky);color:#fff}
+.hero p{color:#eaf0ff;font-size:17px}
+.hero b{color:var(--sun)}
+pre,.scroll{overflow-x:auto}
+code,pre{font-family:"JetBrains Mono",ui-monospace,monospace}
+nav.scroll{display:flex;gap:8px;flex-wrap:nowrap;margin-top:14px}
+nav.scroll a{flex:none;color:#fff;background:rgba(255,255,255,.16);padding:8px 14px;border-radius:999px;text-decoration:none;font-size:14px}
+/* stage */
+.stage{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.25fr) minmax(0,1.15fr);gap:14px;margin-top:18px}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.codep{grid-column:1/-1}}
+@media(max-width:640px){.stage{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.panel h3{font-size:19px;margin-bottom:8px}
+.tree div{display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:8px;font-size:14px;transition:background .25s}
+.tree .sz{margin-left:auto;font:600 13px "JetBrains Mono",monospace;padding:1px 7px;border-radius:999px;background:var(--card)}
+.tree .cur{background:var(--sun);color:#14142b}
+.tree .inheap .sz{background:var(--sky);color:#fff}
+.tree .gone{opacity:.45;text-decoration:line-through}
+.tree .queued{outline:2px dashed var(--sky)}
+.q{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;min-height:30px}
+.q span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:2px 8px}
+.qlab{font-size:13px;color:var(--mute);margin-top:10px}
+svg text{font-family:"JetBrains Mono",monospace}
+#heap{width:100%;height:300px;display:block}
+.incoming{display:flex;align-items:center;gap:10px;min-height:46px;font-size:15px}
+.chip{font:600 14px "JetBrains Mono",monospace;padding:6px 12px;border-radius:12px;background:var(--coral);color:#fff}
+.chip.ok{background:var(--good)}.chip.no{background:var(--mute)}
+.codep pre{margin:0;background:var(--code);color:#dfe3ff;border-radius:12px;padding:10px 0;font-size:12.5px;line-height:1.55;max-height:430px}
+.codep .ln{display:block;padding:0 12px;white-space:pre}
+.codep .ln.hl{background:rgba(255,201,60,.28);box-shadow:inset 4px 0 0 var(--sun)}
+.codep .cm{color:#8f97c9}
+.say{grid-column:1/-1;display:grid;grid-template-columns:auto minmax(0,1fr);gap:14px;align-items:center}
+.bubble{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px 18px;font-size:17px;position:relative;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.bubble:before{content:"";position:absolute;left:-12px;top:22px;border:8px solid transparent;border-right:12px solid var(--bg)}
+.ctl{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button,select{font:600 16px "Noto Sans SC",sans-serif;min-height:44px;padding:0 18px;border-radius:12px;border:0;background:#fff;color:#14142b;cursor:pointer}
+button.main{background:var(--sun)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--sun);outline-offset:2px}
+.stats{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}
+.stats span{background:rgba(255,255,255,.16);padding:6px 12px;border-radius:10px;font-size:14px}
+.stats b{font:600 16px "JetBrains Mono",monospace;color:var(--sun)}
+.prog{flex:1 1 160px;height:8px;background:rgba(255,255,255,.25);border-radius:9px;overflow:hidden}
+.prog i{display:block;height:100%;background:var(--sun);width:0}
+/* sections */
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}
+@media(max-width:760px){.two{grid-template-columns:minmax(0,1fr)}}
+.box{background:var(--card);border-radius:18px;padding:18px}
+.box.win{box-shadow:inset 0 0 0 3px var(--good)}
+.box.lose{box-shadow:inset 0 0 0 3px var(--coral)}
+.tag{display:inline-block;font-size:13px;font-weight:800;padding:2px 10px;border-radius:999px;color:#fff;background:var(--good);margin-bottom:8px}
+.box.lose .tag{background:var(--coral)}
+ol,ul{padding-left:1.3em;margin:.3em 0}li{margin:.25em 0}
+.bars .row{display:grid;grid-template-columns:7.5em minmax(0,1fr) 9em;gap:10px;align-items:center;margin:8px 0;font-size:15px}
+.bars .bar{height:22px;border-radius:7px;background:var(--sky);transition:width .3s}
+.bars .bar.c{background:var(--coral)}.bars .bar.g{background:var(--good)}
+.bars .v{font:13px "JetBrains Mono",monospace;color:var(--mute);text-align:right}
+.sl{display:grid;grid-template-columns:7.5em minmax(0,1fr) 6em;gap:10px;align-items:center;margin:10px 0}
+input[type=range]{width:100%;accent-color:var(--sky);height:32px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:800}
+td code{font-size:13px;background:var(--card);padding:1px 6px;border-radius:6px}
+.big{font:600 15px "JetBrains Mono",monospace;color:var(--sky)}
+.mermaid{background:var(--card);border-radius:18px;padding:14px;overflow-x:auto}
+.full pre{background:var(--code);color:#dfe3ff;border-radius:14px;padding:16px;font-size:13px;line-height:1.55;max-height:640px}
+.copy{float:right;margin-bottom:8px}
+.note{font-size:13px;color:var(--mute)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:800}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* Python 高亮配色（深色代码底，两种主题都用同一套） */
+pre .kw{color:#c792ea}pre .bi{color:#82aaff}pre .fn{color:#ffcb6b;font-weight:600}pre .ca{color:#89ddff}
+pre .st{color:#c3e88d}pre .nu{color:#f78c6c}pre .dc{color:#f07178}pre .cm{color:#8f97c9;font-style:italic}
+pre .red{display:block;background:rgba(255,80,80,.16);box-shadow:inset 3px 0 #ff5a5a}
+code,pre{font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0}
+.copyrow{display:flex;gap:8px;margin:0 0 10px}
+
+/* ---- 通用视图 ---- */
+.stage{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr)}}
+.views{display:grid;gap:14px;align-content:start}
+.views.two-col{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+@media(max-width:640px){.views.two-col{grid-template-columns:minmax(0,1fr)}}
+.panel.wide{grid-column:1/-1}
+.panel .note{margin-top:6px}
+.vw svg{width:100%;display:block}
+.arr{display:flex;flex-wrap:wrap;gap:6px 4px}
+.arr .c{display:flex;flex-direction:column;align-items:center;min-width:42px}
+.arr .v{min-width:42px;min-height:40px;padding:0 8px;display:grid;place-items:center;border-radius:10px;background:var(--card);border:2px solid var(--line);font:600 15px "JetBrains Mono",monospace;transition:background .2s}
+.arr .i{font:11px "JetBrains Mono",monospace;color:var(--mute)}
+.arr .p{font:600 11px "Noto Sans SC",sans-serif;color:var(--coral);min-height:15px;text-align:center;line-height:1.2}
+.grid{border-collapse:separate;border-spacing:4px;width:auto}
+.grid td,.grid th{padding:0;border:0;text-align:center;font:600 14px "JetBrains Mono",monospace}
+.grid td>div{min-width:38px;height:38px;padding:0 4px;display:grid;place-items:center;border-radius:9px;background:var(--card);border:2px solid var(--line);transition:background .2s}
+.grid th{font:11px "JetBrains Mono",monospace;color:var(--mute);font-weight:400;padding:0 4px}
+.kv{width:100%;font-size:14px}
+.kv td,.kv th{padding:6px 8px}
+.kv td:first-child{font:600 13px "JetBrains Mono",monospace}
+.kv tr.cur td{background:var(--sun);color:#14142b}
+.kv tr.ok td{background:color-mix(in srgb,var(--good) 22%,transparent)}
+.kv tr.bad td{background:color-mix(in srgb,var(--coral) 22%,transparent)}
+.kv tr.dim td{opacity:.45}
+.lst{display:flex;flex-wrap:wrap;gap:6px;min-height:30px}
+.lst span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:3px 9px;border:2px solid transparent}
+.lst.vert{flex-direction:column;align-items:stretch}
+.ivs .row{display:grid;grid-template-columns:6.5em minmax(0,1fr);gap:8px;align-items:center;margin:5px 0;font-size:13px}
+.ivs .lane{position:relative;height:24px;background:var(--card);border-radius:7px}
+.ivs .b{position:absolute;top:2px;bottom:2px;border-radius:6px;background:var(--sky);color:#fff;font:600 11px "JetBrains Mono",monospace;display:grid;place-items:center;overflow:hidden;white-space:nowrap}
+.ivs .cursor{position:absolute;top:-4px;bottom:-4px;width:3px;background:var(--coral);border-radius:2px}
+.ivs .axis{display:flex;justify-content:space-between;font:11px "JetBrains Mono",monospace;color:var(--mute);margin-left:calc(6.5em + 8px)}
+.txt{font-size:15px}
+/* 标记颜色 */
+.cur{--mk:var(--sun)}.ok{--mk:var(--good)}.bad{--mk:var(--coral)}.done{--mk:var(--sky)}.sel{--mk:#a78bfa}
+.arr .cur .v,.arr .ok .v,.arr .bad .v,.arr .done .v,.arr .sel .v,.grid td>div.cur,.grid td>div.ok,.grid td>div.bad,.grid td>div.done,.grid td>div.sel,.lst span.cur,.lst span.ok,.lst span.bad,.lst span.done,.lst span.sel{background:var(--mk);border-color:var(--mk);color:#14142b}
+.arr .done .v,.grid td>div.done,.lst span.done,.ivs .b.done{color:#fff}
+.arr .hi .v,.grid td>div.hi,.lst span.hi{border-color:var(--coral);box-shadow:0 0 0 3px color-mix(in srgb,var(--coral) 35%,transparent)}
+.arr .dim,.grid td>div.dim,.lst span.dim{opacity:.4}
+.ivs .b.ok{background:var(--good)}.ivs .b.bad{background:var(--coral)}.ivs .b.cur{background:var(--sun);color:#14142b}.ivs .b.dim{opacity:.35}.ivs .b.sel{background:#a78bfa}
+.scenes{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.scenes button{background:rgba(255,255,255,.16);color:#fff}
+.scenes button[aria-pressed=true]{background:#fff;color:#14142b}
+.fnname{font:600 12px "JetBrains Mono",monospace;color:var(--mute);margin:-4px 0 6px}
+.extra{max-width:900px}
+.codep pre{position:relative}
+.und{background:var(--bg);color:var(--ink);border-radius:22px;padding:18px 20px;margin:16px 0 18px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.und h2{margin:0 0 8px;font-size:22px}.und h3{margin:16px 0 8px;font-size:17px}
+.und p,.und li{color:var(--ink);font-size:15.5px;line-height:1.7}.und p{margin:4px 0}
+.und .io{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:12px;align-items:center;margin:8px 0}
+.und .io .side{background:var(--card);border-radius:14px;padding:10px 12px;min-width:0}
+.und .io .side h4{margin:0 0 6px;font-size:13px;color:var(--mute);letter-spacing:.04em}
+.und .io .arrow{font-size:28px;font-weight:700;color:var(--sky)}
+.und .io .lab{font-size:12.5px;color:var(--mute);margin:6px 0 2px}
+.und .why{background:color-mix(in srgb,var(--sun) 22%,transparent);border-radius:12px;padding:8px 12px;margin:6px 0 4px}
+.und table.rules{width:100%;border-collapse:collapse;font-size:14.5px}.und table.rules td{border-top:1px solid var(--line);padding:7px 6px;vertical-align:top}
+.und table.rules td:first-child{width:46%;font-weight:600}
+@media(max-width:640px){.und .io{grid-template-columns:minmax(0,1fr)}.und .io .arrow{transform:rotate(90deg);justify-self:center}.und table.rules td{display:block;width:auto!important}}
+.codep .card{background:var(--bg);color:var(--ink);border-radius:12px;padding:12px 14px;font-size:14px;line-height:1.7;max-height:430px;overflow:auto}
+.codep .card p{margin:4px 0;color:var(--ink)}
+.und b,.codep .card b{color:var(--ink);background:color-mix(in srgb,var(--sun) 45%,transparent);padding:0 3px;border-radius:4px}
+td code{overflow-wrap:anywhere;word-break:break-all}
+.kv tr.sel td{background:color-mix(in srgb,#a78bfa 30%,transparent)}
+.kv tr.done td{background:color-mix(in srgb,var(--sky) 25%,transparent)}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<section class="band hero" id="top">
+<div class="wrap">
+<h1 id="h1">第 32 题 · 恰好 K 种不同整数的子数组</h1>
+<p id="lead"></p>
+<div class="und" id="und" hidden></div>
+<nav class="scroll" id="nav"></nav>
+<div class="scenes" id="scenes"></div>
+<div class="stage" id="stage">
+  <div class="views" id="views"></div>
+  <div class="panel codep">
+    <h3 id="codeT">正在执行哪一行</h3>
+    <div class="fnname" id="fn"></div>
+    <pre id="code"></pre>
+    <div class="card" id="card" hidden></div>
+  </div>
+  <div class="say">
+    <svg width="74" height="84" viewBox="0 0 74 84" aria-hidden="true">
+      <ellipse cx="37" cy="80" rx="22" ry="4" fill="rgba(0,0,0,.18)"/>
+      <path d="M14 70 Q37 46 60 70 Z" fill="#ff4f6d"/>
+      <circle cx="37" cy="36" r="24" fill="#ffe1cf"/>
+      <path d="M13 34 Q14 10 37 9 Q61 10 61 34 Q52 22 37 24 Q22 22 13 34Z" fill="#2a2350"/>
+      <path d="M24 8 L30 0 L37 7 L44 0 L50 8 Z" fill="#ffc93c"/>
+      <circle cx="28" cy="38" r="4.5" fill="#2a2350"/><circle cx="46" cy="38" r="4.5" fill="#2a2350"/>
+      <circle cx="29.5" cy="36.5" r="1.6" fill="#fff"/><circle cx="47.5" cy="36.5" r="1.6" fill="#fff"/>
+      <ellipse cx="22" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/><ellipse cx="52" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/>
+      <path d="M32 48 Q37 52 42 48" stroke="#2a2350" stroke-width="2" fill="none" stroke-linecap="round"/>
+    </svg>
+    <div class="bubble" id="say">点「下一步」开始。</div>
+  </div>
+  <div class="ctl">
+    <button id="prev">上一步</button>
+    <button id="next" class="main">下一步</button>
+    <button id="play">自动播放</button>
+    <select id="speed" aria-label="播放速度"><option value="1700">慢</option><option value="1050" selected>中</option><option value="550">快</option></select>
+    <button id="reset">重来</button>
+    <div class="prog" aria-hidden="true"><i id="bar"></i></div>
+    <div class="stats" id="stats"></div>
+  </div>
+</div>
+</div>
+</section>
+
+<section class="band" id="why">
+<div class="wrap">
+<h2 id="whyT"></h2>
+<div id="whyI"></div>
+<div class="two" id="whyB"></div>
+</div>
+</section>
+
+<section class="band" id="scale">
+<div class="wrap">
+<h2 id="scT"></h2>
+<div id="scI"></div>
+<div id="scS"></div>
+<div id="scB"></div>
+<p class="note" id="scN"></p>
+</div>
+</section>
+
+<section class="band" id="ops" style="background:var(--skyp)">
+<div class="wrap">
+<h2 id="opT"></h2>
+<div id="opI"></div>
+<table class="stack"><thead id="opH"></thead><tbody id="opR"></tbody></table>
+</div>
+</section>
+
+<section class="band" id="cmp">
+<div class="wrap">
+<h2>各解法的优势和劣势</h2>
+<p>下表直接取自题解文件里的「解法对比」注释，和代码同一处维护。</p>
+<table class="stack">
+<thead><tr><th>做法</th><th>时间</th><th>空间</th><th>优势</th><th>劣势</th><th>什么时候选</th></tr></thead>
+<tbody id="cmpR"></tbody>
+</table>
+<p class="note" id="cmpN"></p>
+</div>
+</section>
+
+<div id="extra"></div>
+
+<section class="band" id="uml" style="background:var(--card)">
+<div class="wrap">
+<h2>UML 与流程图</h2>
+<div class="two" id="umlB"></div>
+</div>
+</section>
+
+<section class="band full" id="code-all">
+<div class="wrap">
+<h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
+<div class="copyrow"><button class="copy" id="copy">复制代码</button><button class="copy" id="copymd">复制 Markdown</button></div>
+<pre id="full"></pre>
+</div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<script>
+{
+/* 12-14 用户要求「我要高亮的」：Python 语法高亮。整段源码一次切 token（三引号字符串可跨行），再按行拆，
+   这样逐行渲染的代码框和完整代码共用同一套。返回每行一段 HTML。🔴 所在行整行加红底。 */
+function pyHL(src) {
+  const KW = 'False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case';
+  const BI = 'abs all any bool dict enumerate filter float frozenset getattr hasattr heapq int isinstance len list map max min next object print range repr reversed round self set sorted str sum super tuple type zip deque defaultdict Counter bisect_left bisect_right heappush heappop heapify heappushpop heapreplace cls';
+  const kw = new Set(KW.split(' ')), bi = new Set(BI.split(' '));
+  const re = /(#[^\n]*)|([rRbBuUfF]{0,2}(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'))|(@[\w.]+)|\b(\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)\b|([A-Za-z_]\w*)/g;
+  const out = []; let last = 0, m, prevWord = '';
+  const push = (cls, t) => out.push([cls, t]);
+  while ((m = re.exec(src))) {
+    if (m.index > last) push('', src.slice(last, m.index));
+    if (m[1]) push('cm', m[1]);
+    else if (m[2]) push('st', m[2]);
+    else if (m[3]) push('dc', m[3]);
+    else if (m[4]) push('nu', m[4]);
+    else {
+      const w = m[5];
+      if (prevWord === 'def' || prevWord === 'class') push('fn', w);
+      else if (kw.has(w)) push('kw', w);
+      else if (bi.has(w)) push('bi', w);
+      else if (src[re.lastIndex] === '(') push('ca', w);
+      else push('', w);
+      prevWord = w;
+      last = re.lastIndex; continue;
+    }
+    prevWord = '';
+    last = re.lastIndex;
+  }
+  if (last < src.length) push('', src.slice(last));
+  const e = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const lines = [''];
+  for (const [cls, t] of out) {
+    t.split('\n').forEach((piece, i) => {
+      if (i > 0) lines.push('');
+      if (piece) lines[lines.length - 1] += cls ? '<span class="' + cls + '">' + e(piece) + '</span>' : e(piece);
+    });
+  }
+  return lines;
+}
+
+const D = {"sol": "p_k_distinct", "title": "第 32 题 · 恰好 K 种不同整数的子数组", "search": "一个讲解 Subarrays with K Different Integers（LC 992，恰好 K 个不同整数的子数组）的交互动画页：逐步看「至多 k 种」滑动窗口怎么加右端、缩左端、每步加 right − left + 1，再看恰好 k = 至多 k − 至多 (k−1) 为什么对；follow-up 用 far/near/right 三指针一次遍历。有规模滑块、操作代价表、易错现场、流程图和类图、完整 Python 代码。", "lead": "骨架一句话：<b>「恰好 k 种」滑不动，拆成「至多 k 种」减「至多 k−1 种」，两个都是标准滑窗<\/b>。至多 k 时右端固定、合法左端是一段后缀，所以每个 right 直接加 right − left + 1。下面的动画跑的是 Codex 写的真实代码，每一步都是执行时记录下来的。", "scenes": [{"name": "读题：手算样例 1", "kind": "read", "intro": "先不看代码，像人一样把样例 1 手算一遍：每个起点往右拉。点「下一步」开始。", "panels": [{"id": "arr", "type": "array", "title": "nums（紫 = 正在看的这一段，绿 = 这段正好 2 种，红 = 多了停下，灰 = 算完的起点）", "wide": true}, {"id": "found", "type": "kv", "title": "找到的正好 k 种的子数组", "wide": true}], "frames": [{"line": 0, "say": "题目给一个数组 <b>[1, 2, 1, 2, 3]<\/b> 和 <b>k = 2<\/b>。从里面截一段<b>连续<\/b>的，数这段有几种不同的数；<b>正好 2 种<\/b>的段有多少个？", "stats": {"k": 2, "已找到": 0}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {}, "ptrs": {}}, "found": {"type": "kv", "rows": [["-", "还没有", "-"]], "hi": [], "marks": {}, "cols": ["第几个", "子数组（下标）", "内容"]}}}, {"line": 0, "say": "先固定起点在下标 0，终点一格一格往右拉：[1] 只有 1 种，不够；[1, 2] 2 种，<b>算一个<\/b>。", "stats": {"k": 2, "已找到": 1}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "sel", "1": "ok"}, "ptrs": {"0": ["起点"], "1": ["终点"]}}, "found": {"type": "kv", "rows": [["1", "[0..1]", "[1, 2]"]], "hi": [], "marks": {}, "cols": ["第几个", "子数组（下标）", "内容"]}}}, {"line": 0, "say": "继续拉：[1, 2, 1] 还是 2 种（1 和 2），算；[1, 2, 1, 2] 也是 2 种，算。", "stats": {"k": 2, "已找到": 3}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "sel", "1": "sel", "2": "sel", "3": "ok"}, "ptrs": {"0": ["起点"], "3": ["终点"]}}, "found": {"type": "kv", "rows": [["1", "[0..1]", "[1, 2]"], ["2", "[0..2]", "[1, 2, 1]"], ["3", "[0..3]", "[1, 2, 1, 2]"]], "hi": [], "marks": {}, "cols": ["第几个", "子数组（下标）", "内容"]}}}, {"line": 0, "say": "再拉到 3：[1, 2, 1, 2, 3] 变成 <b>3 种<\/b>，多了（红）。再往右只会更多，这个起点<b>到此为止<\/b>，一共 3 个。", "stats": {"k": 2, "已找到": 3}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "sel", "1": "sel", "2": "sel", "3": "sel", "4": "bad"}, "ptrs": {"0": ["起点"], "4": ["终点"]}}, "found": {"type": "kv", "rows": [["1", "[0..1]", "[1, 2]"], ["2", "[0..2]", "[1, 2, 1]"], ["3", "[0..3]", "[1, 2, 1, 2]"]], "hi": [], "marks": {}, "cols": ["第几个", "子数组（下标）", "内容"]}}}, {"line": 0, "say": "起点挪到下标 1：[2] 1 种；[2, 1] 算；[2, 1, 2] 算；[2, 1, 2, 3] 3 种，停。这个起点 <b>2<\/b> 个。", "stats": {"k": 2, "已找到": 5}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "dim", "1": "sel", "2": "sel", "3": "sel", "4": "bad"}, "ptrs": {"1": ["起点"], "4": ["终点"]}}, "found": {"type": "kv", "rows": [["1", "[0..1]", "[1, 2]"], ["2", "[0..2]", "[1, 2, 1]"], ["3", "[0..3]", "[1, 2, 1, 2]"], ["4", "[1..2]", "[2, 1]"], ["5", "[1..3]", "[2, 1, 2]"]], "hi": [], "marks": {}, "cols": ["第几个", "子数组（下标）", "内容"]}}}, {"line": 0, "say": "起点挪到下标 2：[1] 1 种；[1, 2] 算；[1, 2, 3] 3 种，停。<b>1<\/b> 个。注意这个 [1, 2] 和第一个 [1, 2] 内容一样，但<b>位置不同，要再算一次<\/b>。", "stats": {"k": 2, "已找到": 6}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "sel", "3": "sel", "4": "bad"}, "ptrs": {"2": ["起点"], "4": ["终点"]}}, "found": {"type": "kv", "rows": [["1", "[0..1]", "[1, 2]"], ["2", "[0..2]", "[1, 2, 1]"], ["3", "[0..3]", "[1, 2, 1, 2]"], ["4", "[1..2]", "[2, 1]"], ["5", "[1..3]", "[2, 1, 2]"], ["6", "[2..3]", "[1, 2]"]], "hi": [], "marks": {}, "cols": ["第几个", "子数组（下标）", "内容"]}}}, {"line": 0, "say": "起点下标 3：[2] 1 种；[2, 3] 算，到头了。<b>1<\/b> 个。", "stats": {"k": 2, "已找到": 7}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "dim", "3": "sel", "4": "ok"}, "ptrs": {"3": ["起点"], "4": ["终点"]}}, "found": {"type": "kv", "rows": [["1", "[0..1]", "[1, 2]"], ["2", "[0..2]", "[1, 2, 1]"], ["3", "[0..3]", "[1, 2, 1, 2]"], ["4", "[1..2]", "[2, 1]"], ["5", "[1..3]", "[2, 1, 2]"], ["6", "[2..3]", "[1, 2]"], ["7", "[3..4]", "[2, 3]"]], "hi": [], "marks": {}, "cols": ["第几个", "子数组（下标）", "内容"]}}}, {"line": 0, "say": "起点下标 4：只剩 [3]，1 种，不够。<b>0<\/b> 个。", "stats": {"k": 2, "已找到": 7}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "cur"}, "ptrs": {"4": ["起点 = 终点"]}}, "found": {"type": "kv", "rows": [["1", "[0..1]", "[1, 2]"], ["2", "[0..2]", "[1, 2, 1]"], ["3", "[0..3]", "[1, 2, 1, 2]"], ["4", "[1..2]", "[2, 1]"], ["5", "[1..3]", "[2, 1, 2]"], ["6", "[2..3]", "[1, 2]"], ["7", "[3..4]", "[2, 3]"]], "hi": [], "marks": {}, "cols": ["第几个", "子数组（下标）", "内容"]}}}, {"line": 0, "say": "每个起点加起来：3 + 2 + 1 + 1 + 0 = <b>7<\/b>，就是答案。右边列出了这 7 段。", "stats": {"k": 2, "答案": 7}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "dim"}, "ptrs": {}}, "found": {"type": "kv", "rows": [["1", "[0..1]", "[1, 2]"], ["2", "[0..2]", "[1, 2, 1]"], ["3", "[0..3]", "[1, 2, 1, 2]"], ["4", "[1..2]", "[2, 1]"], ["5", "[1..3]", "[2, 1, 2]"], ["6", "[2..3]", "[1, 2]"], ["7", "[3..4]", "[2, 3]"]], "hi": [], "marks": {}, "cols": ["第几个", "子数组（下标）", "内容"]}}}, {"line": 0, "say": "手算的套路：<b>固定一头，另一头往右拉，种类多了就停<\/b>。「多了就停」说明种类数随长度单调，这正是滑窗能用的信号。但「正好 k」两头都会不合法，后面的动画看代码怎么改问「至多 k」，再用 至多 2 − 至多 1 = 12 − 5 = 7 算出来。", "stats": {"至多 2 种": 12, "至多 1 种": 5, "答案": 7}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "dim"}, "ptrs": {}}, "found": {"type": "kv", "rows": [["1", "[0..1]", "[1, 2]"], ["2", "[0..2]", "[1, 2, 1]"], ["3", "[0..3]", "[1, 2, 1, 2]"], ["4", "[1..2]", "[2, 1]"], ["5", "[1..3]", "[2, 1, 2]"], ["6", "[2..3]", "[1, 2]"], ["7", "[3..4]", "[2, 3]"]], "hi": [], "marks": {}, "cols": ["第几个", "子数组（下标）", "内容"]}}}]}, {"name": "主解：两次「至多」滑窗相减", "intro": "nums = [1, 2, 1, 2, 3]，k = 2，答案应是 7。先跑 count_at_most_k(nums, 2)，再跑 count_at_most_k(nums, 1)。", "panels": [{"id": "arr", "type": "array", "title": "数组 nums 和窗口 [left, right]", "wide": true, "note": "紫色是窗口，黄色是刚加入的 right，红色是刚被移出的元素，半透明是 left 左边、永远不会再回来的部分。"}, {"id": "freq", "type": "kv", "title": "窗口计数 frequencies（键数 = 种类数）", "note": "红框行是刚被改的值；红色行是归零后被 del 的键。"}, {"id": "tab", "type": "kv", "title": "每个 right 的贡献 right − left + 1", "note": "两次调用各填一列，最后一列相减就是以这个 right 结尾、恰好 2 种的子数组个数。"}], "frames": [{"line": 71, "say": "主解只有一行：<b>恰好 2 种 = 至多 2 种 − 至多 1 种<\/b>。先算至多 2，再算至多 1。为什么不直接数「恰好」？因为右端固定时，「恰好 2 种」的左端夹在「太多」和「太少」中间，窗口不知道该不该缩；「至多」的左端是一段<b>后缀<\/b>，只会往右走。", "stats": {"当前调用": "—", "right 走了": 0, "left 走了": 0}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {}, "ptrs": {"left": 0}}, "freq": {"type": "kv", "rows": [], "hi": [], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "tab": {"type": "kv", "rows": [["right=0", "", "", ""], ["right=1", "", "", ""], ["right=2", "", "", ""], ["right=3", "", "", ""], ["right=4", "", "", ""], ["合计", "", "", ""]], "hi": [], "marks": {}, "cols": ["", "至多 2", "至多 1", "恰好 2 = 差"]}}}, {"line": 55, "say": "进入 <b>count_at_most_k(nums, 2)<\/b>：数「种类 ≤ 2」的子数组。窗口 [left, right] 一直保持 ≤ 2 种，dict 记窗口里每个值出现几次，<b>len(dict) 就是种类数<\/b>。", "stats": {"当前调用": "至多 2", "right 走了": 0, "left 走了": 0, "至多 2 累计": 0}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {}, "ptrs": {"left": 0}}, "freq": {"type": "kv", "rows": [], "hi": [], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "tab": {"type": "kv", "rows": [["right=0", "", "", ""], ["right=1", "", "", ""], ["right=2", "", "", ""], ["right=3", "", "", ""], ["right=4", "", "", ""], ["合计", "", "", ""]], "hi": [], "marks": {}, "cols": ["", "至多 2", "至多 1", "恰好 2 = 差"]}}}, {"line": 59, "say": "right = 0，把 <b>1<\/b> 放进窗口，计数变 1。现在 1 种 ≤ 2，不用缩。", "stats": {"当前调用": "至多 2", "right 走了": 1, "left 走了": 0, "至多 2 累计": 0}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"left=right": 0}}, "freq": {"type": "kv", "rows": [["1", "1"]], "hi": ["1"], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "tab": {"type": "kv", "rows": [["right=0", "", "", ""], ["right=1", "", "", ""], ["right=2", "", "", ""], ["right=3", "", "", ""], ["right=4", "", "", ""], ["合计", "", "", ""]], "hi": [], "marks": {"right=0": "cur"}, "cols": ["", "至多 2", "至多 1", "恰好 2 = 差"]}}}, {"line": 66, "say": "以 right = 0 结尾、种类 ≤ 2 的子数组：左端可以是 0..0，共 <b>0 − 0 + 1 = 1<\/b> 个：[1]。为什么能一次加一整段？子数组变短，种类只会不变或变少，所以 [left, right] 合法，它的每个后缀都合法。", "stats": {"当前调用": "至多 2", "right 走了": 1, "left 走了": 0, "至多 2 累计": 1}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"left=right": 0}}, "freq": {"type": "kv", "rows": [["1", "1"]], "hi": [], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "tab": {"type": "kv", "rows": [["right=0", "1", "", ""], ["right=1", "", "", ""], ["right=2", "", "", ""], ["right=3", "", "", ""], ["right=4", "", "", ""], ["合计", "1", "", ""]], "hi": [], "marks": {"right=0": "cur"}, "cols": ["", "至多 2", "至多 1", "恰好 2 = 差"]}}}, {"line": 59, "say": "right = 1，把 <b>2<\/b> 放进窗口，计数变 1。现在 2 种 ≤ 2，不用缩。", "stats": {"当前调用": "至多 2", "right 走了": 2, "left 走了": 0, "至多 2 累计": 1}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "sel", "1": "cur"}, "ptrs": {"left": 0, "right": 1}}, "freq": {"type": "kv", "rows": [["1", "1"], ["2", "1"]], "hi": ["2"], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "tab": {"type": "kv", "rows": [["right=0", "1", "", ""], ["right=1", "", "", ""], ["right=2", "", "", ""], ["right=3", "", "", ""], ["right=4", "", "", ""], ["合计", "1", "", ""]], "hi": [], "marks": {"right=1": "cur"}, "cols": ["", "至多 2", "至多 1", "恰好 2 = 差"]}}}, {"line": 66, "say": "以 right = 1 结尾、种类 ≤ 2 的子数组：左端可以是 0..1，共 <b>1 − 0 + 1 = 2<\/b> 个：[1,2] [2]。", "stats": {"当前调用": "至多 2", "right 走了": 2, "left 走了": 0, "至多 2 累计": 3}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "sel", "1": "cur"}, "ptrs": {"left": 0, "right": 1}}, "freq": {"type": "kv", "rows": [["1", "1"], ["2", "1"]], "hi": [], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "tab": {"type": "kv", "rows": [["right=0", "1", "", ""], ["right=1", "2", "", ""], ["right=2", "", "", ""], ["right=3", "", "", ""], ["right=4", "", "", ""], ["合计", "3", "", ""]], "hi": [], "marks": {"right=1": "cur"}, "cols": ["", "至多 2", "至多 1", "恰好 2 = 差"]}}}, {"line": 59, "say": "right = 2，把 <b>1<\/b> 放进窗口，计数变 2。现在 2 种 ≤ 2，不用缩。", "stats": {"当前调用": "至多 2", "right 走了": 3, "left 走了": 0, "至多 2 累计": 3}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "sel", "1": "sel", "2": "cur"}, "ptrs": {"left": 0, "right": 2}}, "freq": {"type": "kv", "rows": [["1", "2"], ["2", "1"]], "hi": ["1"], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "tab": {"type": "kv", "rows": [["right=0", "1", "", ""], ["right=1", "2", "", ""], ["right=2", "", "", ""], ["right=3", "", "", ""], ["right=4", "", "", ""], ["合计", "3", "", ""]], "hi": [], "marks": {"right=2": "cur"}, "cols": ["", "至多 2", "至多 1", "恰好 2 = 差"]}}}, {"line": 66, "say": "以 right = 2 结尾、种类 ≤ 2 的子数组：左端可以是 0..2，共 <b>2 − 0 + 1 = 3<\/b> 个：[1,2,1] [2,1] [1]。", "stats": {"当前调用": "至多 2", "right 走了": 3, "left 走了": 0, "至多 2 累计": 6}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "sel", "1": "sel", "2": "cur"}, "ptrs": {"left": 0, "right": 2}}, "freq": {"type": "kv", "rows": [["1", "2"], ["2", "1"]], "hi": [], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "tab": {"type": "kv", "rows": [["right=0", "1", "", ""], ["right=1", "2", "", ""], ["right=2", "3", "", ""], ["right=3", "", "", ""], ["right=4", "", "", ""], ["合计", "6", "", ""]], "hi": [], "marks": {"right=2": "cur"}, "cols": ["", "至多 2", "至多 1", "恰好 2 = 差"]}}}, {"line": 59, "say": "right = 3，把 <b>2<\/b> 放进窗口，计数变 2。现在 2 种 ≤ 2，不用缩。", "stats": {"当前调用": "至多 2", "right 走了": 4, "left 走了": 0, "至多 2 累计": 6}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "sel", "1": "sel", "2": "sel", "3": "cur"}, "ptrs": {"left": 0, "right": 3}}, "freq": {"type": "kv", "rows": [["1", "2"], ["2", "2"]], "hi": ["2"], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "tab": {"type": "kv", "rows": [["right=0", "1", "", ""], ["right=1", "2", "", ""], ["right=2", "3", "", ""], ["right=3", "", "", ""], ["right=4", "", "", ""], ["合计", "6", "", ""]], "hi": [], "marks": {"right=3": "cur"}, "cols": ["", "至多 2", "至多 1", "恰好 2 = 差"]}}}, {"line": 66, "say": "以 right = 3 结尾、种类 ≤ 2 的子数组：左端可以是 0..3，共 <b>3 − 0 + 1 = 4<\/b> 个：[1,2,1,2] [2,1,2] [1,2] [2]。注意这 4 个里 [2] 只有 1 种，它也在「至多 2」里；等会儿「至多 1」会把它减掉。", "stats": {"当前调用": "至多 2", "right 走了": 4, "left 走了": 0, "至多 2 累计": 10}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "sel", "1": "sel", "2": "sel", "3": "cur"}, "ptrs": {"left": 0, "right": 3}}, "freq": {"type": "kv", "rows": [["1", "2"], ["2", "2"]], "hi": [], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "tab": {"type": "kv", "rows": [["right=0", "1", "", ""], ["right=1", "2", "", ""], ["right=2", "3", "", ""], ["right=3", "4", "", ""], ["right=4", "", "", ""], ["合计", "10", "", ""]], "hi": [], "marks": {"right=3": "cur"}, "cols": ["", "至多 2", "至多 1", "恰好 2 = 差"]}}}, {"line": 59, "say": "right = 4，把 <b>3<\/b> 放进窗口，计数变 1。现在 <b>3 种 &gt; 2<\/b>，超了，要从左边往外移。", "stats": {"当前调用": "至多 2", "right 走了": 5, "left 走了": 0, "至多 2 累计": 10}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "sel", "1": "sel", "2": "sel", "3": "sel", "4": "cur"}, "ptrs": {"left": 0, "right": 4}}, "freq": {"type": "kv", "rows": [["1", "2"], ["2", "2"], ["3", "1"]], "hi": ["3"], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "tab": {"type": "kv", "rows": [["right=0", "1", "", ""], ["right=1", "2", "", ""], ["right=2", "3", "", ""], ["right=3", "4", "", ""], ["right=4", "", "", ""], ["合计", "10", "", ""]], "hi": [], "marks": {"right=4": "cur"}, "cols": ["", "至多 2", "至多 1", "恰好 2 = 差"]}}}, {"line": 65, "say": "移出 nums[0] = <b>1<\/b>，它在窗口里还剩 1 个，种类没变，还是 3 种。left 变成 1。还超，继续移。", "stats": {"当前调用": "至多 2", "right 走了": 5, "left 走了": 1, "至多 2 累计": 10}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "bad", "1": "sel", "2": "sel", "3": "sel", "4": "sel"}, "ptrs": {"left": 1, "right": 4}}, "freq": {"type": "kv", "rows": [["1", "1"], ["2", "2"], ["3", "1"]], "hi": ["1"], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "tab": {"type": "kv", "rows": [["right=0", "1", "", ""], ["right=1", "2", "", ""], ["right=2", "3", "", ""], ["right=3", "4", "", ""], ["right=4", "", "", ""], ["合计", "10", "", ""]], "hi": [], "marks": {"right=4": "cur"}, "cols": ["", "至多 2", "至多 1", "恰好 2 = 差"]}}}, {"line": 65, "say": "移出 nums[1] = <b>2<\/b>，它在窗口里还剩 1 个，种类没变，还是 3 种。left 变成 2。还超，继续移。", "stats": {"当前调用": "至多 2", "right 走了": 5, "left 走了": 2, "至多 2 累计": 10}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "dim", "1": "bad", "2": "sel", "3": "sel", "4": "sel"}, "ptrs": {"left": 2, "right": 4}}, "freq": {"type": "kv", "rows": [["1", "1"], ["2", "1"], ["3", "1"]], "hi": ["2"], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "tab": {"type": "kv", "rows": [["right=0", "1", "", ""], ["right=1", "2", "", ""], ["right=2", "3", "", ""], ["right=3", "4", "", ""], ["right=4", "", "", ""], ["合计", "10", "", ""]], "hi": [], "marks": {"right=4": "cur"}, "cols": ["", "至多 2", "至多 1", "恰好 2 = 差"]}}}, {"line": 65, "say": "移出 nums[2] = <b>1<\/b>，计数归零，<b>del 掉这个键<\/b>，种类少了一种，变成 2。left 变成 3。不超了，停。left 只往右走、从不回头：[left−1, right] 已经超了，right 再往右只会更多，所以它永远不会再合法。", "stats": {"当前调用": "至多 2", "right 走了": 5, "left 走了": 3, "至多 2 累计": 10}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "bad", "3": "sel", "4": "sel"}, "ptrs": {"left": 3, "right": 4}}, "freq": {"type": "kv", "rows": [["2", "1"], ["3", "1"], ["1", "0 → del"]], "hi": [], "marks": {"1": "bad"}, "cols": ["值 value", "窗口里出现几次"]}, "tab": {"type": "kv", "rows": [["right=0", "1", "", ""], ["right=1", "2", "", ""], ["right=2", "3", "", ""], ["right=3", "4", "", ""], ["right=4", "", "", ""], ["合计", "10", "", ""]], "hi": [], "marks": {"right=4": "cur"}, "cols": ["", "至多 2", "至多 1", "恰好 2 = 差"]}}}, {"line": 66, "say": "以 right = 4 结尾、种类 ≤ 2 的子数组：左端可以是 3..4，共 <b>4 − 3 + 1 = 2<\/b> 个：[2,3] [3]。", "stats": {"当前调用": "至多 2", "right 走了": 5, "left 走了": 3, "至多 2 累计": 12}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "dim", "3": "sel", "4": "cur"}, "ptrs": {"left": 3, "right": 4}}, "freq": {"type": "kv", "rows": [["2", "1"], ["3", "1"]], "hi": [], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "tab": {"type": "kv", "rows": [["right=0", "1", "", ""], ["right=1", "2", "", ""], ["right=2", "3", "", ""], ["right=3", "4", "", ""], ["right=4", "2", "", ""], ["合计", "12", "", ""]], "hi": [], "marks": {"right=4": "cur"}, "cols": ["", "至多 2", "至多 1", "恰好 2 = 差"]}}}, {"line": 67, "say": "count_at_most_k(nums, 2) 返回 <b>12<\/b>（每个 right 的贡献 1 + 2 + 3 + 4 + 2）。接下来同样的窗口再跑一遍 k = 1。", "stats": {"当前调用": "至多 2", "right 走了": 5, "left 走了": 3, "至多 2 累计": 12}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "dim", "3": "sel", "4": "sel"}, "ptrs": {"left": 3, "right": 4}}, "freq": {"type": "kv", "rows": [["2", "1"], ["3", "1"]], "hi": [], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "tab": {"type": "kv", "rows": [["right=0", "1", "", ""], ["right=1", "2", "", ""], ["right=2", "3", "", ""], ["right=3", "4", "", ""], ["right=4", "2", "", ""], ["合计", "12", "", ""]], "hi": [], "marks": {}, "cols": ["", "至多 2", "至多 1", "恰好 2 = 差"]}}}, {"line": 55, "say": "进入 <b>count_at_most_k(nums, 1)<\/b>：数「种类 ≤ 1」的子数组。窗口 [left, right] 一直保持 ≤ 1 种，dict 记窗口里每个值出现几次，<b>len(dict) 就是种类数<\/b>。", "stats": {"当前调用": "至多 1", "right 走了": 5, "left 走了": 3, "至多 1 累计": 0}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {}, "ptrs": {"left": 0}}, "freq": {"type": "kv", "rows": [], "hi": [], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "tab": {"type": "kv", "rows": [["right=0", "1", "", ""], ["right=1", "2", "", ""], ["right=2", "3", "", ""], ["right=3", "4", "", ""], ["right=4", "2", "", ""], ["合计", "12", "", ""]], "hi": [], "marks": {}, "cols": ["", "至多 2", "至多 1", "恰好 2 = 差"]}}}, {"line": 59, "say": "right = 0，把 <b>1<\/b> 放进窗口，计数变 1。现在 1 种 ≤ 1，不用缩。", "stats": {"当前调用": "至多 1", "right 走了": 6, "left 走了": 3, "至多 1 累计": 0}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"left=right": 0}}, "freq": {"type": "kv", "rows": [["1", "1"]], "hi": ["1"], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "tab": {"type": "kv", "rows": [["right=0", "1", "", ""], ["right=1", "2", "", ""], ["right=2", "3", "", ""], ["right=3", "4", "", ""], ["right=4", "2", "", ""], ["合计", "12", "", ""]], "hi": [], "marks": {"right=0": "cur"}, "cols": ["", "至多 2", "至多 1", "恰好 2 = 差"]}}}, {"line": 66, "say": "以 right = 0 结尾、种类 ≤ 1 的子数组：左端可以是 0..0，共 <b>0 − 0 + 1 = 1<\/b> 个：[1]。", "stats": {"当前调用": "至多 1", "right 走了": 6, "left 走了": 3, "至多 1 累计": 1}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"left=right": 0}}, "freq": {"type": "kv", "rows": [["1", "1"]], "hi": [], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "tab": {"type": "kv", "rows": [["right=0", "1", "1", "0"], ["right=1", "2", "", ""], ["right=2", "3", "", ""], ["right=3", "4", "", ""], ["right=4", "2", "", ""], ["合计", "12", "1", "11"]], "hi": [], "marks": {"right=0": "cur"}, "cols": ["", "至多 2", "至多 1", "恰好 2 = 差"]}}}, {"line": 59, "say": "right = 1，把 <b>2<\/b> 放进窗口，计数变 1。现在 <b>2 种 &gt; 1<\/b>，超了，要从左边往外移。", "stats": {"当前调用": "至多 1", "right 走了": 7, "left 走了": 3, "至多 1 累计": 1}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "sel", "1": "cur"}, "ptrs": {"left": 0, "right": 1}}, "freq": {"type": "kv", "rows": [["1", "1"], ["2", "1"]], "hi": ["2"], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "tab": {"type": "kv", "rows": [["right=0", "1", "1", "0"], ["right=1", "2", "", ""], ["right=2", "3", "", ""], ["right=3", "4", "", ""], ["right=4", "2", "", ""], ["合计", "12", "1", "11"]], "hi": [], "marks": {"right=1": "cur"}, "cols": ["", "至多 2", "至多 1", "恰好 2 = 差"]}}}, {"line": 65, "say": "移出 nums[0] = <b>1<\/b>，计数归零，<b>del 掉这个键<\/b>，种类少了一种，变成 1。left 变成 1。不超了，停。left 只往右走、从不回头：[left−1, right] 已经超了，right 再往右只会更多，所以它永远不会再合法。", "stats": {"当前调用": "至多 1", "right 走了": 7, "left 走了": 4, "至多 1 累计": 1}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "bad", "1": "sel"}, "ptrs": {"left=right": 1}}, "freq": {"type": "kv", "rows": [["2", "1"], ["1", "0 → del"]], "hi": [], "marks": {"1": "bad"}, "cols": ["值 value", "窗口里出现几次"]}, "tab": {"type": "kv", "rows": [["right=0", "1", "1", "0"], ["right=1", "2", "", ""], ["right=2", "3", "", ""], ["right=3", "4", "", ""], ["right=4", "2", "", ""], ["合计", "12", "1", "11"]], "hi": [], "marks": {"right=1": "cur"}, "cols": ["", "至多 2", "至多 1", "恰好 2 = 差"]}}}, {"line": 66, "say": "以 right = 1 结尾、种类 ≤ 1 的子数组：左端可以是 1..1，共 <b>1 − 1 + 1 = 1<\/b> 个：[2]。", "stats": {"当前调用": "至多 1", "right 走了": 7, "left 走了": 4, "至多 1 累计": 2}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "dim", "1": "cur"}, "ptrs": {"left=right": 1}}, "freq": {"type": "kv", "rows": [["2", "1"]], "hi": [], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "tab": {"type": "kv", "rows": [["right=0", "1", "1", "0"], ["right=1", "2", "1", "1"], ["right=2", "3", "", ""], ["right=3", "4", "", ""], ["right=4", "2", "", ""], ["合计", "12", "2", "10"]], "hi": [], "marks": {"right=1": "cur"}, "cols": ["", "至多 2", "至多 1", "恰好 2 = 差"]}}}, {"line": 59, "say": "right = 2，把 <b>1<\/b> 放进窗口，计数变 1。现在 <b>2 种 &gt; 1<\/b>，超了，要从左边往外移。", "stats": {"当前调用": "至多 1", "right 走了": 8, "left 走了": 4, "至多 1 累计": 2}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "dim", "1": "sel", "2": "cur"}, "ptrs": {"left": 1, "right": 2}}, "freq": {"type": "kv", "rows": [["2", "1"], ["1", "1"]], "hi": ["1"], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "tab": {"type": "kv", "rows": [["right=0", "1", "1", "0"], ["right=1", "2", "1", "1"], ["right=2", "3", "", ""], ["right=3", "4", "", ""], ["right=4", "2", "", ""], ["合计", "12", "2", "10"]], "hi": [], "marks": {"right=2": "cur"}, "cols": ["", "至多 2", "至多 1", "恰好 2 = 差"]}}}, {"line": 65, "say": "移出 nums[1] = <b>2<\/b>，计数归零，<b>del 掉这个键<\/b>，种类少了一种，变成 1。left 变成 2。不超了，停。left 只往右走、从不回头：[left−1, right] 已经超了，right 再往右只会更多，所以它永远不会再合法。", "stats": {"当前调用": "至多 1", "right 走了": 8, "left 走了": 5, "至多 1 累计": 2}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "dim", "1": "bad", "2": "sel"}, "ptrs": {"left=right": 2}}, "freq": {"type": "kv", "rows": [["1", "1"], ["2", "0 → del"]], "hi": [], "marks": {"2": "bad"}, "cols": ["值 value", "窗口里出现几次"]}, "tab": {"type": "kv", "rows": [["right=0", "1", "1", "0"], ["right=1", "2", "1", "1"], ["right=2", "3", "", ""], ["right=3", "4", "", ""], ["right=4", "2", "", ""], ["合计", "12", "2", "10"]], "hi": [], "marks": {"right=2": "cur"}, "cols": ["", "至多 2", "至多 1", "恰好 2 = 差"]}}}, {"line": 66, "say": "以 right = 2 结尾、种类 ≤ 1 的子数组：左端可以是 2..2，共 <b>2 − 2 + 1 = 1<\/b> 个：[1]。", "stats": {"当前调用": "至多 1", "right 走了": 8, "left 走了": 5, "至多 1 累计": 3}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "cur"}, "ptrs": {"left=right": 2}}, "freq": {"type": "kv", "rows": [["1", "1"]], "hi": [], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "tab": {"type": "kv", "rows": [["right=0", "1", "1", "0"], ["right=1", "2", "1", "1"], ["right=2", "3", "1", "2"], ["right=3", "4", "", ""], ["right=4", "2", "", ""], ["合计", "12", "3", "9"]], "hi": [], "marks": {"right=2": "cur"}, "cols": ["", "至多 2", "至多 1", "恰好 2 = 差"]}}}, {"line": 59, "say": "right = 3，把 <b>2<\/b> 放进窗口，计数变 1。现在 <b>2 种 &gt; 1<\/b>，超了，要从左边往外移。", "stats": {"当前调用": "至多 1", "right 走了": 9, "left 走了": 5, "至多 1 累计": 3}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "sel", "3": "cur"}, "ptrs": {"left": 2, "right": 3}}, "freq": {"type": "kv", "rows": [["1", "1"], ["2", "1"]], "hi": ["2"], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "tab": {"type": "kv", "rows": [["right=0", "1", "1", "0"], ["right=1", "2", "1", "1"], ["right=2", "3", "1", "2"], ["right=3", "4", "", ""], ["right=4", "2", "", ""], ["合计", "12", "3", "9"]], "hi": [], "marks": {"right=3": "cur"}, "cols": ["", "至多 2", "至多 1", "恰好 2 = 差"]}}}, {"line": 65, "say": "移出 nums[2] = <b>1<\/b>，计数归零，<b>del 掉这个键<\/b>，种类少了一种，变成 1。left 变成 3。不超了，停。left 只往右走、从不回头：[left−1, right] 已经超了，right 再往右只会更多，所以它永远不会再合法。", "stats": {"当前调用": "至多 1", "right 走了": 9, "left 走了": 6, "至多 1 累计": 3}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "bad", "3": "sel"}, "ptrs": {"left=right": 3}}, "freq": {"type": "kv", "rows": [["2", "1"], ["1", "0 → del"]], "hi": [], "marks": {"1": "bad"}, "cols": ["值 value", "窗口里出现几次"]}, "tab": {"type": "kv", "rows": [["right=0", "1", "1", "0"], ["right=1", "2", "1", "1"], ["right=2", "3", "1", "2"], ["right=3", "4", "", ""], ["right=4", "2", "", ""], ["合计", "12", "3", "9"]], "hi": [], "marks": {"right=3": "cur"}, "cols": ["", "至多 2", "至多 1", "恰好 2 = 差"]}}}, {"line": 66, "say": "以 right = 3 结尾、种类 ≤ 1 的子数组：左端可以是 3..3，共 <b>3 − 3 + 1 = 1<\/b> 个：[2]。", "stats": {"当前调用": "至多 1", "right 走了": 9, "left 走了": 6, "至多 1 累计": 4}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "dim", "3": "cur"}, "ptrs": {"left=right": 3}}, "freq": {"type": "kv", "rows": [["2", "1"]], "hi": [], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "tab": {"type": "kv", "rows": [["right=0", "1", "1", "0"], ["right=1", "2", "1", "1"], ["right=2", "3", "1", "2"], ["right=3", "4", "1", "3"], ["right=4", "2", "", ""], ["合计", "12", "4", "8"]], "hi": [], "marks": {"right=3": "cur"}, "cols": ["", "至多 2", "至多 1", "恰好 2 = 差"]}}}, {"line": 59, "say": "right = 4，把 <b>3<\/b> 放进窗口，计数变 1。现在 <b>2 种 &gt; 1<\/b>，超了，要从左边往外移。", "stats": {"当前调用": "至多 1", "right 走了": 10, "left 走了": 6, "至多 1 累计": 4}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "dim", "3": "sel", "4": "cur"}, "ptrs": {"left": 3, "right": 4}}, "freq": {"type": "kv", "rows": [["2", "1"], ["3", "1"]], "hi": ["3"], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "tab": {"type": "kv", "rows": [["right=0", "1", "1", "0"], ["right=1", "2", "1", "1"], ["right=2", "3", "1", "2"], ["right=3", "4", "1", "3"], ["right=4", "2", "", ""], ["合计", "12", "4", "8"]], "hi": [], "marks": {"right=4": "cur"}, "cols": ["", "至多 2", "至多 1", "恰好 2 = 差"]}}}, {"line": 65, "say": "移出 nums[3] = <b>2<\/b>，计数归零，<b>del 掉这个键<\/b>，种类少了一种，变成 1。left 变成 4。不超了，停。left 只往右走、从不回头：[left−1, right] 已经超了，right 再往右只会更多，所以它永远不会再合法。", "stats": {"当前调用": "至多 1", "right 走了": 10, "left 走了": 7, "至多 1 累计": 4}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "dim", "3": "bad", "4": "sel"}, "ptrs": {"left=right": 4}}, "freq": {"type": "kv", "rows": [["3", "1"], ["2", "0 → del"]], "hi": [], "marks": {"2": "bad"}, "cols": ["值 value", "窗口里出现几次"]}, "tab": {"type": "kv", "rows": [["right=0", "1", "1", "0"], ["right=1", "2", "1", "1"], ["right=2", "3", "1", "2"], ["right=3", "4", "1", "3"], ["right=4", "2", "", ""], ["合计", "12", "4", "8"]], "hi": [], "marks": {"right=4": "cur"}, "cols": ["", "至多 2", "至多 1", "恰好 2 = 差"]}}}, {"line": 66, "say": "以 right = 4 结尾、种类 ≤ 1 的子数组：左端可以是 4..4，共 <b>4 − 4 + 1 = 1<\/b> 个：[3]。", "stats": {"当前调用": "至多 1", "right 走了": 10, "left 走了": 7, "至多 1 累计": 5}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "cur"}, "ptrs": {"left=right": 4}}, "freq": {"type": "kv", "rows": [["3", "1"]], "hi": [], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "tab": {"type": "kv", "rows": [["right=0", "1", "1", "0"], ["right=1", "2", "1", "1"], ["right=2", "3", "1", "2"], ["right=3", "4", "1", "3"], ["right=4", "2", "1", "1"], ["合计", "12", "5", "7"]], "hi": [], "marks": {"right=4": "cur"}, "cols": ["", "至多 2", "至多 1", "恰好 2 = 差"]}}}, {"line": 67, "say": "count_at_most_k(nums, 1) 返回 <b>5<\/b>（每个 right 的贡献 1 + 1 + 1 + 1 + 1）。k = 1 时窗口最多只能装一种值，每次新值进来，前面不同的全被移出。", "stats": {"当前调用": "至多 1", "right 走了": 10, "left 走了": 7, "至多 1 累计": 5}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "sel"}, "ptrs": {"left=right": 4}}, "freq": {"type": "kv", "rows": [["3", "1"]], "hi": [], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "tab": {"type": "kv", "rows": [["right=0", "1", "1", "0"], ["right=1", "2", "1", "1"], ["right=2", "3", "1", "2"], ["right=3", "4", "1", "3"], ["right=4", "2", "1", "1"], ["合计", "12", "5", "7"]], "hi": [], "marks": {}, "cols": ["", "至多 2", "至多 1", "恰好 2 = 差"]}}}, {"line": 71, "say": "至多 2 = <b>12<\/b>，至多 1 = <b>5<\/b>，相减得 <b>7<\/b>。种类恰好 2 的子数组在前者里、不在后者里，其他子数组两边都算或都不算，正好抵消。两次调用各是 right 走 N 步 + left 最多走 N 步，合计约 4N 步，<b>O(N)<\/b>；dict 最多 k+1 个键，空间 <b>O(min(D, k+1))<\/b>。", "stats": {"当前调用": "完成", "right 走了": 10, "left 走了": 7, "答案": 7}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {}, "ptrs": {"left": 0}}, "freq": {"type": "kv", "rows": [], "hi": [], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "tab": {"type": "kv", "rows": [["right=0", "1", "1", "0"], ["right=1", "2", "1", "1"], ["right=2", "3", "1", "2"], ["right=3", "4", "1", "3"], ["right=4", "2", "1", "1"], ["合计", "12", "5", "7"]], "hi": [], "marks": {}, "cols": ["", "至多 2", "至多 1", "恰好 2 = 差"]}}}]}, {"name": "Follow-up 1：三指针一次遍历", "intro": "同一组输入，只扫一遍。far = 最远合法左端，near = 最近合法左端，dict 只记 [near, right]。", "panels": [{"id": "arr", "type": "array", "title": "数组 nums 和 left_far / left_near / right", "wide": true, "note": "紫色是 dict 记着的 [near, right]，蓝色是跳过了但仍算合法左端的重复前缀 [far, near)，黄色是刚加入的，红色是被移出的，红框是正在被跳过的格子。计数那一帧把合法左端 [far, near] 整段标绿。"}, {"id": "freq", "type": "kv", "title": "计数 frequencies（只记 [near, right]）"}, {"id": "per", "type": "array", "title": "每个 right 加了多少 near − far + 1", "note": "和场景 1 表格最后一列一样。"}], "frames": [{"line": 86, "say": "right = 0，放进 <b>1<\/b>。dict 只记 [near, right] 这一段：1:1。", "stats": {"累计 total": 0, "跳过重复前缀": 0, "移出一种": 0}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"far/near/right": 0}}, "freq": {"type": "kv", "rows": [["1", "1"]], "hi": ["1"], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "per": {"type": "array", "items": [], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 101, "say": "只有 1 种，还不够 2 种，这个 right 不加。不判这一句会多算 [1]，结果变 8（实跑）。", "stats": {"累计 total": 0, "跳过重复前缀": 0, "移出一种": 0}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "sel"}, "ptrs": {"far/near/right": 0}}, "freq": {"type": "kv", "rows": [["1", "1"]], "hi": [], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "per": {"type": "array", "items": ["0"], "hi": [0], "marks": {}, "ptrs": {}, "labels": ["r=0"]}}}, {"line": 86, "say": "right = 1，放进 <b>2<\/b>。dict 只记 [near, right] 这一段：1:1, 2:1。", "stats": {"累计 total": 0, "跳过重复前缀": 0, "移出一种": 0}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "sel", "1": "cur"}, "ptrs": {"far/near": 0, "right": 1}}, "freq": {"type": "kv", "rows": [["1", "1"], ["2", "1"]], "hi": ["2"], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "per": {"type": "array", "items": ["0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["r=0"]}}}, {"line": 101, "say": "恰好 2 种。合法左端是闭区间 <b>[far, near] = [0, 0]<\/b>，加 <b>0 − 0 + 1 = 1<\/b>：[1,2]。near 再往右一格就少一种（nums[near] 在窗口里只剩 1 个），far = 0 已经到头。", "stats": {"累计 total": 1, "跳过重复前缀": 0, "移出一种": 0}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "ok", "1": "sel"}, "ptrs": {"far/near": 0, "right": 1}}, "freq": {"type": "kv", "rows": [["1", "1"], ["2", "1"]], "hi": [], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "per": {"type": "array", "items": ["0", "1"], "hi": [1], "marks": {}, "ptrs": {}, "labels": ["r=0", "r=1"]}}}, {"line": 86, "say": "right = 2，放进 <b>1<\/b>。dict 只记 [near, right] 这一段：1:2, 2:1。", "stats": {"累计 total": 1, "跳过重复前缀": 0, "移出一种": 0}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "sel", "1": "sel", "2": "cur"}, "ptrs": {"far/near": 0, "right": 2}}, "freq": {"type": "kv", "rows": [["1", "2"], ["2", "1"]], "hi": ["1"], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "per": {"type": "array", "items": ["0", "1"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["r=0", "r=1"]}}}, {"line": 99, "say": "nums[near] = nums[0] = <b>1<\/b> 在窗口里不止一个，去掉这一个种类不变，说明 near 还能往右：计数 −1，near 变 <b>1<\/b>。被跳过的左端 0 仍然合法（它带进来的 1 窗口里还有），靠 far = 0 记着，不会丢。", "stats": {"累计 total": 1, "跳过重复前缀": 1, "移出一种": 0}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [0], "marks": {"0": "done", "1": "sel", "2": "sel"}, "ptrs": {"far": 0, "near": 1, "right": 2}}, "freq": {"type": "kv", "rows": [["1", "1"], ["2", "1"]], "hi": ["1"], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "per": {"type": "array", "items": ["0", "1"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["r=0", "r=1"]}}}, {"line": 101, "say": "恰好 2 种。合法左端是闭区间 <b>[far, near] = [0, 1]<\/b>，加 <b>1 − 0 + 1 = 2<\/b>：[1,2,1] [2,1]。near 再往右一格就少一种（nums[near] 在窗口里只剩 1 个），far = 0 已经到头。", "stats": {"累计 total": 3, "跳过重复前缀": 1, "移出一种": 0}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "sel"}, "ptrs": {"far": 0, "near": 1, "right": 2}}, "freq": {"type": "kv", "rows": [["1", "1"], ["2", "1"]], "hi": [], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "per": {"type": "array", "items": ["0", "1", "2"], "hi": [2], "marks": {}, "ptrs": {}, "labels": ["r=0", "r=1", "r=2"]}}}, {"line": 86, "say": "right = 3，放进 <b>2<\/b>。dict 只记 [near, right] 这一段：1:1, 2:2。", "stats": {"累计 total": 3, "跳过重复前缀": 1, "移出一种": 0}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "done", "1": "sel", "2": "sel", "3": "cur"}, "ptrs": {"far": 0, "near": 1, "right": 3}}, "freq": {"type": "kv", "rows": [["1", "1"], ["2", "2"]], "hi": ["2"], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "per": {"type": "array", "items": ["0", "1", "2"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["r=0", "r=1", "r=2"]}}}, {"line": 99, "say": "nums[near] = nums[1] = <b>2<\/b> 在窗口里不止一个，去掉这一个种类不变，说明 near 还能往右：计数 −1，near 变 <b>2<\/b>。被跳过的左端 1 仍然合法（它带进来的 2 窗口里还有），靠 far = 0 记着，不会丢。", "stats": {"累计 total": 3, "跳过重复前缀": 2, "移出一种": 0}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [1], "marks": {"0": "done", "1": "done", "2": "sel", "3": "sel"}, "ptrs": {"far": 0, "near": 2, "right": 3}}, "freq": {"type": "kv", "rows": [["1", "1"], ["2", "1"]], "hi": ["2"], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "per": {"type": "array", "items": ["0", "1", "2"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["r=0", "r=1", "r=2"]}}}, {"line": 101, "say": "恰好 2 种。合法左端是闭区间 <b>[far, near] = [0, 2]<\/b>，加 <b>2 − 0 + 1 = 3<\/b>：[1,2,1,2] [2,1,2] [1,2]。near 再往右一格就少一种（nums[near] 在窗口里只剩 1 个），far = 0 已经到头。", "stats": {"累计 total": 6, "跳过重复前缀": 2, "移出一种": 0}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "sel"}, "ptrs": {"far": 0, "near": 2, "right": 3}}, "freq": {"type": "kv", "rows": [["1", "1"], ["2", "1"]], "hi": [], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "per": {"type": "array", "items": ["0", "1", "2", "3"], "hi": [3], "marks": {}, "ptrs": {}, "labels": ["r=0", "r=1", "r=2", "r=3"]}}}, {"line": 86, "say": "right = 4，放进 <b>3<\/b>。dict 只记 [near, right] 这一段：1:1, 2:1, 3:1。<b>3 种<\/b>，超了。", "stats": {"累计 total": 6, "跳过重复前缀": 2, "移出一种": 0}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "done", "1": "done", "2": "sel", "3": "sel", "4": "cur"}, "ptrs": {"far": 0, "near": 2, "right": 4}}, "freq": {"type": "kv", "rows": [["1", "1"], ["2", "1"], ["3", "1"]], "hi": ["3"], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "per": {"type": "array", "items": ["0", "1", "2", "3"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["r=0", "r=1", "r=2", "r=3"]}}}, {"line": 95, "say": "移出 nums[2] = <b>1<\/b>，它归零被删，种类回到 2，near = 3。<b>far 跟着重置到 3<\/b>：被移走的 1 在 [near, right] 里已经没有了，任何比 near 更左的左端都会把它带回来变成 3 种，所以旧的重复前缀 [0, 3) 全部作废。", "stats": {"累计 total": 6, "跳过重复前缀": 2, "移出一种": 1}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "bad", "3": "sel", "4": "sel"}, "ptrs": {"far/near": 3, "right": 4}}, "freq": {"type": "kv", "rows": [["2", "1"], ["3", "1"], ["1", "0 → del"]], "hi": [], "marks": {"1": "bad"}, "cols": ["值 value", "窗口里出现几次"]}, "per": {"type": "array", "items": ["0", "1", "2", "3"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["r=0", "r=1", "r=2", "r=3"]}}}, {"line": 101, "say": "恰好 2 种。合法左端是闭区间 <b>[far, near] = [3, 3]<\/b>，加 <b>3 − 3 + 1 = 1<\/b>：[2,3]。near 再往右一格就少一种（nums[near] 在窗口里只剩 1 个），far 再往左一格就会把刚移走的那一种带回来。", "stats": {"累计 total": 7, "跳过重复前缀": 2, "移出一种": 1}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "dim", "3": "ok", "4": "sel"}, "ptrs": {"far/near": 3, "right": 4}}, "freq": {"type": "kv", "rows": [["2", "1"], ["3", "1"]], "hi": [], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "per": {"type": "array", "items": ["0", "1", "2", "3", "1"], "hi": [4], "marks": {}, "ptrs": {}, "labels": ["r=0", "r=1", "r=2", "r=3", "r=4"]}}}, {"line": 103, "say": "一次遍历得到 <b>7<\/b>，每个 right 的贡献 0 + 1 + 2 + 3 + 1，和两次滑窗「恰好 = 差」那一列一模一样。其实 far 就是「至多 2」窗口的 left，near + 1 就是「至多 1」窗口的 left，三指针只是把两个窗口同步推。right、near 各最多走 N 步，far 只是赋值，<b>O(N)<\/b>，只扫一遍。", "stats": {"累计 total": 7, "跳过重复前缀": 2, "移出一种": 1}, "views": {"arr": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "dim", "3": "ok", "4": "sel"}, "ptrs": {"far/near": 3, "right": 4}}, "freq": {"type": "kv", "rows": [["2", "1"], ["3", "1"]], "hi": [], "marks": {}, "cols": ["值 value", "窗口里出现几次"]}, "per": {"type": "array", "items": ["0", "1", "2", "3", "1"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["r=0", "r=1", "r=2", "r=3", "r=4"]}}}]}], "why": {"title": "为什么不直接数「恰好 k」，而是两个「至多」相减", "nav": "为什么这样做", "intro": ["滑窗能用，靠的是<b>右端固定时合法左端是一段后缀<\/b>，这样 left 只需往右走。「至多 k 种」满足：子数组变短，种类只会不变或变少。「恰好 k 种」不满足：right = 4（值 3）时，左端 0、1、2 都是 3 种（太多），左端 3 刚好 2 种，左端 4 只剩 1 种（太少），合法左端夹在中间。"], "boxes": [{"win": true, "tag": "主解：至多 k − 至多 (k−1)", "title": "两个单调的窗口，一减就对", "items": ["种类 ≤ k−1 的子数组一定也 ≤ k，前者整个包含在后者里。", "相减剩下「≤ k 但不 ≤ k−1」= 恰好 k；每个子数组的种类数是确定的，不重不漏。", "实跑：至多 2 = 12，至多 1 = 5，12 − 5 = 7；逐 right 是 (1,2,3,4,2) − (1,1,1,1,1) = (0,1,2,3,1)。", "每个窗口只有一个 left，证明一句话，面试默认写它。代价只是扫两遍，还是 O(N)。"]}, {"win": false, "tag": "最自然的错法：直接对「恰好 k」滑窗", "title": "只在超了时缩，种类 == k 时加", "items": ["加 right − left + 1：[1,2,1,2,3], k=2 得 <b>11<\/b>（实跑）。r = 3 时窗口 [0,3] 的后缀里 [2] 只有 1 种，也被算进去了。", "改成种类 == k 时只加 1：得 <b>4<\/b>（实跑）。r = 3 时 [1,2,1,2] [2,1,2] [1,2] 三个只算到一个。", "根子在于：窗口左端在「刚好」时该不该右挪？挪了可能丢合法的，不挪又不知道下一步要不要退回去。没有单调的「该缩」信号。"]}, {"win": true, "tag": "Follow-up：三指针一次遍历", "title": "把两个窗口合进一次循环", "items": ["left_far = 「至多 k」窗口的 left，left_near + 1 = 「至多 k−1」窗口的 left。", "合法左端是闭区间 [far, near]，每个 right 加 near − far + 1。", "第一个 while 移掉一种后 far 必须重置到 near；漏了得 10（实跑）。", "只扫一遍，能处理只读一次的流；但不变量更多，面试先写两次滑窗更稳。"]}, {"win": false, "tag": "前缀和 + 哈希（LC 560 那套）", "title": "这里不行", "items": ["和可以做差：sum[l..r] = pre[r] − pre[l−1]。", "种类数不能做差：[0, r] 的种类减 [0, l−1] 的种类，不等于 [l, r] 的种类（重复值会被算在两边）。", "所以「恰好 k」只能靠单调性 + 差分，而不是前缀和。"]}]}, "scale": {"title": "规模一变，谁先扛不住", "intro": ["滑块调数组长度 N 和 k。条长是按最坏情况估的基本操作数，每组按最大的那条画满。LC 原题 N ≤ 2×10^4。"], "params": [{"id": "N", "label": "数组长度 N", "min": 1, "max": 6, "val": 4.3, "log": true}, {"id": "k", "label": "不同数个数 k", "min": 0, "max": 5, "val": 1, "log": true, "min_of": "N"}], "groups": [{"title": "时间：数一次", "unit": " 步", "rows": [["暴力 枚举左端 + set（k 很大时跑满）", "N*(N+1)/2", "c"], ["两次滑窗（主解）", "4*N", "g"], ["三指针一次遍历", "2*N", "g"]]}, {"title": "时间：列出所有子数组（Follow-up 2，k = 1 且全相同时 Z 最大）", "unit": " 步", "rows": [["滑窗 + 按左端分桶 O(N + Z)", "N + N*(N+1)/2", ""], ["只数个数 O(N)", "2*N", "g"]]}, {"title": "额外内存（dict / set 的键数）", "unit": " 个", "rows": [["滑窗 dict：最多 k+1 个键", "Math.min(N, k+1)", "g"], ["列举版的桶 + 结果 O(N + Z)", "N + N*(N+1)/2", "c"]]}], "note": "两次滑窗 = 2 次调用 ×（right 走 N 步 + left 最多 N 步）；三指针 = right N 步 + near 最多 N 步。暴力按 k 足够大、内层不 break 的最坏情况算。Z 是输出的下标对个数，最坏 N(N+1)/2。dict 键数实际还不超过数组里的不同数 D。"}, "ops": {"title": "每个操作到底花多少", "intro": ["窗口里只有一个 dict。所有操作都是 dict 的读写，平均 O(1)；关键是每个下标最多进窗口一次、出窗口一次。"], "cols": ["操作", "代码", "做了什么", "代价", "动画里在哪"], "code_col": 1, "cost_col": 3, "rows": [["加右端", "frequencies[value] = frequencies.get(value, 0) + 1", "right 右移一格，这个值计数 +1", "O(1)，共 N 次", "场景 1 黄色格子、计数表红框"], ["判超", "while len(frequencies) > k", "len(dict) 就是种类数", "O(1)", "场景 1 说「超了」的那一帧"], ["移出左端", "frequencies[outgoing] -= 1", "窗口最左边的值计数 −1", "O(1)，整次调用最多 N 次", "场景 1 红色格子"], ["删归零的键", "del frequencies[outgoing]", "不删的话 len 不降，left 冲出数组 IndexError", "O(1)", "场景 1 计数表红色行「0 → del」"], ["数一批子数组", "total += right - left + 1", "以 right 结尾的合法子数组是一整段后缀", "O(1)，一次加一整段", "场景 1 右下表格填一格"], ["差分", "count_at_most_k(nums, k) - count_at_most_k(nums, k - 1)", "恰好 k = 至多 k − 至多 k−1", "2 次 O(N)", "场景 1 最后一帧"], ["跳重复前缀", "frequencies[nums[left_near]] -= 1", "near 处的值还有副本，去掉它种类不变，near 右移", "O(1)，near 总共最多 N 步", "场景 2 红框格子"], ["重置 far", "left_far = left_near", "移走一整种后，旧的重复前缀全部作废", "O(1)", "场景 2 r = 4 那一帧"], ["数一批（三指针）", "total += left_near - left_far + 1", "合法左端是 [far, near] 一段", "O(1)", "场景 2 下方数组填一格"]]}, "cmp_note": "N = 数组长度，D = 数组里不同整数的个数，Z = 输出的下标对个数。面试先给暴力 O(N²) 当 baseline，再说「恰好不单调、至多单调」写两次滑窗 O(N)；被问「只扫一遍」再改三指针，被问「列出来」就按左端分桶 O(N + Z)。", "extra": [{"id": "proof", "title": "为什么答案一定对（不变量）", "nav": "为什么一定对", "html": "<ol><li><b>至多 k 的不变量<\/b>：每处理完一个 right，[left, right] 种类 ≤ k，且 left 是<b>最早<\/b>的合法左端（[left−1, right] 种类 &gt; k）。<\/li><li><b>保持<\/b>：right 右移一格，[left−1, right+1] 包含 [left−1, right]，种类不会变少，仍然超；所以新的最早合法左端 ≥ left，只需往右缩，缩到不超为止。<\/li><li><b>计数<\/b>：右端固定时种类随左端右移单调不增，[left, right] 合法 ⇒ 所有 [l, right]（left ≤ l ≤ right）都合法，正好 right − left + 1 个；比 left 更左的都不合法。<\/li><li><b>差分<\/b>：至多 k 的集合 ⊇ 至多 k−1 的集合，差集就是种类恰好 k 的子数组。k = 1 时至多 0 直接返回 0；k ≤ 0 时两个函数都返回 0。<\/li><li><b>三指针的不变量<\/b>：dict 只记 [near, right]；[near, right] 种类 ≤ k；nums[near] 在其中只出现 1 次（第二个 while 保证）；若恰好 k 种，合法左端正好是 [far, near]：far 再左一格会把被移走的那一种带回来，near 再右一格会少一种，中间被跳过的值在 [near, right] 里都还有。<\/li><li><b>结束<\/b>：每个 right 都恰好被计了一次它的合法左端个数，所以总和就是答案。left / near 只增不减，总步数 O(N)。<\/li><\/ol>"}, {"id": "pitfalls", "title": "易错现场（都实跑过）与题解里的小问题", "nav": "易错现场", "html": "<p>下面的数字都是在 nums = [1, 2, 1, 2, 3], k = 2（正确答案 7）上把题解改错一处实跑出来的。<\/p><ul><li><b>直接对「恰好 k」滑窗<\/b>：种类 == k 时加 right − left + 1 得 <b>11<\/b>；只加 1 得 <b>4<\/b>。<\/li><li><b>移出时忘了 del 归零的键<\/b>：len(frequencies) 永远不降，while 一直缩，left 冲出数组，<b>IndexError: list index out of range<\/b>。<\/li><li><b>count_at_most_k 不判 k ≤ 0<\/b>：k = 0 时要算至多 −1，while len &gt; −1 永远成立，对已删的键再减 1，<b>KeyError: 2<\/b>（正确答案是 0）。<\/li><li><b>三指针忘了重置 left_far<\/b>：得 <b>10<\/b>。r = 4 时还用 far = 0，把含两个旧值的 3 种子数组也算了。<\/li><li><b>三指针不判 len == k 就加<\/b>：得 <b>8<\/b>，多算了 r = 0 的 [1]。<\/li><li><b>区间长度少了 +1<\/b>（left_near − left_far）：得 <b>3<\/b>。<\/li><\/ul><p><b>题解注释的小问题<\/b>（不影响代码正确性）：「代码结构」里 count_k_distinct_brute 写着「不需要建图」，是模板残留，这题本来就没有图；暴力的空间注释写 O(D)，其实 set 一到 k+1 个就 break，更紧的界是 O(min(D, k+1))；列举版注释里「窗口字典最多 O(N)」也偏松，实际同样是 O(min(D, k+1))。<\/p>"}], "uml": [{"title": "主流程：至多 k 的窗口每一步", "src": "flowchart TD\n  A[right 右移一格 计数 +1] --> B{len frequencies 大于 k?}\n  B -- 是 --> C[移出 nums left 计数 -1]\n  C --> D{计数归零?}\n  D -- 是 --> E[del 这个键 种类 -1]\n  D -- 否 --> F[left + 1]\n  E --> F\n  F --> B\n  B -- 否 --> G[total += right - left + 1]\n  G --> H{还有 right?}\n  H -- 是 --> A\n  H -- 否 --> I[返回 total]"}, {"title": "类图：五个函数和窗口状态", "src": "classDiagram\n  class KDistinctModule {\n    +count_k_distinct_brute(nums, k) int\n    +count_at_most_k(nums, k) int\n    +count_k_distinct(nums, k) int\n    +count_k_distinct_one_pass(nums, k) int\n    +list_k_distinct(nums, k) list\n  }\n  class AtMostWindow {\n    +frequencies dict\n    +left int\n    +total int\n  }\n  class ThreePointerWindow {\n    +frequencies dict\n    +left_far int\n    +left_near int\n    +total int\n  }\n  class Buckets {\n    +pairs_by_left list of list\n  }\n  KDistinctModule ..> AtMostWindow : count_at_most_k 两次\n  KDistinctModule ..> ThreePointerWindow : one_pass 和 list\n  ThreePointerWindow <|-- Buckets : 列举版多了桶"}, {"title": "时序图：主解调用两次", "src": "sequenceDiagram\n  participant C as count_k_distinct\n  participant A as count_at_most_k\n  C->>A: nums, k\n  A-->>C: 至多 k 的个数 12\n  C->>A: nums, k - 1\n  A-->>C: 至多 k-1 的个数 5\n  C->>C: 12 - 5 = 7"}], "understand": {"plain": ["给你一个数组 <b>nums<\/b> 和一个数 <b>k<\/b>。", "从数组里截一段<b>连续<\/b>的（子数组），数这段里有几种不同的数。", "要你求：种类数<b>正好等于 k<\/b> 的子数组有多少个；内容一样、位置不同的两段算两个。"], "examples": [{"name": "样例 1", "input": {"nums": {"type": "array", "items": ["1", "2", "1", "2", "3"], "hi": [], "marks": {}, "ptrs": {}}, "k": {"type": "array", "items": ["2"], "hi": [], "marks": {}, "ptrs": {}}}, "output": {"正好 2 种的子数组个数": {"type": "array", "items": ["7"], "hi": [], "marks": {"0": "ok"}, "ptrs": {}}}, "why": "起点 0 有 [1,2] [1,2,1] [1,2,1,2]，起点 1 有 [2,1] [2,1,2]，起点 2 有 [1,2]，起点 3 有 [2,3]：3 + 2 + 1 + 1 = <b>7<\/b>。"}, {"name": "样例 2", "input": {"nums": {"type": "array", "items": ["1", "2", "1", "3", "4"], "hi": [], "marks": {}, "ptrs": {}}, "k": {"type": "array", "items": ["3"], "hi": [], "marks": {}, "ptrs": {}}}, "output": {"正好 3 种的子数组个数": {"type": "array", "items": ["3"], "hi": [], "marks": {"0": "ok"}, "ptrs": {}}}, "why": "只有 [1,2,1,3]、[2,1,3]、[1,3,4] 这三段正好 3 种，答案 <b>3<\/b>。"}], "rules": [{"rule": "按位置算，不去重。", "eg": "nums = [1, 1], k = 1 -> 3（[1]、[1]、[1,1]）。"}, {"rule": "「正好 k 种」不是「最多 k 种」。", "eg": "样例 1 里至多 2 种有 12 个，正好 2 种只有 7 个。"}, {"rule": "连续的子数组，不是跳着挑的子序列。", "eg": "样例 2 里 [2, 3, 4] 不是连续的一段，不算。"}, {"rule": "k 比不同数的个数还大，答案是 0。", "eg": "nums = [1, 2], k = 3 -> 0。"}], "idea": {"signals": ["「连续子数组」+「种类数」：窗口变长种类只增不减 -> 第一反应：滑动窗口 + 计数 dict。", "「恰好 k」：两头卡的条件，窗口没有单调的「该缩」信号 -> 换成单调的「至多 k」。", "n 到 2*10^4：手算那种每个起点往右截是 O(n^2)，题目要 O(n)。"], "derive": ["手算「起点固定，往右拉，多了就停」：说明种类数对长度单调，这是滑窗的前提。", "但「正好 k」太长多、太短少，每个右端的合法左端是夹在中间的一段，一个指针追不住。", "改问「至多 k」：右端固定时合法左端是一段后缀，一个 left 就能追，以 r 结尾的个数 = r − left + 1。", "正好 k = 至多 k − 至多 (k − 1)：样例 12 − 5 = 7。"], "why": ["<b>至多 k 的计数对<\/b>：子数组变短种类只会变少，合法左端是后缀；left 收缩到合法就停，停在最早的合法左端。", "<b>相减不多不少<\/b>：「至多 k」= 「正好 k」+「至多 k−1」，两类互不重叠。", "<b>O(n)<\/b>：两次滑窗，每次 left、right 各最多走 n 步。"], "not": ["「直接滑窗：多了就缩左端，正好 k 种时 +1」：每个右端只数了最长那一段，样例实跑得 <b>4<\/b>（正确 7）。", "「两重循环每个起点往右拉」：对，但 O(n^2)，n = 2*10^4 时 2 亿次。"]}, "ask": ["子数组是连续的吗？（是）", "k 比不同数的个数大、或 k <= 0 呢？（返回 0）", "数值范围多大？（<= n 可用数组计数，否则 dict）", "答案会不会溢出？（最多 n(n+1)/2，Java 要 long）"], "card": "<p><b>题目<\/b>：数组 nums、整数 k，数「连续子数组里正好有 k 种不同的数」的子数组个数，按位置算。<\/p><p><b>样例 1<\/b>：nums = [1, 2, 1, 2, 3]，k = 2 -> <b>7<\/b>。<\/p><p>左边先像人一样手算一遍：每个起点往右拉，多了就停。不看代码。<\/p>"}, "code": "# ===== 题目理解 =====\n# 给定整数数组 nums，统计恰好包含 k 种不同整数的连续子数组个数。\n# 子数组按位置区分，即使内容相同也分别计数；Python 整数不会溢出。\n# 假设：空数组或 k <= 0 没有符合条件的非空子数组；k 过大也返回 0。\n# ===== 样例答案 =====\n# 输入 nums = [1, 2, 1, 2, 3], k = 2 -> 输出 7。\n# 输入 nums = [1, 2, 1, 3, 4], k = 3 -> 输出 3。\n# ===== 核心思路（分步骤）=====\n# 1. 暴力枚举左端点，右端逐步扩展，用集合记录种类；超过 k 即停止。\n# 2. 主解统计“至多 k 种”：扩展右端后，若种类过多就收缩左端。\n# 3. 收缩结束时，[left, right] 合法，其所有后缀也合法；更早的左端均不合法。\n#    因此以 right 结尾的合法子数组有 right - left + 1 个。\n# 4. 至多 k 的集合包含至多 k-1 的集合，两者相减正好留下恰好 k。\n# 5. 追问一维护 left_far、left_near、right 三指针：频次只记录\n#    [left_near, right]；移走重复前缀仍保持 k 种，合法左端为闭区间\n#    [left_far, left_near]。出现第 k+1 种时，移走最左种类并重置 far。\n# 6. 追问二沿用这个区间，把每个右端放入对应左端的桶，最后按左端拼接。\n# ===== 代码结构 =====\n# - count_k_distinct_brute(...)：暴力基准，不需要建图。\n# - count_at_most_k(...)：计算至多 k 种的子数组数量。\n# - count_k_distinct(...)：主解，调用两次至多计数。\n# - count_k_distinct_one_pass(...)：三指针一次遍历。\n# - list_k_distinct(...)：返回按左端、右端升序排列的闭区间下标。\n# - main：初始化示例、边界数据，并用小规模穷举对拍。\n# ===== 复杂度 =====\n# N 是数组长度，D 是数组不同整数总数，Z 是输出下标对数量。\n# 暴力：时间 O(N^2)，因为枚举端点；空间 O(D)，因为集合保存不同值。\n# 至多计数及主解：时间 O(N)，因为左右指针各最多走 N 步，两次仍线性；\n# 空间 O(min(D, k+1))，因为字典只保存窗口中仍出现的值（k <= 0 为 O(1)）。\n# 对比：暴力 O(N^2) vs 主解 O(N)，主解避免重复扫描同一段数组。\n# ===== 解法对比 =====\n# - 暴力：时间 O(N^2)，空间 O(D) | 优势：直观 | 劣势：慢 | 选它：小数据对拍。\n# - 两次滑窗：时间 O(N)，空间 O(min(D, k+1)) | 优势：易证明 | 劣势：扫两次 | 选它：默认主解。\n# - 三指针：时间 O(N)，空间 O(min(D, k+1)) | 优势：一次扫描 | 劣势：不变量更复杂 | 选它：一次遍历追问。\n\n\ndef count_k_distinct_brute(nums: list[int], k: int) -> int:\n    if k <= 0:\n        return 0\n    total = 0  # 总数 total count\n    for left in range(len(nums)):  # 左端点 left endpoint\n        distinct_values = set()  # 不同值集合 distinct values\n        for right in range(left, len(nums)):  # 右端点 right endpoint\n            distinct_values.add(nums[right])\n            if len(distinct_values) > k:\n                break\n            if len(distinct_values) == k:\n                total += 1\n    return total\n\n\ndef count_at_most_k(nums: list[int], k: int) -> int:\n    if k <= 0:\n        return 0\n    frequencies = {}  # 窗口频次 window frequencies\n    left = 0  # 最早合法左端 earliest valid left endpoint\n    total = 0  # 累计数量 total count\n    for right, value in enumerate(nums):  # 右端 right endpoint；当前值 current value\n        frequencies[value] = frequencies.get(value, 0) + 1\n        while len(frequencies) > k:\n            outgoing = nums[left]  # 移出值 outgoing value\n            frequencies[outgoing] -= 1\n            if frequencies[outgoing] == 0:\n                del frequencies[outgoing]\n            left += 1\n        total += right - left + 1\n    return total\n\n\ndef count_k_distinct(nums: list[int], k: int) -> int:\n    return count_at_most_k(nums, k) - count_at_most_k(nums, k - 1)\n\n\n# ===== Follow-up 1：一次遍历、三指针 =====\n# 复杂度：时间 O(N)，因为 right 和两个左边界都只向右走；\n# 空间 O(min(D, k+1))，因为字典保存当前窗口的种类频次。\ndef count_k_distinct_one_pass(nums: list[int], k: int) -> int:\n    if k <= 0:\n        return 0\n    frequencies = {}  # 最短窗口频次 shortest-window frequencies\n    # 🔴 改动1：用两个左边界代替单个 left，表示所有合法左端的区间。\n    left_far = 0  # 最远合法左端 farthest valid left endpoint\n    left_near = 0  # 最近合法左端 nearest valid left endpoint\n    total = 0  # 累计数量 total count\n    for right, value in enumerate(nums):  # 右端 right endpoint；当前值 current value\n        frequencies[value] = frequencies.get(value, 0) + 1\n        # 🔴 改动2：从 near 收缩，频次字典只对应 [near, right]。\n        while len(frequencies) > k:\n            outgoing = nums[left_near]  # 移出值 outgoing value\n            frequencies[outgoing] -= 1\n            if frequencies[outgoing] == 0:\n                del frequencies[outgoing]\n            left_near += 1\n            # 🔴 改动3：出现新种类后，旧的重复前缀也失效，重置 far。\n            left_far = left_near\n        # 🔴 改动4：跳过重复前缀，找到再右移就会少一种的 near。\n        while frequencies[nums[left_near]] > 1:\n            frequencies[nums[left_near]] -= 1\n            left_near += 1\n        # 🔴 改动5：只统计恰好 k 种，合法左端数量为两个边界之差加一。\n        if len(frequencies) == k:\n            total += left_near - left_far + 1\n    return total\n\n\n# ===== Follow-up 2：输出所有下标对 =====\n# 复杂度：时间 O(N+Z)，因为滑窗线性、每个结果生成及拼接各一次；\n# 空间 O(N+Z)，因为 N 个桶和 Z 个结果，窗口字典最多 O(N)。\ndef list_k_distinct(nums: list[int], k: int) -> list[tuple[int, int]]:\n    if k <= 0:\n        # 🔴 改动1：返回下标对列表，非法 k 对应空列表。\n        return []\n    frequencies = {}  # 最短窗口频次 shortest-window frequencies\n    left_far = 0  # 最远合法左端 farthest valid left endpoint\n    left_near = 0  # 最近合法左端 nearest valid left endpoint\n    # 🔴 改动2：按左端分桶，避免生成结果后再排序。\n    pairs_by_left = [[] for _ in nums]  # 左端桶 endpoint buckets\n    for right, value in enumerate(nums):  # 右端 right endpoint；当前值 current value\n        frequencies[value] = frequencies.get(value, 0) + 1\n        while len(frequencies) > k:\n            outgoing = nums[left_near]  # 移出值 outgoing value\n            frequencies[outgoing] -= 1\n            if frequencies[outgoing] == 0:\n                del frequencies[outgoing]\n            left_near += 1\n            left_far = left_near\n        while frequencies[nums[left_near]] > 1:\n            frequencies[nums[left_near]] -= 1\n            left_near += 1\n        if len(frequencies) == k:\n            # 🔴 改动3：把加数量改为枚举合法左端，right 自然递增。\n            for left in range(left_far, left_near + 1):  # 合法左端 valid left endpoint\n                pairs_by_left[left].append((left, right))\n    # 🔴 改动4：按左端顺序拼接，各桶内部已按右端升序。\n    result = []  # 有序结果 ordered result\n    for pairs in pairs_by_left:  # 同左端下标对 pairs sharing a left endpoint\n        result.extend(pairs)\n    return result\n\n\nif __name__ == '__main__':\n    from itertools import product\n\n    # 初始化输入 init input\n    sample_nums = [1, 2, 1, 2, 3]  # 示例数组 sample array\n    sample_k = 2  # 目标种类 target distinct count\n    assert count_k_distinct(sample_nums, sample_k) == 7\n\n    # 测试用例 test cases：空、非正 k、重复值、种类不足、边界及典型例子。\n    cases = [([], 1, 0), ([1], 0, 0), ([1], -1, 0), ([1], 1, 1),\n             ([2, 2, 2], 1, 6), ([1, 2], 3, 0),\n             ([1, 2, 1, 2, 3], 2, 7), ([1, 2, 1, 3, 4], 3, 3)]\n    for numbers, target, expected in cases:\n        assert count_k_distinct_brute(numbers, target) == expected\n        assert count_k_distinct(numbers, target) == expected\n        assert count_k_distinct_one_pass(numbers, target) == expected\n        assert len(list_k_distinct(numbers, target)) == expected\n    assert list_k_distinct([1, 2, 1], 2) == [(0, 1), (0, 2), (1, 2)]\n\n    # 小数组穷举对拍：独立枚举所有端点，核对数量和完整有序结果。\n    for length in range(7):\n        for values in product((1, 2, 3), repeat=length):\n            numbers = list(values)\n            for target in range(-1, 5):\n                expected_pairs = [\n                    (left, right)\n                    for left in range(length)\n                    for right in range(left, length)\n                    if len(set(numbers[left:right + 1])) == target\n                ]\n                expected_count = len(expected_pairs)\n                assert count_k_distinct_brute(numbers, target) == expected_count\n                assert count_k_distinct(numbers, target) == expected_count\n                assert count_k_distinct_one_pass(numbers, target) == expected_count\n                assert list_k_distinct(numbers, target) == expected_pairs\n                assert count_at_most_k(numbers, target) == sum(\n                    len(set(numbers[left:right + 1])) <= target\n                    for left in range(length)\n                    for right in range(left, length)\n                )\n    print('ok')\n"};
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const SRC = D.code, LINES = SRC.split('\n');
+const HLL = pyHL(SRC);
+const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { RED.add(i); if (/^\s*#/.test(l) && i + 1 < LINES.length && LINES[i + 1].trim()) RED.add(i + 1); } });
+
+/* ---------- 静态部分 ---------- */
+$('lead').innerHTML = D.lead;
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+$('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
+$('whyT').textContent = D.why.title;
+$('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('whyB').innerHTML = D.why.boxes.map(b => '<div class="box ' + (b.win ? 'win' : 'lose') + '"><span class="tag">' + esc(b.tag) + '</span><h3>' + b.title + '</h3><ol>' + b.items.map(x => '<li>' + x + '</li>').join('') + '</ol></div>').join('');
+
+/* 规模滑块：rows 的 expr 是参数的 JS 表达式 */
+const S = D.scale;
+$('scT').textContent = S.title;
+$('scI').innerHTML = (S.intro || []).map(p => '<p>' + p + '</p>').join('');
+const fmt = n => n >= 1e12 ? (n / 1e12).toFixed(1) + ' 万亿' : n >= 1e8 ? (n / 1e8).toFixed(1) + ' 亿' : n >= 1e4 ? (n / 1e4).toFixed(1) + ' 万' : (Math.round(n * 10) / 10).toString();
+$('scS').innerHTML = S.params.map(p => '<div class="sl"><label for="sp_' + p.id + '">' + esc(p.label) + '</label><input id="sp_' + p.id + '" type="range" min="' + p.min + '" max="' + p.max + '" step="' + (p.step || (p.log ? 0.1 : 1)) + '" value="' + p.val + '"><span class="big" id="spv_' + p.id + '"></span></div>').join('');
+const exprs = S.groups.map(g => g.rows.map(r => new Function(...S.params.map(p => p.id), 'const lg=x=>Math.max(1,Math.log2(Math.max(1,x)));return (' + r[1] + ');')));
+function scaleDraw() {
+  const vals = S.params.map(p => { const raw = +$('sp_' + p.id).value; let v = p.log ? Math.round(10 ** raw) : raw; if (p.min_of) v = Math.min(v, vals_tmp[p.min_of] ?? v); vals_tmp[p.id] = v; return v; });
+  S.params.forEach((p, i) => $('spv_' + p.id).textContent = fmt(vals[i]));
+  $('scB').innerHTML = S.groups.map((g, gi) => {
+    const v = g.rows.map((r, ri) => Math.max(0, exprs[gi][ri](...vals))); const mx = Math.max(...v, 1e-9);
+    return '<div class="bars"><h3>' + esc(g.title) + '</h3>' + g.rows.map((r, ri) => '<div class="row"><span>' + esc(r[0]) + '</span><div class="bar ' + (r[2] || '') + '" style="width:' + Math.max(1.5, v[ri] / mx * 100) + '%"></div><span class="v">' + fmt(v[ri]) + esc(g.unit || '') + '</span></div>').join('') + '</div>';
+  }).join('');
+}
+const vals_tmp = {};
+S.params.forEach(p => $('sp_' + p.id).oninput = scaleDraw); scaleDraw();
+$('scN').textContent = S.note || '';
+
+$('opT').textContent = D.ops.title;
+$('opI').innerHTML = (D.ops.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('opH').innerHTML = '<tr>' + D.ops.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>';
+$('opR').innerHTML = D.ops.rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + c + '</b>' : D.ops.code_col === i ? '<code>' + esc(c) + '</code>' : D.ops.cost_col === i ? '<span class="big">' + c + '</span>' : c) + '</td>').join('') + '</tr>').join('');
+
+/* 解法对比：解析代码里的「===== 解法对比 =====」注释 */
+{
+  const a = LINES.findIndex(l => /^# =+ 解法对比/.test(l)); const out = [];
+  if (a >= 0) {
+    let cur = null;
+    for (let i = a + 1; i < LINES.length && LINES[i].startsWith('#') && !/^# =+/.test(LINES[i]); i++) {
+      const l = LINES[i].replace(/^#\s?/, '');
+      if (/^- /.test(l)) { cur = l.slice(2); out.push(cur); } else if (cur !== null) out[out.length - 1] += ' ' + l.trim();
+    }
+  }
+  const KW = /(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/g;
+  const rows = out.map(t => {
+    const ci = t.search(/[：:]/); const name = ci >= 0 ? t.slice(0, ci) : t; const body = ci >= 0 ? t.slice(ci + 1) : '';
+    const fk = body.search(/(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/);
+    const head = (fk >= 0 ? body.slice(0, fk) : body).replace(/[|；;。，,\s]+$/, '');
+    const parts = {}; let m; const re = new RegExp(KW.source, 'g'); const idx = [];
+    while ((m = re.exec(body))) idx.push([m.index, m[1], m.index + m[0].length]);
+    idx.forEach(([i, k, j], n) => { const v = body.slice(j, n + 1 < idx.length ? idx[n + 1][0] : body.length).replace(/[|；;。，,\s]+$/, '').trim(); const key = k === '优势' ? 'a' : k === '劣势' ? 'd' : 'w'; parts[key] = parts[key] ? parts[key] + '；' + v : v; });
+    const spm = head.match(/(额外|辅助)?空间/); const sp = spm ? spm.index : -1;   // 「额外空间」整个算空间列的标签，别把「额外」留在时间列
+    let tm = (sp >= 0 ? head.slice(0, sp) : head).replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim();
+    let spc = sp >= 0 ? head.slice(sp + spm[0].length).replace(/^[\s：:]+/, '').trim() : '';
+    const both = head.match(/时间\s*[\/、和]\s*空间(?:均为|都是|均)?\s*(O\([^)]*\))/);   // 「初始化时间/空间 O(S)，抽样 O(1)」：两列共用 O(S)
+    if (both) { tm = head.replace(both[0], " " + both[1]).replace(/\s+/g, " ").replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim(); spc = both[1]; }
+    if (!parts.w && parts.d) { let k = parts.d.search(/\s*\|\s*/); if (k < 0) k = parts.d.search(/[；;，,]\s*(?=适合|适用|选用)/); if (k >= 0) { parts.w = parts.d.slice(k).replace(/^[\s|；;，,]+/, ''); parts.d = parts.d.slice(0, k).trim(); } }
+    if (!parts.w && parts.a) { const k = parts.a.search(/[；;]\s*(?=适合|适用)/); if (k >= 0) { parts.w = parts.a.slice(k + 1).trim(); parts.a = parts.a.slice(0, k).trim(); } }
+    parts.w = (parts.w || '').replace(/^(适合|适用|选用)(?:于|在)?[：:]?\s*/, '')   // 「适用于…」要连「于」一起去掉.replace(/[|。\s]+$/, '');
+    return [name, tm, spc, parts.a || '', parts.d || '', parts.w || ''];
+  });
+  $('cmpR').innerHTML = rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + esc(c) + '</b>' : i < 3 ? '<span class="big">' + esc(c) + '</span>' : esc(c)) + '</td>').join('') + '</tr>').join('');
+  $('cmpN').innerHTML = D.cmp_note || '';
+}
+
+$('extra').innerHTML = (D.extra || []).map((x, i) => '<section class="band" id="' + x.id + '"' + (i % 2 ? '' : ' style="background:var(--skyp)"') + '><div class="wrap"><h2>' + esc(x.title) + '</h2><div class="extra">' + x.html + '</div></div></section>').join('');
+$('umlB').innerHTML = D.uml.map((u, i) => '<div><h3>' + esc(u.title) + '</h3><div class="mermaid" id="m' + i + '">' + esc(u.src) + '</div></div>').join('');
+$('full').innerHTML = HLL.map((h, i) => RED.has(i) ? '<span class="red">' + h + '\n</span>' : h + '\n').join('');
+const copyTo = (id, text, label) => { $(id).onclick = async () => { try { await navigator.clipboard.writeText(text); $(id).textContent = '已复制'; setTimeout(() => $(id).textContent = label, 1500); } catch (e) { $(id).textContent = '复制失败，请手动选中'; } }; };
+copyTo('copy', SRC, '复制代码'); copyTo('copymd', '```python\n' + SRC + '\n```\n', '复制 Markdown');
+
+/* ---------- 代码面板：显示当前行所在的顶层函数/类 ---------- */
+const blocks = [];
+for (let i = 0; i < LINES.length; i++) {
+  if (/^(def |class |async def |@)/.test(LINES[i]) && !(i > 0 && /^@/.test(LINES[i - 1]))) {
+    let j = i + 1; while (j < LINES.length && (LINES[j] === '' || /^\s/.test(LINES[j]) || /^@/.test(LINES[j - 1]) && /^(def|class)/.test(LINES[j]))) j++;
+    while (j > i + 1 && LINES[j - 1] === '') j--;
+    blocks.push([i, j]);
+  }
+}
+let shown = null;
+function showCode(line) {
+  const idx = line - 1; let b = blocks.find(([s, e]) => idx >= s && idx < e);
+  if (!b) b = [Math.max(0, idx - 12), Math.min(LINES.length, idx + 13)];
+  const key = b.join(',');
+  if (shown !== key) {
+    shown = key;
+    $('code').innerHTML = LINES.slice(b[0], b[1]).map((l, k) => {
+      const n = b[0] + k; const body = HLL[n];
+      return '<span class="ln' + (RED.has(n) ? ' red' : '') + '" data-n="' + (n + 1) + '">' + (body || ' ') + '</span>';
+    }).join('');
+    const hd = LINES.slice(b[0], b[1]).find(l => /^(?:async )?(?:def|class) /.test(l)) || ''; const m = hd.match(/^(?:async )?(?:def|class) (\w+)/); $('fn').textContent = m ? (hd.startsWith('class') ? 'class ' : 'def ') + m[1] + '  ·  第 ' + (b[0] + 1) + '–' + b[1] + ' 行' : '第 ' + (b[0] + 1) + '–' + b[1] + ' 行';
+  }
+  document.querySelectorAll('.codep .ln').forEach(el => el.classList.toggle('hl', +el.dataset.n === line));
+  const hl = document.querySelector('.codep .ln.hl'); if (hl) { const pre = $('code'); pre.scrollTop = Math.max(0, hl.offsetTop - pre.clientHeight / 2); }
+}
+
+/* ---------- 视图渲染器 ---------- */
+const cls = (v, k) => (v.marks && v.marks[k]) || '';
+const hasHi = (v, k) => (v.hi || []).some(h => String(h) === String(k));
+const R = {
+  array(v) {
+    const ptr = {}; for (const [n, i] of Object.entries(v.ptrs || {})) { if (Array.isArray(i)) (ptr[n] = ptr[n] || []).push(...i); else if (i !== null && i !== undefined) (ptr[i] = ptr[i] || []).push(n); }
+    return '<div class="arr">' + v.items.map((x, i) => '<div class="c ' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '"><span class="i">' + esc(v.labels ? v.labels[i] : i) + '</span><div class="v">' + esc(x) + '</div><span class="p">' + esc((ptr[i] || []).join(' ')) + '</span></div>').join('') + (v.items.length ? '' : '<span class="note">空</span>') + '</div>';
+  },
+  grid(v) {
+    const rl = v.rowlab, cl = v.collab;
+    return '<div class="scroll"><table class="grid">' + (cl ? '<tr>' + (rl ? '<th></th>' : '') + cl.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + v.cells.map((row, r) => '<tr>' + (rl ? '<th>' + esc(rl[r]) + '</th>' : '') + row.map((x, c) => '<td><div class="' + cls(v, r + ',' + c) + (hasHi(v, r + ',' + c) ? ' hi' : '') + '">' + esc(x) + '</div></td>').join('') + '</tr>').join('') + '</table></div>';
+  },
+  list(v) {
+    return '<div class="lst' + (v.vertical ? ' vert' : '') + '">' + (v.items.length ? v.items.map((x, i) => '<span class="' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '">' + esc(x) + '</span>').join('') : '<span class="dim">空</span>') + '</div>';
+  },
+  kv(v) {
+    return '<div class="scroll"><table class="kv">' + (v.cols ? '<tr>' + v.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + (v.rows.length ? v.rows.map(r => '<tr class="' + cls(v, r[0]) + (hasHi(v, r[0]) ? ' cur' : '') + '">' + r.map(c => '<td>' + esc(c) + '</td>').join('') + '</tr>').join('') : '<tr><td class="note">空</td></tr>') + '</table></div>';
+  },
+  intervals(v) {
+    const lo = v.lo, hi = v.hi_x, span = Math.max(1e-9, hi - lo), x = t => (t - lo) / span * 100;
+    const rows = {}; v.bars.forEach(b => (rows[b.row ?? b.label] = rows[b.row ?? b.label] || []).push(b));
+    return '<div class="ivs">' + Object.entries(rows).map(([r, bs]) => '<div class="row"><span>' + esc(r) + '</span><div class="lane">' + bs.map(b => '<div class="b ' + (b.cls || '') + '" style="left:' + x(b.s) + '%;width:' + Math.max(1, x(b.e) - x(b.s)) + '%" title="' + esc(b.s + '–' + b.e) + '">' + esc(b.text ?? (b.s + '–' + b.e)) + '</div>').join('') + (v.cursor !== undefined && v.cursor !== null ? '<div class="cursor" style="left:' + x(v.cursor) + '%"></div>' : '') + '</div></div>').join('') + '<div class="axis"><span>' + esc(lo) + '</span><span>' + esc(hi) + '</span></div></div>';
+  },
+  text(v) { return '<div class="txt">' + v.html + '</div>'; },
+  heap(v) { return svgTree(v.items.map((it, i) => ({id: i, label: Array.isArray(it) ? it[0] : it, sub: Array.isArray(it) ? it[1] : '', parent: i ? (i - 1) >> 1 : null})), v, true); },
+  tree(v) { return svgTree(v.nodes, v, false); },
+  graph(v) {
+    const W = 460, H = v.height || 300, n = v.nodes.length, P = {};
+    v.nodes.forEach((nd, i) => { const a = 2 * Math.PI * i / Math.max(1, n) - Math.PI / 2; P[nd.id] = [(nd.x ?? (.5 + .4 * Math.cos(a))) * (W - 70) + 35, (nd.y ?? (.5 + .4 * Math.sin(a))) * (H - 70) + 35]; });
+    let s = '<defs><marker id="ar" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--mute)"/></marker><marker id="arh" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--coral)"/></marker></defs>';
+    for (const e of v.edges) {
+      const [a, b] = [P[e.a], P[e.b]]; if (!a || !b) continue; const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1, r = 22;
+      const x1 = a[0] + dx / L * r, y1 = a[1] + dy / L * r, x2 = b[0] - dx / L * r, y2 = b[1] - dy / L * r;
+      const col = e.cls === 'hi' || e.cls === 'cur' ? 'var(--coral)' : e.cls === 'ok' ? 'var(--good)' : e.cls === 'dim' ? 'var(--line)' : e.cls === 'bad' ? 'var(--coral)' : 'var(--mute)';
+      s += '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" stroke="' + col + '" stroke-width="' + (e.cls && e.cls !== 'dim' ? 4 : 2) + '"' + (e.cls === 'bad' ? ' stroke-dasharray="6 5"' : '') + (v.directed ? ' marker-end="url(#' + (e.cls === 'hi' || e.cls === 'cur' ? 'arh' : 'ar') + ')"' : '') + '/>';
+      if (e.label !== undefined && e.label !== '') s += '<text x="' + ((x1 + x2) / 2 + 4) + '" y="' + ((y1 + y2) / 2 - 4) + '" font-size="12" fill="var(--ink)">' + esc(e.label) + '</text>';
+    }
+    for (const nd of v.nodes) s += node(P[nd.id][0], P[nd.id][1], nd.label ?? nd.id, nd.sub, cls(v, nd.id), hasHi(v, nd.id), 22);
+    return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="图">' + s + '</svg>';
+  },
+};
+function node(x, y, label, sub, c, h, r) {
+  const fill = {cur: 'var(--sun)', ok: 'var(--good)', bad: 'var(--coral)', done: 'var(--sky)', sel: '#a78bfa', dim: 'var(--card)'}[c] || 'var(--card)';
+  const ink = c === 'done' || c === 'ok' || c === 'bad' ? '#fff' : c === 'cur' || c === 'sel' ? '#14142b' : 'var(--ink)';
+  let s = '<circle cx="' + x + '" cy="' + y + '" r="' + r + '" fill="' + fill + '" stroke="' + (h ? 'var(--coral)' : 'var(--line)') + '" stroke-width="' + (h ? 5 : 2) + '"' + (c === 'dim' ? ' opacity=".45"' : '') + '/>';
+  s += '<text x="' + x + '" y="' + (y + (sub !== undefined && sub !== '' ? -2 : 5)) + '" text-anchor="middle" font-size="' + (String(label).length > 4 ? 11 : 15) + '" font-weight="600" fill="' + ink + '">' + esc(String(label).slice(0, 9)) + '</text>';
+  if (sub !== undefined && sub !== '') s += '<text x="' + x + '" y="' + (y + 13) + '" text-anchor="middle" font-size="10" fill="' + ink + '">' + esc(String(sub).slice(0, 10)) + '</text>';
+  return s;
+}
+function svgTree(nodes, v, isHeap) {
+  if (!nodes.length) return '<p class="note">空</p>';
+  const kids = {}, byId = {}; let root = null;
+  nodes.forEach(n => { byId[n.id] = n; if (n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))) root = root ?? n.id; else (kids[n.parent] = kids[n.parent] || []).push(n.id); });
+  const roots = nodes.filter(n => n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))).map(n => n.id);
+  const pos = {}; let leaf = 0, maxd = 0;
+  const lay = (id, d) => { maxd = Math.max(maxd, d); const ks = kids[id] || []; if (!ks.length) { pos[id] = [leaf++, d]; return; } ks.forEach(k => lay(k, d + 1)); pos[id] = [(pos[ks[0]][0] + pos[ks[ks.length - 1]][0]) / 2, d]; };
+  roots.forEach(r => lay(r, 0));
+  const W = 460, rowH = 74, H = (maxd + 1) * rowH + 30, r = 24, X = i => (i + .5) / Math.max(1, leaf) * W, Y = d => 40 + d * rowH;
+  let s = '';
+  nodes.forEach(n => { if (pos[n.parent] && pos[n.id]) s += '<line x1="' + X(pos[n.parent][0]) + '" y1="' + Y(pos[n.parent][1]) + '" x2="' + X(pos[n.id][0]) + '" y2="' + Y(pos[n.id][1]) + '" stroke="var(--line)" stroke-width="3"/>'; });
+  nodes.forEach(n => { const [i, d] = pos[n.id]; s += node(X(i), Y(d), n.label ?? n.id, n.sub, cls(v, n.id), hasHi(v, n.id), r); if (isHeap) s += '<text x="' + (X(i) + r + 2) + '" y="' + (Y(d) - r + 4) + '" font-size="10" fill="var(--mute)">[' + n.id + ']</text>'; });
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="树">' + s + '</svg>';
+}
+
+/* ---------- 先把题目读懂：白话 + 样例输入输出图 + 易读错的规则 + 先问清 ---------- */
+const U = D.understand;
+const drawViews = vs => Object.entries(vs || {}).map(([lab, v]) => '<div class="lab">' + esc(lab) + '</div><div class="vw">' + (typeof v === 'string' ? '<p>' + v + '</p>' : R[v.type](v)) + '</div>').join('');
+if (U) {
+  let h = '<h2>先把题目读懂</h2>' + (U.plain || []).map(p => '<p>' + p + '</p>').join('');
+  (U.examples || []).forEach(ex => {
+    h += '<h3>' + esc(ex.name || '样例') + '</h3><div class="io"><div class="side"><h4>输入</h4>' + drawViews(ex.input) + '</div><div class="arrow" aria-hidden="true">→</div><div class="side"><h4>输出</h4>' + drawViews(ex.output) + '</div></div>' + (ex.why ? '<div class="why">' + ex.why + '</div>' : '');
+  });
+  const I = U.idea || {}; const ol = xs => '<ol>' + xs.map(x => '<li>' + x + '</li>').join('') + '</ol>';
+  if (I.signals || I.derive) h += '<h3>怎么想到这个算法</h3>' + (I.signals ? '<p><b>题目里的信号：</b></p>' + ol(I.signals) : '') + (I.derive ? '<p><b>从手算一步步推到算法：</b></p>' + ol(I.derive) : '');
+  if (I.why) h += '<h3>为什么这个算法能解这道题</h3>' + ol(I.why);
+  if (I.not) h += '<h3>直觉做法为什么不行</h3>' + ol(I.not);
+  if (U.rules && U.rules.length) h += '<h3>容易读错的规则</h3><table class="rules">' + U.rules.map(r => '<tr><td>' + r.rule + '</td><td>' + (r.eg || '') + '</td></tr>').join('') + '</table>';
+  if (U.ask && U.ask.length) h += '<h3>开写前先问清</h3><ol>' + U.ask.map(a => '<li>' + a + '</li>').join('') + '</ol>';
+  h += '<p class="note">下面第一个动画「' + esc((D.scenes.find(s => s.kind === 'read') || {}).name || '读题') + '」不跑代码，像人一样把样例手算一遍；后面的动画才跑真实代码。</p>';
+  $('und').innerHTML = h; $('und').hidden = false;
+  $('card').innerHTML = U.card || ((U.plain || []).map(p => '<p>' + p + '</p>').join(''));
+}
+
+/* ---------- 动画 ---------- */
+let SC = 0, step = -1, timer = null;
+$('scenes').innerHTML = D.scenes.length > 1 ? D.scenes.map((s, i) => '<button data-i="' + i + '" aria-pressed="' + (i === 0) + '">' + esc(s.name) + '</button>').join('') : '';
+$('scenes').onclick = e => { const b = e.target.closest('button'); if (!b) return; stop(); SC = +b.dataset.i; step = -1; document.querySelectorAll('#scenes button').forEach(x => x.setAttribute('aria-pressed', x === b)); build(); render(); };
+function build() {
+  const sc = D.scenes[SC];
+  $('views').className = 'views' + (sc.panels.length > 1 && sc.panels.every(p => !p.wide) && sc.panels.length % 2 === 0 ? ' two-col' : '');
+  $('views').innerHTML = sc.panels.map(p => '<div class="panel' + (p.wide ? ' wide' : '') + '"><h3>' + esc(p.title) + '</h3><div class="vw" id="v_' + p.id + '"></div>' + (p.note ? '<div class="note">' + esc(p.note) + '</div>' : '') + '</div>').join('');
+  shown = null;
+}
+function render() {
+  const sc = D.scenes[SC], F = sc.frames, st = step < 0 ? sc.start || F[0] : F[step];
+  for (const p of sc.panels) { const v = st.views[p.id]; $('v_' + p.id).innerHTML = v ? R[v.type || p.type](v) : '<p class="note">（这一步没用到）</p>'; }
+  const rd = sc.kind === 'read';
+  $('code').hidden = rd; $('card').hidden = !rd; $('codeT').textContent = rd ? '题目卡（读题，不跑代码）' : '正在执行哪一行';
+  if (rd) { $('fn').textContent = '照题意手算样例'; shown = null; } else showCode(st.line);
+  $('say').innerHTML = step < 0 ? (sc.intro || '点「下一步」开始。') : st.say;
+  $('stats').innerHTML = Object.entries(st.stats || {}).map(([k, v]) => '<span>' + esc(k) + ' <b>' + esc(v) + '</b></span>').join('');
+  $('bar').style.width = ((step + 1) / F.length * 100) + '%';
+}
+const go = d => { step = Math.max(-1, Math.min(D.scenes[SC].frames.length - 1, step + d)); render(); if (step === D.scenes[SC].frames.length - 1) stop(); };
+const stop = () => { clearInterval(timer); timer = null; $('play').textContent = '自动播放'; };
+$('next').onclick = () => go(1); $('prev').onclick = () => go(-1);
+$('reset').onclick = () => { stop(); step = -1; render(); };
+$('play').onclick = () => { if (timer) return stop(); if (step === D.scenes[SC].frames.length - 1) step = -1; $('play').textContent = '暂停'; timer = setInterval(() => go(1), +$('speed').value); };
+$('speed').onchange = () => { if (timer) { stop(); $('play').click(); } };
+document.addEventListener('keydown', e => { if (e.target.closest('input,select')) return; if (e.key === 'ArrowRight') go(1); if (e.key === 'ArrowLeft') go(-1); });
+build(); render();
+window.__viz = {scenes: D.scenes.length, frames: D.scenes.map(s => s.frames.length), go, pick: i => $('scenes').querySelectorAll('button')[i]?.click()};
+
+try { mermaid.initialize({startOnLoad: false, theme: matchMedia('(prefers-color-scheme: dark)').matches || document.documentElement.dataset.theme === 'dark' ? 'dark' : 'default'}); mermaid.run({nodes: document.querySelectorAll('.mermaid')}); } catch (e) {}
+}
+</script>
+</body>
+</html>

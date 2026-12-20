@@ -1,0 +1,532 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 28 题 · OA：分数三档计数 + 按顺序读章节</title>
+<meta name="claude:search" content="一个讲解 Google 实习 OA 两道题的交互动画页：分数按 &lt;50 / 50..80 / &gt;80 三档计数，以及按顺序、整章、每晚尽量多读，问第几晚读完（Evenings to Read Chapters）。动画逐晚演示章节指针和剩余时间怎么变、为什么能读就读不会害了后面，再演示乱序 follow-up 的回溯装箱。有规模滑块、操作代价表、贪心不变量证明、流程图类图和完整 Python 代码。类似 LC 1011 运包裹、LC 410 分割数组。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=ZCOOL+KuaiLe&family=Noto+Sans+SC:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0e1020);--ink:light-dark(#14142b,#f1f1fa);--mute:light-dark(#5b5b78,#a9a9c4);
+--sky:light-dark(#2b6fff,#4d86ff);--skyp:light-dark(#e8efff,#161c3a);--coral:light-dark(#ff4f6d,#ff6b85);--sun:#ffc93c;
+--card:light-dark(#f6f7fb,#171a30);--line:light-dark(#dcdff0,#2a2e4c);--good:light-dark(#0f9d6b,#34d399);--code:light-dark(#0f1226,#0a0c1a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Noto Sans SC",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"ZCOOL KuaiLe","Noto Sans SC",sans-serif;font-weight:400;line-height:1.1;margin:0 0 .4em}
+h1{font-size:clamp(32px,5vw,50px)}h2{font-size:clamp(26px,3.4vw,38px)}h3{font-size:22px}
+p{margin:.3em 0 .8em;max-width:70ch}
+.band{padding-block:clamp(28px,4vw,60px);padding-inline:max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.hero{background:var(--sky);color:#fff}
+.hero p{color:#eaf0ff;font-size:17px}
+.hero b{color:var(--sun)}
+pre,.scroll{overflow-x:auto}
+code,pre{font-family:"JetBrains Mono",ui-monospace,monospace}
+nav.scroll{display:flex;gap:8px;flex-wrap:nowrap;margin-top:14px}
+nav.scroll a{flex:none;color:#fff;background:rgba(255,255,255,.16);padding:8px 14px;border-radius:999px;text-decoration:none;font-size:14px}
+/* stage */
+.stage{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.25fr) minmax(0,1.15fr);gap:14px;margin-top:18px}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.codep{grid-column:1/-1}}
+@media(max-width:640px){.stage{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.panel h3{font-size:19px;margin-bottom:8px}
+.tree div{display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:8px;font-size:14px;transition:background .25s}
+.tree .sz{margin-left:auto;font:600 13px "JetBrains Mono",monospace;padding:1px 7px;border-radius:999px;background:var(--card)}
+.tree .cur{background:var(--sun);color:#14142b}
+.tree .inheap .sz{background:var(--sky);color:#fff}
+.tree .gone{opacity:.45;text-decoration:line-through}
+.tree .queued{outline:2px dashed var(--sky)}
+.q{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;min-height:30px}
+.q span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:2px 8px}
+.qlab{font-size:13px;color:var(--mute);margin-top:10px}
+svg text{font-family:"JetBrains Mono",monospace}
+#heap{width:100%;height:300px;display:block}
+.incoming{display:flex;align-items:center;gap:10px;min-height:46px;font-size:15px}
+.chip{font:600 14px "JetBrains Mono",monospace;padding:6px 12px;border-radius:12px;background:var(--coral);color:#fff}
+.chip.ok{background:var(--good)}.chip.no{background:var(--mute)}
+.codep pre{margin:0;background:var(--code);color:#dfe3ff;border-radius:12px;padding:10px 0;font-size:12.5px;line-height:1.55;max-height:430px}
+.codep .ln{display:block;padding:0 12px;white-space:pre}
+.codep .ln.hl{background:rgba(255,201,60,.28);box-shadow:inset 4px 0 0 var(--sun)}
+.codep .cm{color:#8f97c9}
+.say{grid-column:1/-1;display:grid;grid-template-columns:auto minmax(0,1fr);gap:14px;align-items:center}
+.bubble{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px 18px;font-size:17px;position:relative;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.bubble:before{content:"";position:absolute;left:-12px;top:22px;border:8px solid transparent;border-right:12px solid var(--bg)}
+.ctl{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button,select{font:600 16px "Noto Sans SC",sans-serif;min-height:44px;padding:0 18px;border-radius:12px;border:0;background:#fff;color:#14142b;cursor:pointer}
+button.main{background:var(--sun)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--sun);outline-offset:2px}
+.stats{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}
+.stats span{background:rgba(255,255,255,.16);padding:6px 12px;border-radius:10px;font-size:14px}
+.stats b{font:600 16px "JetBrains Mono",monospace;color:var(--sun)}
+.prog{flex:1 1 160px;height:8px;background:rgba(255,255,255,.25);border-radius:9px;overflow:hidden}
+.prog i{display:block;height:100%;background:var(--sun);width:0}
+/* sections */
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}
+@media(max-width:760px){.two{grid-template-columns:minmax(0,1fr)}}
+.box{background:var(--card);border-radius:18px;padding:18px}
+.box.win{box-shadow:inset 0 0 0 3px var(--good)}
+.box.lose{box-shadow:inset 0 0 0 3px var(--coral)}
+.tag{display:inline-block;font-size:13px;font-weight:800;padding:2px 10px;border-radius:999px;color:#fff;background:var(--good);margin-bottom:8px}
+.box.lose .tag{background:var(--coral)}
+ol,ul{padding-left:1.3em;margin:.3em 0}li{margin:.25em 0}
+.bars .row{display:grid;grid-template-columns:7.5em minmax(0,1fr) 9em;gap:10px;align-items:center;margin:8px 0;font-size:15px}
+.bars .bar{height:22px;border-radius:7px;background:var(--sky);transition:width .3s}
+.bars .bar.c{background:var(--coral)}.bars .bar.g{background:var(--good)}
+.bars .v{font:13px "JetBrains Mono",monospace;color:var(--mute);text-align:right}
+.sl{display:grid;grid-template-columns:7.5em minmax(0,1fr) 6em;gap:10px;align-items:center;margin:10px 0}
+input[type=range]{width:100%;accent-color:var(--sky);height:32px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:800}
+td code{font-size:13px;background:var(--card);padding:1px 6px;border-radius:6px}
+.big{font:600 15px "JetBrains Mono",monospace;color:var(--sky)}
+.mermaid{background:var(--card);border-radius:18px;padding:14px;overflow-x:auto}
+.full pre{background:var(--code);color:#dfe3ff;border-radius:14px;padding:16px;font-size:13px;line-height:1.55;max-height:640px}
+.copy{float:right;margin-bottom:8px}
+.note{font-size:13px;color:var(--mute)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:800}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* Python 高亮配色（深色代码底，两种主题都用同一套） */
+pre .kw{color:#c792ea}pre .bi{color:#82aaff}pre .fn{color:#ffcb6b;font-weight:600}pre .ca{color:#89ddff}
+pre .st{color:#c3e88d}pre .nu{color:#f78c6c}pre .dc{color:#f07178}pre .cm{color:#8f97c9;font-style:italic}
+pre .red{display:block;background:rgba(255,80,80,.16);box-shadow:inset 3px 0 #ff5a5a}
+code,pre{font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0}
+.copyrow{display:flex;gap:8px;margin:0 0 10px}
+
+/* ---- 通用视图 ---- */
+.stage{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr)}}
+.views{display:grid;gap:14px;align-content:start}
+.views.two-col{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+@media(max-width:640px){.views.two-col{grid-template-columns:minmax(0,1fr)}}
+.panel.wide{grid-column:1/-1}
+.panel .note{margin-top:6px}
+.vw svg{width:100%;display:block}
+.arr{display:flex;flex-wrap:wrap;gap:6px 4px}
+.arr .c{display:flex;flex-direction:column;align-items:center;min-width:42px}
+.arr .v{min-width:42px;min-height:40px;padding:0 8px;display:grid;place-items:center;border-radius:10px;background:var(--card);border:2px solid var(--line);font:600 15px "JetBrains Mono",monospace;transition:background .2s}
+.arr .i{font:11px "JetBrains Mono",monospace;color:var(--mute)}
+.arr .p{font:600 11px "Noto Sans SC",sans-serif;color:var(--coral);min-height:15px;text-align:center;line-height:1.2}
+.grid{border-collapse:separate;border-spacing:4px;width:auto}
+.grid td,.grid th{padding:0;border:0;text-align:center;font:600 14px "JetBrains Mono",monospace}
+.grid td>div{min-width:38px;height:38px;padding:0 4px;display:grid;place-items:center;border-radius:9px;background:var(--card);border:2px solid var(--line);transition:background .2s}
+.grid th{font:11px "JetBrains Mono",monospace;color:var(--mute);font-weight:400;padding:0 4px}
+.kv{width:100%;font-size:14px}
+.kv td,.kv th{padding:6px 8px}
+.kv td:first-child{font:600 13px "JetBrains Mono",monospace}
+.kv tr.cur td{background:var(--sun);color:#14142b}
+.kv tr.ok td{background:color-mix(in srgb,var(--good) 22%,transparent)}
+.kv tr.bad td{background:color-mix(in srgb,var(--coral) 22%,transparent)}
+.kv tr.dim td{opacity:.45}
+.lst{display:flex;flex-wrap:wrap;gap:6px;min-height:30px}
+.lst span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:3px 9px;border:2px solid transparent}
+.lst.vert{flex-direction:column;align-items:stretch}
+.ivs .row{display:grid;grid-template-columns:6.5em minmax(0,1fr);gap:8px;align-items:center;margin:5px 0;font-size:13px}
+.ivs .lane{position:relative;height:24px;background:var(--card);border-radius:7px}
+.ivs .b{position:absolute;top:2px;bottom:2px;border-radius:6px;background:var(--sky);color:#fff;font:600 11px "JetBrains Mono",monospace;display:grid;place-items:center;overflow:hidden;white-space:nowrap}
+.ivs .cursor{position:absolute;top:-4px;bottom:-4px;width:3px;background:var(--coral);border-radius:2px}
+.ivs .axis{display:flex;justify-content:space-between;font:11px "JetBrains Mono",monospace;color:var(--mute);margin-left:calc(6.5em + 8px)}
+.txt{font-size:15px}
+/* 标记颜色 */
+.cur{--mk:var(--sun)}.ok{--mk:var(--good)}.bad{--mk:var(--coral)}.done{--mk:var(--sky)}.sel{--mk:#a78bfa}
+.arr .cur .v,.arr .ok .v,.arr .bad .v,.arr .done .v,.arr .sel .v,.grid td>div.cur,.grid td>div.ok,.grid td>div.bad,.grid td>div.done,.grid td>div.sel,.lst span.cur,.lst span.ok,.lst span.bad,.lst span.done,.lst span.sel{background:var(--mk);border-color:var(--mk);color:#14142b}
+.arr .done .v,.grid td>div.done,.lst span.done,.ivs .b.done{color:#fff}
+.arr .hi .v,.grid td>div.hi,.lst span.hi{border-color:var(--coral);box-shadow:0 0 0 3px color-mix(in srgb,var(--coral) 35%,transparent)}
+.arr .dim,.grid td>div.dim,.lst span.dim{opacity:.4}
+.ivs .b.ok{background:var(--good)}.ivs .b.bad{background:var(--coral)}.ivs .b.cur{background:var(--sun);color:#14142b}.ivs .b.dim{opacity:.35}.ivs .b.sel{background:#a78bfa}
+.scenes{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.scenes button{background:rgba(255,255,255,.16);color:#fff}
+.scenes button[aria-pressed=true]{background:#fff;color:#14142b}
+.fnname{font:600 12px "JetBrains Mono",monospace;color:var(--mute);margin:-4px 0 6px}
+.extra{max-width:900px}
+.codep pre{position:relative}
+.und{background:var(--bg);color:var(--ink);border-radius:22px;padding:18px 20px;margin:16px 0 18px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.und h2{margin:0 0 8px;font-size:22px}.und h3{margin:16px 0 8px;font-size:17px}
+.und p,.und li{color:var(--ink);font-size:15.5px;line-height:1.7}.und p{margin:4px 0}
+.und .io{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:12px;align-items:center;margin:8px 0}
+.und .io .side{background:var(--card);border-radius:14px;padding:10px 12px;min-width:0}
+.und .io .side h4{margin:0 0 6px;font-size:13px;color:var(--mute);letter-spacing:.04em}
+.und .io .arrow{font-size:28px;font-weight:700;color:var(--sky)}
+.und .io .lab{font-size:12.5px;color:var(--mute);margin:6px 0 2px}
+.und .why{background:color-mix(in srgb,var(--sun) 22%,transparent);border-radius:12px;padding:8px 12px;margin:6px 0 4px}
+.und table.rules{width:100%;border-collapse:collapse;font-size:14.5px}.und table.rules td{border-top:1px solid var(--line);padding:7px 6px;vertical-align:top}
+.und table.rules td:first-child{width:46%;font-weight:600}
+@media(max-width:640px){.und .io{grid-template-columns:minmax(0,1fr)}.und .io .arrow{transform:rotate(90deg);justify-self:center}.und table.rules td{display:block;width:auto!important}}
+.codep .card{background:var(--bg);color:var(--ink);border-radius:12px;padding:12px 14px;font-size:14px;line-height:1.7;max-height:430px;overflow:auto}
+.codep .card p{margin:4px 0;color:var(--ink)}
+.und b,.codep .card b{color:var(--ink);background:color-mix(in srgb,var(--sun) 45%,transparent);padding:0 3px;border-radius:4px}
+td code{overflow-wrap:anywhere;word-break:break-all}
+.kv tr.sel td{background:color-mix(in srgb,#a78bfa 30%,transparent)}
+.kv tr.done td{background:color-mix(in srgb,var(--sky) 25%,transparent)}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<section class="band hero" id="top">
+<div class="wrap">
+<h1 id="h1">第 28 题 · OA：分数三档计数 + 按顺序读章节</h1>
+<p id="lead"></p>
+<div class="und" id="und" hidden></div>
+<nav class="scroll" id="nav"></nav>
+<div class="scenes" id="scenes"></div>
+<div class="stage" id="stage">
+  <div class="views" id="views"></div>
+  <div class="panel codep">
+    <h3 id="codeT">正在执行哪一行</h3>
+    <div class="fnname" id="fn"></div>
+    <pre id="code"></pre>
+    <div class="card" id="card" hidden></div>
+  </div>
+  <div class="say">
+    <svg width="74" height="84" viewBox="0 0 74 84" aria-hidden="true">
+      <ellipse cx="37" cy="80" rx="22" ry="4" fill="rgba(0,0,0,.18)"/>
+      <path d="M14 70 Q37 46 60 70 Z" fill="#ff4f6d"/>
+      <circle cx="37" cy="36" r="24" fill="#ffe1cf"/>
+      <path d="M13 34 Q14 10 37 9 Q61 10 61 34 Q52 22 37 24 Q22 22 13 34Z" fill="#2a2350"/>
+      <path d="M24 8 L30 0 L37 7 L44 0 L50 8 Z" fill="#ffc93c"/>
+      <circle cx="28" cy="38" r="4.5" fill="#2a2350"/><circle cx="46" cy="38" r="4.5" fill="#2a2350"/>
+      <circle cx="29.5" cy="36.5" r="1.6" fill="#fff"/><circle cx="47.5" cy="36.5" r="1.6" fill="#fff"/>
+      <ellipse cx="22" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/><ellipse cx="52" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/>
+      <path d="M32 48 Q37 52 42 48" stroke="#2a2350" stroke-width="2" fill="none" stroke-linecap="round"/>
+    </svg>
+    <div class="bubble" id="say">点「下一步」开始。</div>
+  </div>
+  <div class="ctl">
+    <button id="prev">上一步</button>
+    <button id="next" class="main">下一步</button>
+    <button id="play">自动播放</button>
+    <select id="speed" aria-label="播放速度"><option value="1700">慢</option><option value="1050" selected>中</option><option value="550">快</option></select>
+    <button id="reset">重来</button>
+    <div class="prog" aria-hidden="true"><i id="bar"></i></div>
+    <div class="stats" id="stats"></div>
+  </div>
+</div>
+</div>
+</section>
+
+<section class="band" id="why">
+<div class="wrap">
+<h2 id="whyT"></h2>
+<div id="whyI"></div>
+<div class="two" id="whyB"></div>
+</div>
+</section>
+
+<section class="band" id="scale">
+<div class="wrap">
+<h2 id="scT"></h2>
+<div id="scI"></div>
+<div id="scS"></div>
+<div id="scB"></div>
+<p class="note" id="scN"></p>
+</div>
+</section>
+
+<section class="band" id="ops" style="background:var(--skyp)">
+<div class="wrap">
+<h2 id="opT"></h2>
+<div id="opI"></div>
+<table class="stack"><thead id="opH"></thead><tbody id="opR"></tbody></table>
+</div>
+</section>
+
+<section class="band" id="cmp">
+<div class="wrap">
+<h2>各解法的优势和劣势</h2>
+<p>下表直接取自题解文件里的「解法对比」注释，和代码同一处维护。</p>
+<table class="stack">
+<thead><tr><th>做法</th><th>时间</th><th>空间</th><th>优势</th><th>劣势</th><th>什么时候选</th></tr></thead>
+<tbody id="cmpR"></tbody>
+</table>
+<p class="note" id="cmpN"></p>
+</div>
+</section>
+
+<div id="extra"></div>
+
+<section class="band" id="uml" style="background:var(--card)">
+<div class="wrap">
+<h2>UML 与流程图</h2>
+<div class="two" id="umlB"></div>
+</div>
+</section>
+
+<section class="band full" id="code-all">
+<div class="wrap">
+<h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
+<div class="copyrow"><button class="copy" id="copy">复制代码</button><button class="copy" id="copymd">复制 Markdown</button></div>
+<pre id="full"></pre>
+</div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<script>
+{
+/* 12-14 用户要求「我要高亮的」：Python 语法高亮。整段源码一次切 token（三引号字符串可跨行），再按行拆，
+   这样逐行渲染的代码框和完整代码共用同一套。返回每行一段 HTML。🔴 所在行整行加红底。 */
+function pyHL(src) {
+  const KW = 'False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case';
+  const BI = 'abs all any bool dict enumerate filter float frozenset getattr hasattr heapq int isinstance len list map max min next object print range repr reversed round self set sorted str sum super tuple type zip deque defaultdict Counter bisect_left bisect_right heappush heappop heapify heappushpop heapreplace cls';
+  const kw = new Set(KW.split(' ')), bi = new Set(BI.split(' '));
+  const re = /(#[^\n]*)|([rRbBuUfF]{0,2}(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'))|(@[\w.]+)|\b(\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)\b|([A-Za-z_]\w*)/g;
+  const out = []; let last = 0, m, prevWord = '';
+  const push = (cls, t) => out.push([cls, t]);
+  while ((m = re.exec(src))) {
+    if (m.index > last) push('', src.slice(last, m.index));
+    if (m[1]) push('cm', m[1]);
+    else if (m[2]) push('st', m[2]);
+    else if (m[3]) push('dc', m[3]);
+    else if (m[4]) push('nu', m[4]);
+    else {
+      const w = m[5];
+      if (prevWord === 'def' || prevWord === 'class') push('fn', w);
+      else if (kw.has(w)) push('kw', w);
+      else if (bi.has(w)) push('bi', w);
+      else if (src[re.lastIndex] === '(') push('ca', w);
+      else push('', w);
+      prevWord = w;
+      last = re.lastIndex; continue;
+    }
+    prevWord = '';
+    last = re.lastIndex;
+  }
+  if (last < src.length) push('', src.slice(last));
+  const e = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const lines = [''];
+  for (const [cls, t] of out) {
+    t.split('\n').forEach((piece, i) => {
+      if (i > 0) lines.push('');
+      if (piece) lines[lines.length - 1] += cls ? '<span class="' + cls + '">' + e(piece) + '</span>' : e(piece);
+    });
+  }
+  return lines;
+}
+
+const D = {"sol": "p_oa_intern", "title": "第 28 题 · OA：分数三档计数 + 按顺序读章节", "search": "一个讲解 Google 实习 OA 两道题的交互动画页：分数按 <50 / 50..80 / >80 三档计数，以及按顺序、整章、每晚尽量多读，问第几晚读完（Evenings to Read Chapters）。动画逐晚演示章节指针和剩余时间怎么变、为什么能读就读不会害了后面，再演示乱序 follow-up 的回溯装箱。有规模滑块、操作代价表、贪心不变量证明、流程图类图和完整 Python 代码。类似 LC 1011 运包裹、LC 410 分割数组。", "lead": "骨架一句话：<b>题 1 一遍扫描三个计数器；题 2 章节指针只往前走，每晚能读就读，放不下就换下一晚<\/b>。真正要讲透的只有一步：为什么「能读就读」不会害了后面。下面的动画跑的是 Codex 写的真实代码，每一步都是执行时记录下来的。", "scenes": [{"name": "读题：手算两道样例", "kind": "read", "intro": "先不看代码，像人一样把题 1 和题 2 的样例手算一遍。点「下一步」开始。", "panels": [{"id": "pic", "type": "intervals", "wide": true, "title": "画面：题 1 是七个分数（红 = 低档，紫 = 中档，绿 = 高档）；题 2 是每一晚的时间条", "note": "题 2：灰条 = 这晚能用的时间，蓝 = 已经读完的章，绿 = 正在试且放得下，红 = 放不下。"}, {"id": "tab", "type": "kv", "wide": true, "title": "表：题 1 每堆有谁；题 2 每晚读了哪几章"}], "frames": [{"line": 0, "say": "先看<b>题 1<\/b>：七个分数，要按「不到 50 / 50 到 80 / 超过 80」分成三堆，数每堆几个。", "stats": {}, "views": {"pic": {"type": "array", "items": ["50", "80", "81", "99", "30", "77", "67"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["", "", "", "", "", "", ""]}, "tab": {"type": "kv", "rows": [["低（&lt;50）", "-", "0"], ["中（50..80）", "-", "0"], ["高（&gt;80）", "-", "0"]], "hi": [], "marks": {}, "cols": ["哪一堆", "放进来的分数", "个数"]}}}, {"line": 0, "say": "前两个是 <b>50<\/b> 和 <b>80<\/b>，正好是边界。题目说 50 到 80 <b>两端都含<\/b>，所以都进中间那堆（紫），不进低堆也不进高堆。", "stats": {}, "views": {"pic": {"type": "array", "items": ["50", "80", "81", "99", "30", "77", "67"], "hi": [], "marks": {"0": "sel", "1": "sel"}, "ptrs": {}, "labels": ["中", "中", "", "", "", "", ""]}, "tab": {"type": "kv", "rows": [["低（&lt;50）", "-", "0"], ["中（50..80）", "50、80", "2"], ["高（&gt;80）", "-", "0"]], "hi": [], "marks": {}, "cols": ["哪一堆", "放进来的分数", "个数"]}}}, {"line": 0, "say": "剩下的：81、99 进高堆（绿），30 进低堆（红），77、67 进中堆。数一数：低 1、中 4、高 2，题 1 答案 <b>[1, 4, 2]<\/b>。每个分数只看自己，扫一遍就完了。", "stats": {"题 1 答案": "[1, 4, 2]"}, "views": {"pic": {"type": "array", "items": ["50", "80", "81", "99", "30", "77", "67"], "hi": [], "marks": {"0": "sel", "1": "sel", "2": "ok", "3": "ok", "4": "bad", "5": "sel", "6": "sel"}, "ptrs": {}, "labels": ["中", "中", "高", "高", "低", "中", "中"]}, "tab": {"type": "kv", "rows": [["低（&lt;50）", "30", "1"], ["中（50..80）", "50、80、77、67", "4"], ["高（&gt;80）", "81、99", "2"]], "hi": [], "marks": {}, "cols": ["哪一堆", "放进来的分数", "个数"]}}}, {"line": 0, "say": "再看<b>题 2<\/b>（真正要想的）：书有三章，分别要读 <b>3、2、1<\/b>；晚上一个接一个来，每晚能用 <b>2、5、3、3<\/b>（灰条）。必须<b>从第 0 章按顺序读<\/b>，一章不能拆到两晚。问第几晚读完。", "stats": {"下一章": "第0章（3）"}, "views": {"pic": {"type": "intervals", "bars": [{"s": 0, "e": 2, "row": "第1晚 有2", "text": "空闲 2", "cls": "dim"}, {"s": 0, "e": 5, "row": "第2晚 有5", "text": "空闲 5", "cls": "dim"}, {"s": 0, "e": 3, "row": "第3晚 有3", "text": "空闲 3", "cls": "dim"}, {"s": 0, "e": 3, "row": "第4晚 有3", "text": "空闲 3", "cls": "dim"}], "lo": 0, "hi_x": 6, "cursor": null}, "tab": {"type": "kv", "rows": [["第1晚", "2", "还没到", "-"], ["第2晚", "5", "还没到", "-"], ["第3晚", "3", "还没到", "-"], ["第4晚", "3", "还没到", "-"]], "hi": [], "marks": {}, "cols": ["哪一晚", "能用多久", "读了哪几章", "剩下（作废）"]}}}, {"line": 0, "say": "第 1 晚只有 <b>2<\/b>。下一章是第 0 章，要 3，<b>放不下<\/b>（红）。也不能跳过它先读后面那两章短的：必须按顺序。", "stats": {"下一章": "第0章（3）", "现在是": "第1晚"}, "views": {"pic": {"type": "intervals", "bars": [{"s": 0, "e": 2, "row": "第1晚 有2", "text": "", "cls": "dim"}, {"s": 0, "e": 3, "row": "第1晚 有2", "text": "第0章 3 放不下", "cls": "bad"}, {"s": 0, "e": 5, "row": "第2晚 有5", "text": "空闲 5", "cls": "dim"}, {"s": 0, "e": 3, "row": "第3晚 有3", "text": "空闲 3", "cls": "dim"}, {"s": 0, "e": 3, "row": "第4晚 有3", "text": "空闲 3", "cls": "dim"}], "lo": 0, "hi_x": 6, "cursor": null}, "tab": {"type": "kv", "rows": [["第1晚", "2", "还没到", "-"], ["第2晚", "5", "还没到", "-"], ["第3晚", "3", "还没到", "-"], ["第4晚", "3", "还没到", "-"]], "hi": [], "marks": {}, "cols": ["哪一晚", "能用多久", "读了哪几章", "剩下（作废）"]}}}, {"line": 0, "say": "所以第 1 晚<b>一章都没读<\/b>，剩下的 2 也不能带到明天（一章要在同一晚读完）。但这一晚<b>照样算一晚<\/b>，而且<b>不能就此判 -1<\/b>，后面的晚上可能更长。", "stats": {"下一章": "第0章（3）", "现在是": "第1晚"}, "views": {"pic": {"type": "intervals", "bars": [{"s": 0, "e": 2, "row": "第1晚 有2", "text": "空闲 2", "cls": "dim"}, {"s": 0, "e": 5, "row": "第2晚 有5", "text": "空闲 5", "cls": "dim"}, {"s": 0, "e": 3, "row": "第3晚 有3", "text": "空闲 3", "cls": "dim"}, {"s": 0, "e": 3, "row": "第4晚 有3", "text": "空闲 3", "cls": "dim"}], "lo": 0, "hi_x": 6, "cursor": null}, "tab": {"type": "kv", "rows": [["第1晚", "2", "一章没读", "2"], ["第2晚", "5", "还没到", "-"], ["第3晚", "3", "还没到", "-"], ["第4晚", "3", "还没到", "-"]], "hi": [], "marks": {}, "cols": ["哪一晚", "能用多久", "读了哪几章", "剩下（作废）"]}}}, {"line": 0, "say": "第 2 晚有 <b>5<\/b>。第 0 章要 3，放得下（绿），读掉，还剩 2。", "stats": {"下一章": "第0章（3）", "现在是": "第2晚"}, "views": {"pic": {"type": "intervals", "bars": [{"s": 0, "e": 2, "row": "第1晚 有2", "text": "空闲 2", "cls": "dim"}, {"s": 0, "e": 5, "row": "第2晚 有5", "text": "", "cls": "dim"}, {"s": 0, "e": 3, "row": "第2晚 有5", "text": "第0章 3", "cls": "ok"}, {"s": 0, "e": 3, "row": "第3晚 有3", "text": "空闲 3", "cls": "dim"}, {"s": 0, "e": 3, "row": "第4晚 有3", "text": "空闲 3", "cls": "dim"}], "lo": 0, "hi_x": 6, "cursor": null}, "tab": {"type": "kv", "rows": [["第1晚", "2", "一章没读", "2"], ["第2晚", "5", "还没到", "-"], ["第3晚", "3", "还没到", "-"], ["第4晚", "3", "还没到", "-"]], "hi": [], "marks": {}, "cols": ["哪一晚", "能用多久", "读了哪几章", "剩下（作废）"]}}}, {"line": 0, "say": "题目说<b>每晚尽量多读<\/b>：还剩 2，第 1 章正好要 2，<b>恰好装满<\/b>也算放得下，读掉，剩 0。", "stats": {"下一章": "第1章（2）", "现在是": "第2晚"}, "views": {"pic": {"type": "intervals", "bars": [{"s": 0, "e": 2, "row": "第1晚 有2", "text": "空闲 2", "cls": "dim"}, {"s": 0, "e": 5, "row": "第2晚 有5", "text": "", "cls": "dim"}, {"s": 0, "e": 3, "row": "第2晚 有5", "text": "第0章 3", "cls": "done"}, {"s": 3, "e": 5, "row": "第2晚 有5", "text": "第1章 2", "cls": "ok"}, {"s": 0, "e": 3, "row": "第3晚 有3", "text": "空闲 3", "cls": "dim"}, {"s": 0, "e": 3, "row": "第4晚 有3", "text": "空闲 3", "cls": "dim"}], "lo": 0, "hi_x": 6, "cursor": null}, "tab": {"type": "kv", "rows": [["第1晚", "2", "一章没读", "2"], ["第2晚", "5", "还没到", "-"], ["第3晚", "3", "还没到", "-"], ["第4晚", "3", "还没到", "-"]], "hi": [], "marks": {}, "cols": ["哪一晚", "能用多久", "读了哪几章", "剩下（作废）"]}}}, {"line": 0, "say": "第 2 章要 1，可今晚只剩 0 了，<b>放不下<\/b>。第 2 晚到此为止：读了两章。", "stats": {"下一章": "第2章（1）", "现在是": "第2晚"}, "views": {"pic": {"type": "intervals", "bars": [{"s": 0, "e": 2, "row": "第1晚 有2", "text": "空闲 2", "cls": "dim"}, {"s": 0, "e": 5, "row": "第2晚 有5", "text": "", "cls": "dim"}, {"s": 0, "e": 3, "row": "第2晚 有5", "text": "第0章 3", "cls": "done"}, {"s": 3, "e": 5, "row": "第2晚 有5", "text": "第1章 2", "cls": "done"}, {"s": 5, "e": 6, "row": "第2晚 有5", "text": "第2章 1 放不下", "cls": "bad"}, {"s": 0, "e": 3, "row": "第3晚 有3", "text": "空闲 3", "cls": "dim"}, {"s": 0, "e": 3, "row": "第4晚 有3", "text": "空闲 3", "cls": "dim"}], "lo": 0, "hi_x": 6, "cursor": null}, "tab": {"type": "kv", "rows": [["第1晚", "2", "一章没读", "2"], ["第2晚", "5", "第0章、第1章", "0"], ["第3晚", "3", "还没到", "-"], ["第4晚", "3", "还没到", "-"]], "hi": [], "marks": {}, "cols": ["哪一晚", "能用多久", "读了哪几章", "剩下（作废）"]}}}, {"line": 0, "say": "第 3 晚有 <b>3<\/b>。第 2 章要 1，放得下，读掉，剩 2。三章<b>全部读完<\/b>。", "stats": {"下一章": "没有了", "现在是": "第3晚"}, "views": {"pic": {"type": "intervals", "bars": [{"s": 0, "e": 2, "row": "第1晚 有2", "text": "空闲 2", "cls": "dim"}, {"s": 0, "e": 5, "row": "第2晚 有5", "text": "", "cls": "dim"}, {"s": 0, "e": 3, "row": "第2晚 有5", "text": "第0章 3", "cls": "done"}, {"s": 3, "e": 5, "row": "第2晚 有5", "text": "第1章 2", "cls": "done"}, {"s": 0, "e": 3, "row": "第3晚 有3", "text": "", "cls": "dim"}, {"s": 0, "e": 1, "row": "第3晚 有3", "text": "第2章 1", "cls": "ok"}, {"s": 0, "e": 3, "row": "第4晚 有3", "text": "空闲 3", "cls": "dim"}], "lo": 0, "hi_x": 6, "cursor": null}, "tab": {"type": "kv", "rows": [["第1晚", "2", "一章没读", "2"], ["第2晚", "5", "第0章、第1章", "0"], ["第3晚", "3", "第2章", "2"], ["第4晚", "3", "还没到", "-"]], "hi": [], "marks": {}, "cols": ["哪一晚", "能用多久", "读了哪几章", "剩下（作废）"]}}}, {"line": 0, "say": "从第 1 晚数到第 3 晚，第 1 晚没读书也算 -> 答案 = <b>3<\/b>。第 4 晚根本用不上。手算的套路就是：<b>记住下一章是哪章、今晚还剩多少；放得下就读，放不下就换下一晚<\/b>。后面的动画看代码怎么把这两样东西变成一个指针和一个变量。", "stats": {"题 2 答案": 3}, "views": {"pic": {"type": "intervals", "bars": [{"s": 0, "e": 2, "row": "第1晚 有2", "text": "空闲 2", "cls": "dim"}, {"s": 0, "e": 5, "row": "第2晚 有5", "text": "", "cls": "dim"}, {"s": 0, "e": 3, "row": "第2晚 有5", "text": "第0章 3", "cls": "done"}, {"s": 3, "e": 5, "row": "第2晚 有5", "text": "第1章 2", "cls": "done"}, {"s": 0, "e": 3, "row": "第3晚 有3", "text": "", "cls": "dim"}, {"s": 0, "e": 1, "row": "第3晚 有3", "text": "第2章 1", "cls": "done"}, {"s": 0, "e": 3, "row": "第4晚 有3", "text": "空闲 3", "cls": "dim"}], "lo": 0, "hi_x": 6, "cursor": null}, "tab": {"type": "kv", "rows": [["第1晚", "2", "一章没读", "2"], ["第2晚", "5", "第0章、第1章", "0"], ["第3晚", "3", "第2章", "2"], ["第4晚", "3", "还没到", "-"]], "hi": [], "marks": {}, "cols": ["哪一晚", "能用多久", "读了哪几章", "剩下（作废）"]}}}]}, {"name": "题 2 主解：顺序贪心", "intro": "chapter = [3, 2, 1]，evening = [2, 5, 3, 3]。点「下一步」开始，看指针和每晚剩余时间怎么走。", "panels": [{"id": "lanes", "type": "intervals", "title": "每一晚读了哪些章（横轴是时间）", "note": "灰色是这一晚的容量，蓝色是已经读完的章，黄色是刚读完的；绿色 / 红色是正在试的那一章放不放得下。", "wide": true}, {"id": "ch", "type": "array", "title": "chapter（指针 chapter_index）", "note": "蓝色读完了，黄色是下一章；绿 = 放得下，红 = 放不下。"}, {"id": "ev", "type": "array", "title": "evening（每晚容量）", "note": "黄色是当前这一晚，蓝色是已经过去的晚上。"}], "frames": [{"line": 61, "say": "第 <b>1<\/b> 晚开始，容量 <b>2<\/b>，remaining_time = 2。chapter_index 指着第 0 章（要 3）。", "stats": {"经过晚数 evening_count": 1, "已读章数 chapter_index": 0, "比较次数": 0, "本晚剩余 remaining_time": 2}, "views": {"lanes": {"type": "intervals", "bars": [{"s": 0, "e": 2, "row": "第1晚 容量2", "text": "空闲 2", "cls": "dim"}, {"s": 0, "e": 5, "row": "第2晚 容量5", "text": "空闲 5", "cls": "dim"}, {"s": 0, "e": 3, "row": "第3晚 容量3", "text": "空闲 3", "cls": "dim"}, {"s": 0, "e": 3, "row": "第4晚 容量3", "text": "空闲 3", "cls": "dim"}], "lo": 0, "hi_x": 6, "cursor": null}, "ch": {"type": "array", "items": ["3", "2", "1"], "hi": [0], "marks": {"0": "cur"}, "ptrs": {"0": ["chapter_index"]}}, "ev": {"type": "array", "items": ["2", "5", "3", "3"], "hi": [], "marks": {"0": "cur"}, "ptrs": {}, "labels": ["第1晚", "第2晚", "第3晚", "第4晚"]}}}, {"line": 62, "say": "比较：第 0 章要 <b>3<\/b>，今晚只有 <b>2<\/b>，放不下。注意：这里<b>不能直接返回 -1<\/b>，后面的晚上可能更长（第 2 晚就有 5）。只能结束今晚。", "stats": {"经过晚数 evening_count": 1, "已读章数 chapter_index": 0, "比较次数": 1, "本晚剩余 remaining_time": 2}, "views": {"lanes": {"type": "intervals", "bars": [{"s": 0, "e": 2, "row": "第1晚 容量2", "text": "空闲 2", "cls": "dim"}, {"s": 0, "e": 3, "row": "第1晚 容量2", "text": "想放第0章 3", "cls": "bad"}, {"s": 0, "e": 5, "row": "第2晚 容量5", "text": "空闲 5", "cls": "dim"}, {"s": 0, "e": 3, "row": "第3晚 容量3", "text": "空闲 3", "cls": "dim"}, {"s": 0, "e": 3, "row": "第4晚 容量3", "text": "空闲 3", "cls": "dim"}], "lo": 0, "hi_x": 6, "cursor": null}, "ch": {"type": "array", "items": ["3", "2", "1"], "hi": [0], "marks": {"0": "bad"}, "ptrs": {"0": ["chapter_index"]}}, "ev": {"type": "array", "items": ["2", "5", "3", "3"], "hi": [], "marks": {"0": "cur"}, "ptrs": {}, "labels": ["第1晚", "第2晚", "第3晚", "第4晚"]}}}, {"line": 65, "say": "第 1 晚结束，指针在 0，还没读完（共 3 章），去下一晚。", "stats": {"经过晚数 evening_count": 1, "已读章数 chapter_index": 0, "比较次数": 1, "本晚剩余 remaining_time": 2}, "views": {"lanes": {"type": "intervals", "bars": [{"s": 0, "e": 2, "row": "第1晚 容量2", "text": "空闲 2", "cls": "dim"}, {"s": 0, "e": 5, "row": "第2晚 容量5", "text": "空闲 5", "cls": "dim"}, {"s": 0, "e": 3, "row": "第3晚 容量3", "text": "空闲 3", "cls": "dim"}, {"s": 0, "e": 3, "row": "第4晚 容量3", "text": "空闲 3", "cls": "dim"}], "lo": 0, "hi_x": 6, "cursor": null}, "ch": {"type": "array", "items": ["3", "2", "1"], "hi": [0], "marks": {"0": "cur"}, "ptrs": {"0": ["chapter_index"]}}, "ev": {"type": "array", "items": ["2", "5", "3", "3"], "hi": [], "marks": {"0": "cur"}, "ptrs": {}, "labels": ["第1晚", "第2晚", "第3晚", "第4晚"]}}}, {"line": 61, "say": "第 <b>2<\/b> 晚开始，容量 <b>5<\/b>。remaining_time 重置成 5：上一晚剩下的时间<b>不能带过来<\/b>，因为一章必须在同一晚读完。", "stats": {"经过晚数 evening_count": 2, "已读章数 chapter_index": 0, "比较次数": 1, "本晚剩余 remaining_time": 5}, "views": {"lanes": {"type": "intervals", "bars": [{"s": 0, "e": 2, "row": "第1晚 容量2", "text": "空闲 2", "cls": "dim"}, {"s": 0, "e": 5, "row": "第2晚 容量5", "text": "空闲 5", "cls": "dim"}, {"s": 0, "e": 3, "row": "第3晚 容量3", "text": "空闲 3", "cls": "dim"}, {"s": 0, "e": 3, "row": "第4晚 容量3", "text": "空闲 3", "cls": "dim"}], "lo": 0, "hi_x": 6, "cursor": null}, "ch": {"type": "array", "items": ["3", "2", "1"], "hi": [0], "marks": {"0": "cur"}, "ptrs": {"0": ["chapter_index"]}}, "ev": {"type": "array", "items": ["2", "5", "3", "3"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {}, "labels": ["第1晚", "第2晚", "第3晚", "第4晚"]}}}, {"line": 62, "say": "比较：第 0 章要 <b>3<\/b>，今晚还剩 <b>5<\/b>，3 ≤ 5 <b>放得下<\/b>。按顺序读，这一章迟早要读，今晚读掉不会挤占任何别的东西，所以能读就读。", "stats": {"经过晚数 evening_count": 2, "已读章数 chapter_index": 0, "比较次数": 2, "本晚剩余 remaining_time": 5}, "views": {"lanes": {"type": "intervals", "bars": [{"s": 0, "e": 2, "row": "第1晚 容量2", "text": "空闲 2", "cls": "dim"}, {"s": 0, "e": 5, "row": "第2晚 容量5", "text": "空闲 5", "cls": "dim"}, {"s": 0, "e": 3, "row": "第2晚 容量5", "text": "想放第0章 3", "cls": "ok"}, {"s": 0, "e": 3, "row": "第3晚 容量3", "text": "空闲 3", "cls": "dim"}, {"s": 0, "e": 3, "row": "第4晚 容量3", "text": "空闲 3", "cls": "dim"}], "lo": 0, "hi_x": 6, "cursor": null}, "ch": {"type": "array", "items": ["3", "2", "1"], "hi": [0], "marks": {"0": "ok"}, "ptrs": {"0": ["chapter_index"]}}, "ev": {"type": "array", "items": ["2", "5", "3", "3"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {}, "labels": ["第1晚", "第2晚", "第3晚", "第4晚"]}}}, {"line": 63, "say": "读掉第 0 章：remaining_time 从 5 变成 <b>2<\/b>，chapter_index 前进到 <b>1<\/b>。指针只往前走，整个过程最多前进 N 次。", "stats": {"经过晚数 evening_count": 2, "已读章数 chapter_index": 1, "比较次数": 2, "本晚剩余 remaining_time": 2}, "views": {"lanes": {"type": "intervals", "bars": [{"s": 0, "e": 2, "row": "第1晚 容量2", "text": "空闲 2", "cls": "dim"}, {"s": 0, "e": 5, "row": "第2晚 容量5", "text": "", "cls": "dim"}, {"s": 0, "e": 3, "row": "第2晚 容量5", "text": "第0章 3", "cls": "cur"}, {"s": 0, "e": 3, "row": "第3晚 容量3", "text": "空闲 3", "cls": "dim"}, {"s": 0, "e": 3, "row": "第4晚 容量3", "text": "空闲 3", "cls": "dim"}], "lo": 0, "hi_x": 6, "cursor": null}, "ch": {"type": "array", "items": ["3", "2", "1"], "hi": [1], "marks": {"0": "done", "1": "cur"}, "ptrs": {"1": ["chapter_index"]}}, "ev": {"type": "array", "items": ["2", "5", "3", "3"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {}, "labels": ["第1晚", "第2晚", "第3晚", "第4晚"]}}}, {"line": 62, "say": "比较：第 1 章要 <b>2<\/b>，今晚还剩 <b>2<\/b>，<b>恰好装满<\/b>也算放得下，所以条件是 ≤ 不是 &lt;（写成 &lt; 样例会返回 4）。", "stats": {"经过晚数 evening_count": 2, "已读章数 chapter_index": 1, "比较次数": 3, "本晚剩余 remaining_time": 2}, "views": {"lanes": {"type": "intervals", "bars": [{"s": 0, "e": 2, "row": "第1晚 容量2", "text": "空闲 2", "cls": "dim"}, {"s": 0, "e": 5, "row": "第2晚 容量5", "text": "", "cls": "dim"}, {"s": 0, "e": 3, "row": "第2晚 容量5", "text": "第0章 3", "cls": "done"}, {"s": 3, "e": 5, "row": "第2晚 容量5", "text": "想放第1章 2", "cls": "ok"}, {"s": 0, "e": 3, "row": "第3晚 容量3", "text": "空闲 3", "cls": "dim"}, {"s": 0, "e": 3, "row": "第4晚 容量3", "text": "空闲 3", "cls": "dim"}], "lo": 0, "hi_x": 6, "cursor": null}, "ch": {"type": "array", "items": ["3", "2", "1"], "hi": [1], "marks": {"0": "done", "1": "ok"}, "ptrs": {"1": ["chapter_index"]}}, "ev": {"type": "array", "items": ["2", "5", "3", "3"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {}, "labels": ["第1晚", "第2晚", "第3晚", "第4晚"]}}}, {"line": 63, "say": "读掉第 1 章：remaining_time 从 2 变成 <b>0<\/b>，chapter_index 前进到 <b>2<\/b>。指针只往前走，整个过程最多前进 N 次。", "stats": {"经过晚数 evening_count": 2, "已读章数 chapter_index": 2, "比较次数": 3, "本晚剩余 remaining_time": 0}, "views": {"lanes": {"type": "intervals", "bars": [{"s": 0, "e": 2, "row": "第1晚 容量2", "text": "空闲 2", "cls": "dim"}, {"s": 0, "e": 5, "row": "第2晚 容量5", "text": "", "cls": "dim"}, {"s": 0, "e": 3, "row": "第2晚 容量5", "text": "第0章 3", "cls": "done"}, {"s": 3, "e": 5, "row": "第2晚 容量5", "text": "第1章 2", "cls": "cur"}, {"s": 0, "e": 3, "row": "第3晚 容量3", "text": "空闲 3", "cls": "dim"}, {"s": 0, "e": 3, "row": "第4晚 容量3", "text": "空闲 3", "cls": "dim"}], "lo": 0, "hi_x": 6, "cursor": null}, "ch": {"type": "array", "items": ["3", "2", "1"], "hi": [2], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {"2": ["chapter_index"]}}, "ev": {"type": "array", "items": ["2", "5", "3", "3"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {}, "labels": ["第1晚", "第2晚", "第3晚", "第4晚"]}}}, {"line": 62, "say": "比较：第 2 章要 <b>1<\/b>，今晚只剩 <b>0<\/b>，放不下。今晚到此为止，剩的 0 浪费掉（不能拆章）。", "stats": {"经过晚数 evening_count": 2, "已读章数 chapter_index": 2, "比较次数": 4, "本晚剩余 remaining_time": 0}, "views": {"lanes": {"type": "intervals", "bars": [{"s": 0, "e": 2, "row": "第1晚 容量2", "text": "空闲 2", "cls": "dim"}, {"s": 0, "e": 5, "row": "第2晚 容量5", "text": "", "cls": "dim"}, {"s": 0, "e": 3, "row": "第2晚 容量5", "text": "第0章 3", "cls": "done"}, {"s": 3, "e": 5, "row": "第2晚 容量5", "text": "第1章 2", "cls": "done"}, {"s": 5, "e": 6, "row": "第2晚 容量5", "text": "想放第2章 1", "cls": "bad"}, {"s": 0, "e": 3, "row": "第3晚 容量3", "text": "空闲 3", "cls": "dim"}, {"s": 0, "e": 3, "row": "第4晚 容量3", "text": "空闲 3", "cls": "dim"}], "lo": 0, "hi_x": 6, "cursor": null}, "ch": {"type": "array", "items": ["3", "2", "1"], "hi": [2], "marks": {"0": "done", "1": "done", "2": "bad"}, "ptrs": {"2": ["chapter_index"]}}, "ev": {"type": "array", "items": ["2", "5", "3", "3"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {}, "labels": ["第1晚", "第2晚", "第3晚", "第4晚"]}}}, {"line": 65, "say": "第 2 晚结束，指针在 2，还没读完（共 3 章），去下一晚。", "stats": {"经过晚数 evening_count": 2, "已读章数 chapter_index": 2, "比较次数": 4, "本晚剩余 remaining_time": 0}, "views": {"lanes": {"type": "intervals", "bars": [{"s": 0, "e": 2, "row": "第1晚 容量2", "text": "空闲 2", "cls": "dim"}, {"s": 0, "e": 5, "row": "第2晚 容量5", "text": "", "cls": "dim"}, {"s": 0, "e": 3, "row": "第2晚 容量5", "text": "第0章 3", "cls": "done"}, {"s": 3, "e": 5, "row": "第2晚 容量5", "text": "第1章 2", "cls": "done"}, {"s": 0, "e": 3, "row": "第3晚 容量3", "text": "空闲 3", "cls": "dim"}, {"s": 0, "e": 3, "row": "第4晚 容量3", "text": "空闲 3", "cls": "dim"}], "lo": 0, "hi_x": 6, "cursor": null}, "ch": {"type": "array", "items": ["3", "2", "1"], "hi": [2], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {"2": ["chapter_index"]}}, "ev": {"type": "array", "items": ["2", "5", "3", "3"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {}, "labels": ["第1晚", "第2晚", "第3晚", "第4晚"]}}}, {"line": 61, "say": "第 <b>3<\/b> 晚开始，容量 <b>3<\/b>。remaining_time 重置成 3：上一晚剩下的时间<b>不能带过来<\/b>，因为一章必须在同一晚读完。", "stats": {"经过晚数 evening_count": 3, "已读章数 chapter_index": 2, "比较次数": 4, "本晚剩余 remaining_time": 3}, "views": {"lanes": {"type": "intervals", "bars": [{"s": 0, "e": 2, "row": "第1晚 容量2", "text": "空闲 2", "cls": "dim"}, {"s": 0, "e": 5, "row": "第2晚 容量5", "text": "", "cls": "dim"}, {"s": 0, "e": 3, "row": "第2晚 容量5", "text": "第0章 3", "cls": "done"}, {"s": 3, "e": 5, "row": "第2晚 容量5", "text": "第1章 2", "cls": "done"}, {"s": 0, "e": 3, "row": "第3晚 容量3", "text": "空闲 3", "cls": "dim"}, {"s": 0, "e": 3, "row": "第4晚 容量3", "text": "空闲 3", "cls": "dim"}], "lo": 0, "hi_x": 6, "cursor": null}, "ch": {"type": "array", "items": ["3", "2", "1"], "hi": [2], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {"2": ["chapter_index"]}}, "ev": {"type": "array", "items": ["2", "5", "3", "3"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {}, "labels": ["第1晚", "第2晚", "第3晚", "第4晚"]}}}, {"line": 62, "say": "比较：第 2 章要 <b>1<\/b>，今晚还剩 <b>3<\/b>，1 ≤ 3 <b>放得下<\/b>。按顺序读，这一章迟早要读，今晚读掉不会挤占任何别的东西，所以能读就读。", "stats": {"经过晚数 evening_count": 3, "已读章数 chapter_index": 2, "比较次数": 5, "本晚剩余 remaining_time": 3}, "views": {"lanes": {"type": "intervals", "bars": [{"s": 0, "e": 2, "row": "第1晚 容量2", "text": "空闲 2", "cls": "dim"}, {"s": 0, "e": 5, "row": "第2晚 容量5", "text": "", "cls": "dim"}, {"s": 0, "e": 3, "row": "第2晚 容量5", "text": "第0章 3", "cls": "done"}, {"s": 3, "e": 5, "row": "第2晚 容量5", "text": "第1章 2", "cls": "done"}, {"s": 0, "e": 3, "row": "第3晚 容量3", "text": "空闲 3", "cls": "dim"}, {"s": 0, "e": 1, "row": "第3晚 容量3", "text": "想放第2章 1", "cls": "ok"}, {"s": 0, "e": 3, "row": "第4晚 容量3", "text": "空闲 3", "cls": "dim"}], "lo": 0, "hi_x": 6, "cursor": null}, "ch": {"type": "array", "items": ["3", "2", "1"], "hi": [2], "marks": {"0": "done", "1": "done", "2": "ok"}, "ptrs": {"2": ["chapter_index"]}}, "ev": {"type": "array", "items": ["2", "5", "3", "3"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {}, "labels": ["第1晚", "第2晚", "第3晚", "第4晚"]}}}, {"line": 63, "say": "读掉第 2 章：remaining_time 从 3 变成 <b>2<\/b>，chapter_index 前进到 <b>3<\/b>。指针只往前走，整个过程最多前进 N 次。", "stats": {"经过晚数 evening_count": 3, "已读章数 chapter_index": 3, "比较次数": 5, "本晚剩余 remaining_time": 2}, "views": {"lanes": {"type": "intervals", "bars": [{"s": 0, "e": 2, "row": "第1晚 容量2", "text": "空闲 2", "cls": "dim"}, {"s": 0, "e": 5, "row": "第2晚 容量5", "text": "", "cls": "dim"}, {"s": 0, "e": 3, "row": "第2晚 容量5", "text": "第0章 3", "cls": "done"}, {"s": 3, "e": 5, "row": "第2晚 容量5", "text": "第1章 2", "cls": "done"}, {"s": 0, "e": 3, "row": "第3晚 容量3", "text": "", "cls": "dim"}, {"s": 0, "e": 1, "row": "第3晚 容量3", "text": "第2章 1", "cls": "cur"}, {"s": 0, "e": 3, "row": "第4晚 容量3", "text": "空闲 3", "cls": "dim"}], "lo": 0, "hi_x": 6, "cursor": null}, "ch": {"type": "array", "items": ["3", "2", "1"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done"}, "ptrs": {}}, "ev": {"type": "array", "items": ["2", "5", "3", "3"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {}, "labels": ["第1晚", "第2晚", "第3晚", "第4晚"]}}}, {"line": 62, "say": "指针已经到 <b>3 = 章数<\/b>，没有下一章了，while 结束。", "stats": {"经过晚数 evening_count": 3, "已读章数 chapter_index": 3, "比较次数": 5, "本晚剩余 remaining_time": 2}, "views": {"lanes": {"type": "intervals", "bars": [{"s": 0, "e": 2, "row": "第1晚 容量2", "text": "空闲 2", "cls": "dim"}, {"s": 0, "e": 5, "row": "第2晚 容量5", "text": "", "cls": "dim"}, {"s": 0, "e": 3, "row": "第2晚 容量5", "text": "第0章 3", "cls": "done"}, {"s": 3, "e": 5, "row": "第2晚 容量5", "text": "第1章 2", "cls": "done"}, {"s": 0, "e": 3, "row": "第3晚 容量3", "text": "", "cls": "dim"}, {"s": 0, "e": 1, "row": "第3晚 容量3", "text": "第2章 1", "cls": "done"}, {"s": 0, "e": 3, "row": "第4晚 容量3", "text": "空闲 3", "cls": "dim"}], "lo": 0, "hi_x": 6, "cursor": null}, "ch": {"type": "array", "items": ["3", "2", "1"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done"}, "ptrs": {}}, "ev": {"type": "array", "items": ["2", "5", "3", "3"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {}, "labels": ["第1晚", "第2晚", "第3晚", "第4晚"]}}}, {"line": 65, "say": "chapter_index = 3 = 章数，<b>全部读完<\/b>。马上返回经过的晚数 <b>3<\/b>。", "stats": {"经过晚数 evening_count": 3, "已读章数 chapter_index": 3, "比较次数": 5, "本晚剩余 remaining_time": 2}, "views": {"lanes": {"type": "intervals", "bars": [{"s": 0, "e": 2, "row": "第1晚 容量2", "text": "空闲 2", "cls": "dim"}, {"s": 0, "e": 5, "row": "第2晚 容量5", "text": "", "cls": "dim"}, {"s": 0, "e": 3, "row": "第2晚 容量5", "text": "第0章 3", "cls": "done"}, {"s": 3, "e": 5, "row": "第2晚 容量5", "text": "第1章 2", "cls": "done"}, {"s": 0, "e": 3, "row": "第3晚 容量3", "text": "", "cls": "dim"}, {"s": 0, "e": 1, "row": "第3晚 容量3", "text": "第2章 1", "cls": "done"}, {"s": 0, "e": 3, "row": "第4晚 容量3", "text": "空闲 3", "cls": "dim"}], "lo": 0, "hi_x": 6, "cursor": null}, "ch": {"type": "array", "items": ["3", "2", "1"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done"}, "ptrs": {}}, "ev": {"type": "array", "items": ["2", "5", "3", "3"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {}, "labels": ["第1晚", "第2晚", "第3晚", "第4晚"]}}}, {"line": 66, "say": "返回 <b>3<\/b>。第 1 晚一章没读也算进经过的晚数；第 4 晚根本没用到。章节指针一共前进 N=3 次，晚上最多看 M=4 个，每晚最多一次失败比较，所以是 <b>O(N + M)<\/b>，不是 O(N·M)；只存指针和剩余时间，空间 <b>O(1)<\/b>。", "stats": {"经过晚数 evening_count": 3, "已读章数 chapter_index": 3, "比较次数": 5, "本晚剩余 remaining_time": 2}, "views": {"lanes": {"type": "intervals", "bars": [{"s": 0, "e": 2, "row": "第1晚 容量2", "text": "空闲 2", "cls": "dim"}, {"s": 0, "e": 5, "row": "第2晚 容量5", "text": "", "cls": "dim"}, {"s": 0, "e": 3, "row": "第2晚 容量5", "text": "第0章 3", "cls": "done"}, {"s": 3, "e": 5, "row": "第2晚 容量5", "text": "第1章 2", "cls": "done"}, {"s": 0, "e": 3, "row": "第3晚 容量3", "text": "", "cls": "dim"}, {"s": 0, "e": 1, "row": "第3晚 容量3", "text": "第2章 1", "cls": "done"}, {"s": 0, "e": 3, "row": "第4晚 容量3", "text": "空闲 3", "cls": "dim"}], "lo": 0, "hi_x": 6, "cursor": null}, "ch": {"type": "array", "items": ["3", "2", "1"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done"}, "ptrs": {}}, "ev": {"type": "array", "items": ["2", "5", "3", "3"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "cur"}, "ptrs": {}, "labels": ["第1晚", "第2晚", "第3晚", "第4晚"]}}}]}, {"name": "题 1：分数三档", "intro": "scores = [50, 80, 81, 99, 30, 77, 67]，特别留意 50 和 80 两个边界。", "panels": [{"id": "scores", "type": "array", "title": "scores（当前 score）", "note": "黄色是正在看的；红 = 低档，紫 = 中档，绿 = 高档。"}, {"id": "counts", "type": "kv", "title": "counts = [低, 中, 高]"}], "frames": [{"line": 45, "say": "看第 0 个分数 <b>50<\/b>。先问 score &lt; 50？ 50 不小于 50，不进低档，往下走 elif。", "stats": {"已看分数": 1, "比较次数": 1}, "views": {"scores": {"type": "array", "items": ["50", "80", "81", "99", "30", "77", "67"], "hi": [0], "marks": {"0": "cur"}, "ptrs": {}}, "counts": {"type": "kv", "rows": [["低档 <50", "0"], ["中档 50..80", "0"], ["高档 >80", "0"]], "hi": [], "marks": {"低档 <50": "bad", "中档 50..80": "sel", "高档 >80": "ok"}, "cols": ["档位", "counts[i]"]}}}, {"line": 48, "say": "50 不小于 50（上一个 if 已经排除了），而且 ≤ 80，中档。走到 elif 时下界已经保证了，所以 elif <b>只需要管上界<\/b>。 counts[1] 变成 <b>1<\/b>。", "stats": {"已看分数": 1, "比较次数": 2}, "views": {"scores": {"type": "array", "items": ["50", "80", "81", "99", "30", "77", "67"], "hi": [0], "marks": {"0": "cur"}, "ptrs": {}}, "counts": {"type": "kv", "rows": [["低档 <50", "0"], ["中档 50..80", "1"], ["高档 >80", "0"]], "hi": ["中档 50..80"], "marks": {"低档 <50": "bad", "中档 50..80": "sel", "高档 >80": "ok"}, "cols": ["档位", "counts[i]"]}}}, {"line": 45, "say": "看第 1 个分数 <b>80<\/b>。先问 score &lt; 50？", "stats": {"已看分数": 2, "比较次数": 3}, "views": {"scores": {"type": "array", "items": ["50", "80", "81", "99", "30", "77", "67"], "hi": [1], "marks": {"0": "sel", "1": "cur"}, "ptrs": {}}, "counts": {"type": "kv", "rows": [["低档 <50", "0"], ["中档 50..80", "1"], ["高档 >80", "0"]], "hi": [], "marks": {"低档 <50": "bad", "中档 50..80": "sel", "高档 >80": "ok"}, "cols": ["档位", "counts[i]"]}}}, {"line": 48, "say": "<b>80 是边界<\/b>：题目说 80 算中档，所以 elif 写 <b>score &lt;= 80<\/b>。写成 &lt; 80 的话 80 会掉进高档，样例变成 [1,3,3]。 counts[1] 变成 <b>2<\/b>。", "stats": {"已看分数": 2, "比较次数": 4}, "views": {"scores": {"type": "array", "items": ["50", "80", "81", "99", "30", "77", "67"], "hi": [1], "marks": {"0": "sel", "1": "cur"}, "ptrs": {}}, "counts": {"type": "kv", "rows": [["低档 <50", "0"], ["中档 50..80", "2"], ["高档 >80", "0"]], "hi": ["中档 50..80"], "marks": {"低档 <50": "bad", "中档 50..80": "sel", "高档 >80": "ok"}, "cols": ["档位", "counts[i]"]}}}, {"line": 45, "say": "看第 2 个分数 <b>81<\/b>。先问 score &lt; 50？", "stats": {"已看分数": 3, "比较次数": 5}, "views": {"scores": {"type": "array", "items": ["50", "80", "81", "99", "30", "77", "67"], "hi": [2], "marks": {"0": "sel", "1": "sel", "2": "cur"}, "ptrs": {}}, "counts": {"type": "kv", "rows": [["低档 <50", "0"], ["中档 50..80", "2"], ["高档 >80", "0"]], "hi": [], "marks": {"低档 <50": "bad", "中档 50..80": "sel", "高档 >80": "ok"}, "cols": ["档位", "counts[i]"]}}}, {"line": 50, "say": "81 既不 &lt; 50 也不 ≤ 80，落到 else，高档。 counts[2] 变成 <b>1<\/b>。", "stats": {"已看分数": 3, "比较次数": 6}, "views": {"scores": {"type": "array", "items": ["50", "80", "81", "99", "30", "77", "67"], "hi": [2], "marks": {"0": "sel", "1": "sel", "2": "cur"}, "ptrs": {}}, "counts": {"type": "kv", "rows": [["低档 <50", "0"], ["中档 50..80", "2"], ["高档 >80", "1"]], "hi": ["高档 >80"], "marks": {"低档 <50": "bad", "中档 50..80": "sel", "高档 >80": "ok"}, "cols": ["档位", "counts[i]"]}}}, {"line": 45, "say": "看第 3 个分数 <b>99<\/b>。先问 score &lt; 50？", "stats": {"已看分数": 4, "比较次数": 7}, "views": {"scores": {"type": "array", "items": ["50", "80", "81", "99", "30", "77", "67"], "hi": [3], "marks": {"0": "sel", "1": "sel", "2": "ok", "3": "cur"}, "ptrs": {}}, "counts": {"type": "kv", "rows": [["低档 <50", "0"], ["中档 50..80", "2"], ["高档 >80", "1"]], "hi": [], "marks": {"低档 <50": "bad", "中档 50..80": "sel", "高档 >80": "ok"}, "cols": ["档位", "counts[i]"]}}}, {"line": 50, "say": "99 既不 &lt; 50 也不 ≤ 80，落到 else，高档。 counts[2] 变成 <b>2<\/b>。", "stats": {"已看分数": 4, "比较次数": 8}, "views": {"scores": {"type": "array", "items": ["50", "80", "81", "99", "30", "77", "67"], "hi": [3], "marks": {"0": "sel", "1": "sel", "2": "ok", "3": "cur"}, "ptrs": {}}, "counts": {"type": "kv", "rows": [["低档 <50", "0"], ["中档 50..80", "2"], ["高档 >80", "2"]], "hi": ["高档 >80"], "marks": {"低档 <50": "bad", "中档 50..80": "sel", "高档 >80": "ok"}, "cols": ["档位", "counts[i]"]}}}, {"line": 45, "say": "看第 4 个分数 <b>30<\/b>。先问 score &lt; 50？", "stats": {"已看分数": 5, "比较次数": 9}, "views": {"scores": {"type": "array", "items": ["50", "80", "81", "99", "30", "77", "67"], "hi": [4], "marks": {"0": "sel", "1": "sel", "2": "ok", "3": "ok", "4": "cur"}, "ptrs": {}}, "counts": {"type": "kv", "rows": [["低档 <50", "0"], ["中档 50..80", "2"], ["高档 >80", "2"]], "hi": [], "marks": {"低档 <50": "bad", "中档 50..80": "sel", "高档 >80": "ok"}, "cols": ["档位", "counts[i]"]}}}, {"line": 46, "say": "30 &lt; 50，低档。 counts[0] 变成 <b>1<\/b>。", "stats": {"已看分数": 5, "比较次数": 9}, "views": {"scores": {"type": "array", "items": ["50", "80", "81", "99", "30", "77", "67"], "hi": [4], "marks": {"0": "sel", "1": "sel", "2": "ok", "3": "ok", "4": "cur"}, "ptrs": {}}, "counts": {"type": "kv", "rows": [["低档 <50", "1"], ["中档 50..80", "2"], ["高档 >80", "2"]], "hi": ["低档 <50"], "marks": {"低档 <50": "bad", "中档 50..80": "sel", "高档 >80": "ok"}, "cols": ["档位", "counts[i]"]}}}, {"line": 45, "say": "看第 5 个分数 <b>77<\/b>。先问 score &lt; 50？", "stats": {"已看分数": 6, "比较次数": 10}, "views": {"scores": {"type": "array", "items": ["50", "80", "81", "99", "30", "77", "67"], "hi": [5], "marks": {"0": "sel", "1": "sel", "2": "ok", "3": "ok", "4": "bad", "5": "cur"}, "ptrs": {}}, "counts": {"type": "kv", "rows": [["低档 <50", "1"], ["中档 50..80", "2"], ["高档 >80", "2"]], "hi": [], "marks": {"低档 <50": "bad", "中档 50..80": "sel", "高档 >80": "ok"}, "cols": ["档位", "counts[i]"]}}}, {"line": 48, "say": "77 不小于 50（上一个 if 已经排除了），而且 ≤ 80，中档。走到 elif 时下界已经保证了，所以 elif <b>只需要管上界<\/b>。 counts[1] 变成 <b>3<\/b>。", "stats": {"已看分数": 6, "比较次数": 11}, "views": {"scores": {"type": "array", "items": ["50", "80", "81", "99", "30", "77", "67"], "hi": [5], "marks": {"0": "sel", "1": "sel", "2": "ok", "3": "ok", "4": "bad", "5": "cur"}, "ptrs": {}}, "counts": {"type": "kv", "rows": [["低档 <50", "1"], ["中档 50..80", "3"], ["高档 >80", "2"]], "hi": ["中档 50..80"], "marks": {"低档 <50": "bad", "中档 50..80": "sel", "高档 >80": "ok"}, "cols": ["档位", "counts[i]"]}}}, {"line": 45, "say": "看第 6 个分数 <b>67<\/b>。先问 score &lt; 50？", "stats": {"已看分数": 7, "比较次数": 12}, "views": {"scores": {"type": "array", "items": ["50", "80", "81", "99", "30", "77", "67"], "hi": [6], "marks": {"0": "sel", "1": "sel", "2": "ok", "3": "ok", "4": "bad", "5": "sel", "6": "cur"}, "ptrs": {}}, "counts": {"type": "kv", "rows": [["低档 <50", "1"], ["中档 50..80", "3"], ["高档 >80", "2"]], "hi": [], "marks": {"低档 <50": "bad", "中档 50..80": "sel", "高档 >80": "ok"}, "cols": ["档位", "counts[i]"]}}}, {"line": 48, "say": "67 不小于 50（上一个 if 已经排除了），而且 ≤ 80，中档。走到 elif 时下界已经保证了，所以 elif <b>只需要管上界<\/b>。 counts[1] 变成 <b>4<\/b>。", "stats": {"已看分数": 7, "比较次数": 13}, "views": {"scores": {"type": "array", "items": ["50", "80", "81", "99", "30", "77", "67"], "hi": [6], "marks": {"0": "sel", "1": "sel", "2": "ok", "3": "ok", "4": "bad", "5": "sel", "6": "cur"}, "ptrs": {}}, "counts": {"type": "kv", "rows": [["低档 <50", "1"], ["中档 50..80", "4"], ["高档 >80", "2"]], "hi": ["中档 50..80"], "marks": {"低档 <50": "bad", "中档 50..80": "sel", "高档 >80": "ok"}, "cols": ["档位", "counts[i]"]}}}, {"line": 51, "say": "扫完返回 <b>[1, 4, 2]<\/b>。每个分数只看一次、最多比较两次，时间 <b>O(S)<\/b>；只有三个计数器，空间 <b>O(1)<\/b>。分数可以一个一个流式读进来。", "stats": {"已看分数": 7, "比较次数": 13}, "views": {"scores": {"type": "array", "items": ["50", "80", "81", "99", "30", "77", "67"], "hi": [], "marks": {"0": "sel", "1": "sel", "2": "ok", "3": "ok", "4": "bad", "5": "sel", "6": "sel"}, "ptrs": {}}, "counts": {"type": "kv", "rows": [["低档 <50", "1"], ["中档 50..80", "4"], ["高档 >80", "2"]], "hi": [], "marks": {"低档 <50": "bad", "中档 50..80": "sel", "高档 >80": "ok"}, "cols": ["档位", "counts[i]"]}}}]}, {"name": "Follow-up 2：乱序，回溯装箱", "intro": "chapter = [5, 3, 4]，evening = [7, 5]，顺序可以打乱但仍不拆章。先排成 [5, 4, 3]，从 1 晚开始试。", "panels": [{"id": "chs", "type": "array", "title": "ordered_chapters（降序，蓝 = 已放好）", "note": "黄色是正在找位置的那一章，红色是这一章怎么放都不行。"}, {"id": "caps", "type": "array", "title": "remaining_capacity（各晚剩余，标签写放了哪些章）", "note": "红框是正在试的晚上：绿 = 放得下，红 = 放不下 / 撤销，紫 = 刚放进去，半透明 = 同容量剪枝。"}, {"id": "stk", "type": "list", "title": "递归栈 assign_chapter（底在上）", "wide": true}], "frames": [{"line": 107, "say": "只用前 <b>1<\/b> 晚：总容量 7 &lt; 总时长 <b>12<\/b>，连回溯都不用试，直接 continue。这是第一道剪枝。", "stats": {"试的晚上数 evening_count": 1, "assign 调用": 0, "尝试放置": 0, "撤销": 0}, "views": {"chs": {"type": "array", "items": ["5", "4", "3"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["第1大", "第2大", "第3大"]}, "caps": {"type": "array", "items": ["7"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["晚1"]}, "stk": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 107, "say": "只用前 <b>2<\/b> 晚：总容量 12 ≥ 总时长 12，总量够了，但够不代表装得下（整章不能拆），要回溯试分配。", "stats": {"试的晚上数 evening_count": 2, "assign 调用": 0, "尝试放置": 0, "撤销": 0}, "views": {"chs": {"type": "array", "items": ["5", "4", "3"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["第1大", "第2大", "第3大"]}, "caps": {"type": "array", "items": ["7", "5"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["晚1", "晚2"]}, "stk": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 113, "say": "调用 assign_chapter(<b>0<\/b>)：给第 1 大的章（<b>5<\/b>）找一个晚上。前面 0 章已经放好。", "stats": {"试的晚上数 evening_count": 2, "assign 调用": 1, "尝试放置": 0, "撤销": 0}, "views": {"chs": {"type": "array", "items": ["5", "4", "3"], "hi": [0], "marks": {"0": "cur"}, "ptrs": {}, "labels": ["第1大", "第2大", "第3大"]}, "caps": {"type": "array", "items": ["7", "5"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["晚1", "晚2"]}, "stk": {"type": "list", "items": ["assign(0)"], "hi": [0], "marks": {}, "vertical": true}}}, {"line": 118, "say": "第 1 晚剩 <b>7<\/b> ≥ 5，放得下，试一试。", "stats": {"试的晚上数 evening_count": 2, "assign 调用": 1, "尝试放置": 0, "撤销": 0}, "views": {"chs": {"type": "array", "items": ["5", "4", "3"], "hi": [0], "marks": {"0": "cur"}, "ptrs": {}, "labels": ["第1大", "第2大", "第3大"]}, "caps": {"type": "array", "items": ["7", "5"], "hi": [0], "marks": {"0": "ok"}, "ptrs": {}, "labels": ["晚1", "晚2"]}, "stk": {"type": "list", "items": ["assign(0)"], "hi": [0], "marks": {}, "vertical": true}}}, {"line": 121, "say": "把 <b>5<\/b> 放进第 1 晚：剩余 7 → <b>2<\/b>。然后递归去放下一章。", "stats": {"试的晚上数 evening_count": 2, "assign 调用": 1, "尝试放置": 1, "撤销": 0}, "views": {"chs": {"type": "array", "items": ["5", "4", "3"], "hi": [0], "marks": {"0": "cur"}, "ptrs": {}, "labels": ["第1大", "第2大", "第3大"]}, "caps": {"type": "array", "items": ["2", "5"], "hi": [0], "marks": {"0": "sel"}, "ptrs": {}, "labels": ["晚1←5", "晚2"]}, "stk": {"type": "list", "items": ["assign(0)"], "hi": [0], "marks": {}, "vertical": true}}}, {"line": 113, "say": "调用 assign_chapter(<b>1<\/b>)：给第 2 大的章（<b>4<\/b>）找一个晚上。前面 1 章已经放好。", "stats": {"试的晚上数 evening_count": 2, "assign 调用": 2, "尝试放置": 1, "撤销": 0}, "views": {"chs": {"type": "array", "items": ["5", "4", "3"], "hi": [1], "marks": {"0": "done", "1": "cur"}, "ptrs": {}, "labels": ["第1大", "第2大", "第3大"]}, "caps": {"type": "array", "items": ["2", "5"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["晚1←5", "晚2"]}, "stk": {"type": "list", "items": ["assign(0)", "assign(1)"], "hi": [1], "marks": {}, "vertical": true}}}, {"line": 118, "say": "第 1 晚只剩 <b>2<\/b> &lt; 4，放不下，跳过。", "stats": {"试的晚上数 evening_count": 2, "assign 调用": 2, "尝试放置": 1, "撤销": 0}, "views": {"chs": {"type": "array", "items": ["5", "4", "3"], "hi": [1], "marks": {"0": "done", "1": "cur"}, "ptrs": {}, "labels": ["第1大", "第2大", "第3大"]}, "caps": {"type": "array", "items": ["2", "5"], "hi": [0], "marks": {"0": "bad"}, "ptrs": {}, "labels": ["晚1←5", "晚2"]}, "stk": {"type": "list", "items": ["assign(0)", "assign(1)"], "hi": [1], "marks": {}, "vertical": true}}}, {"line": 118, "say": "第 2 晚剩 <b>5<\/b> ≥ 4，放得下，试一试。", "stats": {"试的晚上数 evening_count": 2, "assign 调用": 2, "尝试放置": 1, "撤销": 0}, "views": {"chs": {"type": "array", "items": ["5", "4", "3"], "hi": [1], "marks": {"0": "done", "1": "cur"}, "ptrs": {}, "labels": ["第1大", "第2大", "第3大"]}, "caps": {"type": "array", "items": ["2", "5"], "hi": [1], "marks": {"1": "ok"}, "ptrs": {}, "labels": ["晚1←5", "晚2"]}, "stk": {"type": "list", "items": ["assign(0)", "assign(1)"], "hi": [1], "marks": {}, "vertical": true}}}, {"line": 121, "say": "把 <b>4<\/b> 放进第 2 晚：剩余 5 → <b>1<\/b>。然后递归去放下一章。", "stats": {"试的晚上数 evening_count": 2, "assign 调用": 2, "尝试放置": 2, "撤销": 0}, "views": {"chs": {"type": "array", "items": ["5", "4", "3"], "hi": [1], "marks": {"0": "done", "1": "cur"}, "ptrs": {}, "labels": ["第1大", "第2大", "第3大"]}, "caps": {"type": "array", "items": ["2", "1"], "hi": [1], "marks": {"1": "sel"}, "ptrs": {}, "labels": ["晚1←5", "晚2←4"]}, "stk": {"type": "list", "items": ["assign(0)", "assign(1)"], "hi": [1], "marks": {}, "vertical": true}}}, {"line": 113, "say": "调用 assign_chapter(<b>2<\/b>)：给第 3 大的章（<b>3<\/b>）找一个晚上。前面 2 章已经放好。", "stats": {"试的晚上数 evening_count": 2, "assign 调用": 3, "尝试放置": 2, "撤销": 0}, "views": {"chs": {"type": "array", "items": ["5", "4", "3"], "hi": [2], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {}, "labels": ["第1大", "第2大", "第3大"]}, "caps": {"type": "array", "items": ["2", "1"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["晚1←5", "晚2←4"]}, "stk": {"type": "list", "items": ["assign(0)", "assign(1)", "assign(2)"], "hi": [2], "marks": {}, "vertical": true}}}, {"line": 118, "say": "第 1 晚只剩 <b>2<\/b> &lt; 3，放不下，跳过。", "stats": {"试的晚上数 evening_count": 2, "assign 调用": 3, "尝试放置": 2, "撤销": 0}, "views": {"chs": {"type": "array", "items": ["5", "4", "3"], "hi": [2], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {}, "labels": ["第1大", "第2大", "第3大"]}, "caps": {"type": "array", "items": ["2", "1"], "hi": [0], "marks": {"0": "bad"}, "ptrs": {}, "labels": ["晚1←5", "晚2←4"]}, "stk": {"type": "list", "items": ["assign(0)", "assign(1)", "assign(2)"], "hi": [2], "marks": {}, "vertical": true}}}, {"line": 118, "say": "第 2 晚只剩 <b>1<\/b> &lt; 3，放不下，跳过。", "stats": {"试的晚上数 evening_count": 2, "assign 调用": 3, "尝试放置": 2, "撤销": 0}, "views": {"chs": {"type": "array", "items": ["5", "4", "3"], "hi": [2], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {}, "labels": ["第1大", "第2大", "第3大"]}, "caps": {"type": "array", "items": ["2", "1"], "hi": [1], "marks": {"1": "bad"}, "ptrs": {}, "labels": ["晚1←5", "晚2←4"]}, "stk": {"type": "list", "items": ["assign(0)", "assign(1)", "assign(2)"], "hi": [2], "marks": {}, "vertical": true}}}, {"line": 125, "say": "第 3 大的章（3）<b>所有晚上都试过了，没有一个行<\/b>：返回 False，让上一层撤销它的选择。 这正是 First Fit 降序（5 放第 1 晚、4 放第 2 晚）卡住的地方，FFD 会直接判 -1，而回溯还会回头换。", "stats": {"试的晚上数 evening_count": 2, "assign 调用": 3, "尝试放置": 2, "撤销": 0}, "views": {"chs": {"type": "array", "items": ["5", "4", "3"], "hi": [2], "marks": {"0": "done", "1": "done", "2": "bad"}, "ptrs": {}, "labels": ["第1大", "第2大", "第3大"]}, "caps": {"type": "array", "items": ["2", "1"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["晚1←5", "晚2←4"]}, "stk": {"type": "list", "items": ["assign(0)", "assign(1)", "assign(2)"], "hi": [2], "marks": {}, "vertical": true}}}, {"line": 124, "say": "后面的章放不下，说明「4 放第 2 晚」这条路走不通：<b>撤销<\/b>，把 4 加回去（1 → 5），换下一个晚上试。这就是回溯比贪心多出来的那一步。", "stats": {"试的晚上数 evening_count": 2, "assign 调用": 3, "尝试放置": 2, "撤销": 1}, "views": {"chs": {"type": "array", "items": ["5", "4", "3"], "hi": [1], "marks": {"0": "done", "1": "cur"}, "ptrs": {}, "labels": ["第1大", "第2大", "第3大"]}, "caps": {"type": "array", "items": ["2", "5"], "hi": [1], "marks": {"1": "bad"}, "ptrs": {}, "labels": ["晚1←5", "晚2"]}, "stk": {"type": "list", "items": ["assign(0)", "assign(1)"], "hi": [1], "marks": {}, "vertical": true}}}, {"line": 125, "say": "第 2 大的章（4）<b>所有晚上都试过了，没有一个行<\/b>：返回 False，让上一层撤销它的选择。", "stats": {"试的晚上数 evening_count": 2, "assign 调用": 3, "尝试放置": 2, "撤销": 1}, "views": {"chs": {"type": "array", "items": ["5", "4", "3"], "hi": [1], "marks": {"0": "done", "1": "bad"}, "ptrs": {}, "labels": ["第1大", "第2大", "第3大"]}, "caps": {"type": "array", "items": ["2", "5"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["晚1←5", "晚2"]}, "stk": {"type": "list", "items": ["assign(0)", "assign(1)"], "hi": [1], "marks": {}, "vertical": true}}}, {"line": 124, "say": "后面的章放不下，说明「5 放第 1 晚」这条路走不通：<b>撤销<\/b>，把 5 加回去（2 → 7），换下一个晚上试。这就是回溯比贪心多出来的那一步。", "stats": {"试的晚上数 evening_count": 2, "assign 调用": 3, "尝试放置": 2, "撤销": 2}, "views": {"chs": {"type": "array", "items": ["5", "4", "3"], "hi": [0], "marks": {"0": "cur"}, "ptrs": {}, "labels": ["第1大", "第2大", "第3大"]}, "caps": {"type": "array", "items": ["7", "5"], "hi": [0], "marks": {"0": "bad"}, "ptrs": {}, "labels": ["晚1", "晚2"]}, "stk": {"type": "list", "items": ["assign(0)"], "hi": [0], "marks": {}, "vertical": true}}}, {"line": 118, "say": "第 2 晚剩 <b>5<\/b> ≥ 5，放得下，试一试。", "stats": {"试的晚上数 evening_count": 2, "assign 调用": 3, "尝试放置": 2, "撤销": 2}, "views": {"chs": {"type": "array", "items": ["5", "4", "3"], "hi": [0], "marks": {"0": "cur"}, "ptrs": {}, "labels": ["第1大", "第2大", "第3大"]}, "caps": {"type": "array", "items": ["7", "5"], "hi": [1], "marks": {"1": "ok"}, "ptrs": {}, "labels": ["晚1", "晚2"]}, "stk": {"type": "list", "items": ["assign(0)"], "hi": [0], "marks": {}, "vertical": true}}}, {"line": 121, "say": "把 <b>5<\/b> 放进第 2 晚：剩余 5 → <b>0<\/b>。然后递归去放下一章。", "stats": {"试的晚上数 evening_count": 2, "assign 调用": 3, "尝试放置": 3, "撤销": 2}, "views": {"chs": {"type": "array", "items": ["5", "4", "3"], "hi": [0], "marks": {"0": "cur"}, "ptrs": {}, "labels": ["第1大", "第2大", "第3大"]}, "caps": {"type": "array", "items": ["7", "0"], "hi": [1], "marks": {"1": "sel"}, "ptrs": {}, "labels": ["晚1", "晚2←5"]}, "stk": {"type": "list", "items": ["assign(0)"], "hi": [0], "marks": {}, "vertical": true}}}, {"line": 113, "say": "调用 assign_chapter(<b>1<\/b>)：给第 2 大的章（<b>4<\/b>）找一个晚上。前面 1 章已经放好。", "stats": {"试的晚上数 evening_count": 2, "assign 调用": 4, "尝试放置": 3, "撤销": 2}, "views": {"chs": {"type": "array", "items": ["5", "4", "3"], "hi": [1], "marks": {"0": "done", "1": "cur"}, "ptrs": {}, "labels": ["第1大", "第2大", "第3大"]}, "caps": {"type": "array", "items": ["7", "0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["晚1", "晚2←5"]}, "stk": {"type": "list", "items": ["assign(0)", "assign(1)"], "hi": [1], "marks": {}, "vertical": true}}}, {"line": 118, "say": "第 1 晚剩 <b>7<\/b> ≥ 4，放得下，试一试。", "stats": {"试的晚上数 evening_count": 2, "assign 调用": 4, "尝试放置": 3, "撤销": 2}, "views": {"chs": {"type": "array", "items": ["5", "4", "3"], "hi": [1], "marks": {"0": "done", "1": "cur"}, "ptrs": {}, "labels": ["第1大", "第2大", "第3大"]}, "caps": {"type": "array", "items": ["7", "0"], "hi": [0], "marks": {"0": "ok"}, "ptrs": {}, "labels": ["晚1", "晚2←5"]}, "stk": {"type": "list", "items": ["assign(0)", "assign(1)"], "hi": [1], "marks": {}, "vertical": true}}}, {"line": 121, "say": "把 <b>4<\/b> 放进第 1 晚：剩余 7 → <b>3<\/b>。然后递归去放下一章。", "stats": {"试的晚上数 evening_count": 2, "assign 调用": 4, "尝试放置": 4, "撤销": 2}, "views": {"chs": {"type": "array", "items": ["5", "4", "3"], "hi": [1], "marks": {"0": "done", "1": "cur"}, "ptrs": {}, "labels": ["第1大", "第2大", "第3大"]}, "caps": {"type": "array", "items": ["3", "0"], "hi": [0], "marks": {"0": "sel"}, "ptrs": {}, "labels": ["晚1←4", "晚2←5"]}, "stk": {"type": "list", "items": ["assign(0)", "assign(1)"], "hi": [1], "marks": {}, "vertical": true}}}, {"line": 113, "say": "调用 assign_chapter(<b>2<\/b>)：给第 3 大的章（<b>3<\/b>）找一个晚上。前面 2 章已经放好。", "stats": {"试的晚上数 evening_count": 2, "assign 调用": 5, "尝试放置": 4, "撤销": 2}, "views": {"chs": {"type": "array", "items": ["5", "4", "3"], "hi": [2], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {}, "labels": ["第1大", "第2大", "第3大"]}, "caps": {"type": "array", "items": ["3", "0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["晚1←4", "晚2←5"]}, "stk": {"type": "list", "items": ["assign(0)", "assign(1)", "assign(2)"], "hi": [2], "marks": {}, "vertical": true}}}, {"line": 118, "say": "第 1 晚剩 <b>3<\/b> ≥ 3，放得下，试一试。", "stats": {"试的晚上数 evening_count": 2, "assign 调用": 5, "尝试放置": 4, "撤销": 2}, "views": {"chs": {"type": "array", "items": ["5", "4", "3"], "hi": [2], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {}, "labels": ["第1大", "第2大", "第3大"]}, "caps": {"type": "array", "items": ["3", "0"], "hi": [0], "marks": {"0": "ok"}, "ptrs": {}, "labels": ["晚1←4", "晚2←5"]}, "stk": {"type": "list", "items": ["assign(0)", "assign(1)", "assign(2)"], "hi": [2], "marks": {}, "vertical": true}}}, {"line": 121, "say": "把 <b>3<\/b> 放进第 1 晚：剩余 3 → <b>0<\/b>。然后递归去放下一章。", "stats": {"试的晚上数 evening_count": 2, "assign 调用": 5, "尝试放置": 5, "撤销": 2}, "views": {"chs": {"type": "array", "items": ["5", "4", "3"], "hi": [2], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {}, "labels": ["第1大", "第2大", "第3大"]}, "caps": {"type": "array", "items": ["0", "0"], "hi": [0], "marks": {"0": "sel"}, "ptrs": {}, "labels": ["晚1←4+3", "晚2←5"]}, "stk": {"type": "list", "items": ["assign(0)", "assign(1)", "assign(2)"], "hi": [2], "marks": {}, "vertical": true}}}, {"line": 113, "say": "chapter_index = 3 = 章数：<b>每一章都有地方放了<\/b>，返回 True，一路往上传。", "stats": {"试的晚上数 evening_count": 2, "assign 调用": 6, "尝试放置": 5, "撤销": 2}, "views": {"chs": {"type": "array", "items": ["5", "4", "3"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done"}, "ptrs": {}, "labels": ["第1大", "第2大", "第3大"]}, "caps": {"type": "array", "items": ["0", "0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["晚1←4+3", "晚2←5"]}, "stk": {"type": "list", "items": ["assign(0)", "assign(1)", "assign(2)", "assign(3)"], "hi": [3], "marks": {}, "vertical": true}}}, {"line": 128, "say": "返回 <b>2<\/b>：前 2 晚就能装下全部章节，而前 1 晚总量都不够，所以这就是最少晚数。一共调用 assign_chapter <b>6<\/b> 次。最坏情况下每章要试 M 个晚上、N 层，是指数级 O(M·N·M^N)，只能用于小数据；装箱问题 NP-hard，没有多项式精确解。", "stats": {"试的晚上数 evening_count": 2, "assign 调用": 6, "尝试放置": 5, "撤销": 2}, "views": {"chs": {"type": "array", "items": ["5", "4", "3"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done"}, "ptrs": {}, "labels": ["第1大", "第2大", "第3大"]}, "caps": {"type": "array", "items": ["0", "0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["晚1←4+3", "晚2←5"]}, "stk": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}]}], "why": {"title": "为什么「每晚能读就读」是对的，而不是枚举每晚读几章", "nav": "为什么能读就读", "intro": ["最自然的担心是：今晚多读一章，会不会让后面某一晚「本来能刚好装满」的安排被打乱？答案是不会，<b>关键是「必须按顺序」<\/b>：今晚多读的那一章，一定是任何方案下一个要读的章，提前读完只会让后面轻松，不会挤占别的东西。", "所以不用枚举，一个只往前走的指针就够了。这和 LC 1011（运包裹）判定那一半是同一个贪心。"], "boxes": [{"win": true, "tag": "主解：顺序贪心", "title": "每晚塞到塞不下为止，O(N + M)", "items": ["不变量：<b>每晚结束时，贪心的指针 ≥ 任何合法方案在同一晚结束时的指针<\/b>（贪心永远不落后）。", "归纳：某晚开始时贪心在 g、别人在 a 且 g ≥ a；别人今晚读 [a, b)，贪心要读 [g, b) 是它的后缀，时长更短，一定也放得下，所以贪心今晚至少到 b。", "放不下就<b>结束今晚<\/b>而不是判 -1：后面的晚上可能更长（样例第 1 晚 2 读不了 3，第 2 晚 5 就读了两章）。", "代价：指针总共前进 N 次，每晚最多一次失败比较，所以 O(N + M)，空间 O(1)，章节和晚上都能流式读。"]}, {"win": false, "tag": "最自然的替代：枚举每晚读几章", "title": "不用证明，但方案数 (N+1)^M", "items": ["每晚可以读 0、1、2……章，M 晚就是最坏 (N+1)^M 种分界，再各花 O(N+M) 检查。", "它的价值是<b>当对拍基准<\/b>：notes 里用「每晚能到达哪些指针」的集合做暴力，和贪心随机对拍 20000 组全部一致。", "面试时说出「贪心不落后」的交换论证，就不需要枚举了。"]}, {"win": false, "tag": "另一个替代：二分答案", "title": "能做但白白多一个 log", "items": ["二分「前 k 晚够不够」也对：k 越大越容易够，单调。", "但每次判定本身就是这个顺序贪心，总共 O((N + M) log M)，比直接扫一遍慢。", "LC 1011 / 410 要二分，是因为那里要求的是「容量」，这里容量已经给定，直接贪心。"]}, {"win": true, "tag": "Follow-up 2：乱序后贪心失效", "title": "变成装箱，必须回溯", "items": ["顺序一放开，「今晚多读的就是别人下一个要读的」这句话不成立了，不变量断掉。", "First Fit 降序会误判：[5, 3, 4] 配 [7, 5]，FFD 把 5 放第 1 晚、4 放第 2 晚，3 无处可放判 -1；正确是 4+3 放第 1 晚、5 放第 2 晚，2 晚。", "sol 的精确版：章节降序、逐个枚举晚上前缀，回溯尝试每个放得下的晚上，失败就撤销；同容量的晚上只试一个（剪枝）。场景 3 就是这个例子。", "代价：指数级 O(N log N + M·N·M^N)，只适合小数据。"]}]}, "scale": {"title": "规模一变，谁先扛不住", "intro": ["滑块调章节数 N 和晚上数 M（N 是 10 的指数）。条长是按最坏情况估的基本操作数，每组按最大的那条画满。"], "params": [{"id": "N", "label": "章节数 N", "min": 0, "max": 5, "val": 1, "log": true}, {"id": "M", "label": "晚上数 M", "min": 1, "max": 30, "val": 8}], "groups": [{"title": "原题：按顺序、不拆章", "unit": " 次", "rows": [["顺序贪心（主解）", "N+M", "g"], ["二分答案 + 贪心判定", "(N+M)*lg(M)", ""], ["枚举每晚读几章", "Math.min(1e18,Math.pow(N+1,M)*(N+M))", "c"]]}, {"title": "额外内存（拆章的 evenings_split 和主解一样 O(1)）", "unit": " 个变量", "rows": [["顺序贪心 / 拆章累计", "2", "g"], ["枚举（可达指针集合）", "N+M", ""], ["乱序回溯（副本 + 递归栈）", "N+M", "c"]]}, {"title": "Follow-up 2：可以乱序（N 一大就没法精确）", "unit": " 次", "rows": [["First Fit 降序（近似）", "N*lg(N)+N*M", ""], ["精确回溯", "Math.min(1e18,N*lg(N)+M*N*Math.pow(M,N))", "c"]]}], "note": "按题解「复杂度」注释的式子估算；超过 1e18 的按 1e18 封顶画（实际更大）。精确回溯是很松的上界，同容量剪枝在实际数据上能砍掉大量分支（notes 里 7 章 5 晚从 391 次调用降到 11 次）。"}, "ops": {"title": "每个操作到底花多少", "intro": ["题 2 只有两个状态：chapter_index（下一章）和 remaining_time（今晚还剩多少）。所有动作都是 O(1)，总量由「指针前进多少次 + 晚上有几个」决定。"], "cols": ["操作", "代码", "做了什么", "代价", "动画里在哪"], "code_col": 1, "cost_col": 3, "rows": [["分档", "if score < 50 / elif score <= 80 / else", "每个分数只进一档，elif 只管上界", "O(1)，每个分数最多 2 次比较", "场景 2 分数变红 / 紫 / 绿"], ["开始一晚", "remaining_time = capacity", "剩余时间重置成今晚容量，上一晚的不带过来", "O(1)，最多 M 次", "场景 1 底部 evening 黄色右移"], ["试一章", "chapter[chapter_index] <= remaining_time", "看下一章放不放得下（≤，恰好装满也算）", "O(1)；成功最多 N 次，失败每晚最多 1 次", "场景 1 时间轴上绿 / 红的那条"], ["读一章", "remaining_time -= chapter[chapter_index]", "扣时间，指针加一", "O(1)，全程最多 N 次", "场景 1 时间轴上变蓝"], ["判完成", "if chapter_index == len(chapter)", "指针到头就返回经过的晚数", "O(1)", "场景 1 每晚最后一帧"], ["放置 / 撤销", "remaining_capacity[evening_index] -= duration / += duration", "乱序版回溯：试放一章，失败加回去", "O(1) 一次，但次数是指数级", "场景 3 容量数组紫 / 红"]]}, "cmp_note": "S = 分数个数，N = 章节数，M = 晚上数。面试先写 O(N + M) 的顺序贪心，主动讲「贪心不落后」的归纳证明；再说出拆章 = 只看总量，乱序 = 装箱 NP-hard，FFD 近似会误判，精确只能回溯。", "extra": [{"id": "proof", "title": "为什么答案一定对（不变量）", "nav": "为什么一定对", "html": "<ol><li><b>题 1<\/b>：if / elif / else 三个分支互斥且覆盖所有整数：&lt;50 进低档；走到 elif 时已知 ≥50，再 ≤80 进中档；剩下的都 &gt;80。每个分数恰好加一次，三个计数之和 = S。<\/li><li><b>题 2 不变量<\/b>：设 g_k 是贪心第 k 晚结束时的指针，a_k 是任意合法方案第 k 晚结束时的指针，则 <b>g_k ≥ a_k<\/b>。<\/li><li><b>初始<\/b>：k = 0 时两者都是 0。<\/li><li><b>保持<\/b>：第 k 晚别人读 [a_{k-1}, a_k)，总时长 ≤ 容量。若 g_{k-1} ≥ a_k，贪心已经领先，成立；否则贪心要读的 [g_{k-1}, a_k) 是那一段的后缀，章节时长都是正数，所以总时长更小，也放得下。贪心逐章塞，至少走到 a_k。<\/li><li><b>结束<\/b>：若某方案在第 k 晚读完（a_k = N），则 g_k ≥ N，贪心第 k 晚也读完，所以贪心返回的晚数最少；贪心到最后都没读完，说明没有任何方案能读完，返回 -1 正确。<\/li><li><b>Follow-up 1（拆章）<\/b>：不变量变成「remaining_time = 总时长 − 前 k 晚总容量」。能拆就不会浪费时间，前 k 晚够不够只看总量，所以 remaining_time ≤ 0 的第一晚就是答案（写 == 0 会错，最后一晚通常有空余）。<\/li><li><b>Follow-up 2（乱序）<\/b>：从小到大试前缀 k，回溯是穷举（同容量剪枝只去掉等价的分支），所以第一个能装下的 k 一定最少。<\/li><\/ol>"}, {"id": "traps", "title": "易错现场（都是实跑出来的）", "nav": "易错现场", "html": "<ul><li><b>中档上界写成 &lt; 80<\/b>：<code>[80]<\/code> 得到 [0, 0, 1]，应为 [0, 1, 0]；样例得到 [1, 3, 3]，应为 [1, 4, 2]。<\/li><li><b>放得下写成 &lt;<\/b>：恰好装满的那一章不读。<code>chapter=[2], evening=[2]<\/code> 返回 -1，应为 1；样例返回 4，应为 3。<\/li><li><b>放不下就 return -1<\/b>：样例第 1 晚 2 读不了 3 就判死，返回 -1，正确是 3。放不下只能结束今晚。<\/li><li><b>漏了空章节特判<\/b>：<code>evenings([], [])<\/code> 返回 -1，<code>evenings([], [1])<\/code> 返回 1，都应为 0。<\/li><li><b>把上一晚剩的时间带到下一晚<\/b>：<code>chapter=[3], evening=[2, 2]<\/code> 返回 2，应为 -1；样例返回 2，应为 3。一章要在同一晚读完，剩的不能攒——那其实是 follow-up 1 拆章的答案。<\/li><\/ul>"}], "uml": [{"title": "题 2 主流程：一晚之内的循环", "src": "flowchart TD\n  A[新的一晚 remaining_time = capacity] --> B{还有章 且 当前章 <= 剩余}\n  B -- 是 --> C[读掉 扣时间 指针加一]\n  C --> B\n  B -- 否 --> D{指针 = 章数}\n  D -- 是 --> E[返回 evening_count]\n  D -- 否 --> F{还有下一晚}\n  F -- 有 --> A\n  F -- 没有 --> G[返回 -1]"}, {"title": "类图：四个函数和它们的状态", "src": "classDiagram\n  class OAModule {\n    +exam_buckets(scores) list\n    +evenings(chapter, evening) int\n    +evenings_split(chapter, evening) int\n    +evenings_unordered(chapter, evening) int\n  }\n  class GreedyState {\n    +chapter_index int\n    +remaining_time int\n  }\n  class SplitState {\n    +remaining_time 总量\n  }\n  class BacktrackState {\n    +ordered_chapters list\n    +remaining_capacity list\n    +assign_chapter(i) bool\n    +tried_capacities set\n  }\n  OAModule ..> GreedyState : 原题\n  OAModule ..> SplitState : Follow-up 1 可拆章\n  OAModule ..> BacktrackState : Follow-up 2 可乱序"}, {"title": "样例逐晚状态（实跑）", "src": "flowchart LR\n  S0[开始 指针0] -->|第1晚 容量2 读不了3| S1[指针0]\n  S1 -->|第2晚 容量5 读3和2 剩0| S2[指针2]\n  S2 -->|第3晚 容量3 读1 剩2| S3[指针3 返回3]"}], "understand": {"plain": ["<b>题 1<\/b>：给一组分数 <b>scores<\/b>，按「不到 50 / 50 到 80（两端都含）/ 超过 80」分三堆，返回每堆几个 [低, 中, 高]。", "<b>题 2<\/b>：<b>chapter[i]<\/b> 是第 i 章要读多久，<b>evening[k]<\/b> 是第 k 晚能用多久。必须<b>按顺序<\/b>读，一章必须在同一晚读完，每晚能读几章就读几章。", "要你求：从第 1 晚数起，<b>第几晚<\/b>读完（没读书的晚上也算）；晚上用完还没读完返回 <b>-1<\/b>。"], "examples": [{"name": "题 1 样例", "input": {"scores": {"type": "array", "items": ["50", "80", "81", "99", "30", "77", "67"], "hi": [], "marks": {"0": "sel", "1": "sel", "2": "ok", "3": "ok", "4": "bad", "5": "sel", "6": "sel"}, "ptrs": {}, "labels": ["中", "中", "高", "高", "低", "中", "中"]}}, "output": {"[低, 中, 高]": {"type": "array", "items": ["1", "4", "2"], "hi": [], "marks": {"0": "bad", "1": "sel", "2": "ok"}, "ptrs": {}, "labels": ["低", "中", "高"]}}, "why": "50、80 是边界，都算中档；中档是 50、80、77、67 四个，高档 81、99 两个，低档 30 一个，所以 <b>[1, 4, 2]<\/b>。"}, {"name": "题 2 样例", "input": {"chapter（每章要读多久）": {"type": "array", "items": ["3", "2", "1"], "hi": [], "marks": {}, "ptrs": {}}, "evening（每晚能用多久）": {"type": "array", "items": ["2", "5", "3", "3"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["第1晚", "第2晚", "第3晚", "第4晚"]}}, "output": {"第几晚读完": {"type": "array", "items": ["3"], "hi": [], "marks": {"0": "ok"}, "ptrs": {}}}, "why": "第 1 晚只有 2，读不了要 3 的第 0 章；第 2 晚读完第 0、1 章（3 + 2 = 5）；第 3 晚读完第 2 章。第 1 晚没读书也算，答案 <b>3<\/b>。"}], "rules": [{"rule": "50 和 80 都归中档（50 到 80 两端都含）。", "eg": "scores = [49, 50, 80, 81] -> [1, 2, 1]。"}, {"rule": "数的是「经过了几晚」，不是「读了书的晚上有几个」。", "eg": "chapter = [3]，evening = [0, 0, 3] -> 3。"}, {"rule": "一晚剩下的时间不能留到明天，一章也不能拆。", "eg": "chapter = [3, 2]，evening = [2, 3] -> -1（总量都是 5 也不行；能拆的话是 2）。"}, {"rule": "必须按顺序，不能先读后面的短章。", "eg": "chapter = [3, 1]，evening = [1, 3] -> -1（能乱序的话是 2）。"}, {"rule": "一章都没有，直接 0。", "eg": "chapter = []，evening = [1] -> 0。"}], "idea": {"signals": ["题 1「分三档计数」：每个分数只看自己，和别的分数无关 -> 扫一遍，三个计数器。", "题 2「必须按顺序读」：下一章永远是确定的那一章，没有「挑哪章」的选择 -> 一个指针从前往后走就能表示进度。", "「每晚尽量多读」「晚上按顺序来」：题目把做法说出来了，就是模拟每一晚；要想清的只是「尽量多读」为什么不会吃亏。", "「一章必须在同一晚读完」：每晚的剩余时间单独算，换一晚就重置，不能累加。"], "derive": ["手算时我们一晚一晚地过，每晚只盯着两件事：<b>下一章是哪章<\/b>、<b>今晚还剩多少<\/b>。", "「下一章是哪章」-> 下标 chapter_index，只往前走；「今晚还剩多少」-> remaining_time，每晚开始重置成这晚的容量。", "「能读就读」-> 一个 while：下一章放得下就扣时间、下标加一；放不下就结束今晚。", "下标走到章数就是读完，返回当前是第几晚；所有晚上过完还没走到就是 -1。"], "why": ["<b>题 1 每个分数恰好进一档<\/b>：先判 &lt; 50，走到 elif 时已知 &gt;= 50，再判 &lt;= 80，剩下的都 &gt; 80，边界 50、80 落在中档。", "<b>题 2 不会读得太慢<\/b>：按顺序读，今晚多读的那一章一定是任何方案下一个要读的，提前读完不挤占别的东西 -> 每晚结束时贪心的进度都不落后于任何合法安排。", "<b>返回的是最早那一晚<\/b>：贪心第一次读完就返回，任何方案都不比它早读完。", "<b>-1 一定对<\/b>：贪心进度不落后，它过完所有晚上都没读完，别的安排也读不完。"], "not": ["「放不下就直接返回 -1」：样例第 1 晚放不下第 0 章，实跑返回 -1，正确是 3（第 2 晚有 5）。", "「只数读了书的晚上」：样例实跑得 2（第 2、3 晚），正确是 3，第 1 晚也算经过了。", "「把剩余时间带到下一晚」：等于允许拆章（evenings_split），样例实跑得 2，正确是 3。"]}, "ask": ["50 和 80 归哪档？（都归中档）", "一章能拆到两晚吗？（不能，能拆是 follow-up 1）", "答案数经过的晚数还是读了书的晚数？（经过的）", "章节为空返回什么？（0）晚上的顺序能挑吗？（不能）"], "card": "<p><b>题 1<\/b>：scores 按 &lt;50 / 50..80 / &gt;80 计数。样例 [50, 80, 81, 99, 30, 77, 67] -> <b>[1, 4, 2]<\/b>。<\/p><p><b>题 2<\/b>：按顺序读 chapter，每章一晚读完，每晚尽量多读；evening 是每晚能用的时间。<\/p><p><b>求<\/b>：第几晚读完（没读书的晚上也算），读不完 -1。<\/p><p><b>样例<\/b>：chapter = [3, 2, 1]，evening = [2, 5, 3, 3] -> <b>3<\/b>。<\/p><p>左边先像人一样手算一遍，不看代码。<\/p>"}, "code": "# ===== 题目理解 =====\n# 题 1：统计低于 50、50 到 80（含两端）、高于 80 的分数个数。\n# 题 2：按顺序读章节，每章必须在同一晚读完，每晚尽量多读。\n# 返回从第一晚开始经过的晚数，包括没有读到章节的晚上；读不完返回 -1。\n# 假设：章节耗时为正整数，晚上容量为非负整数；空章节列表返回 0。\n# Follow-up 的晚上仍按给定顺序到来，不能挑选后面的晚上来替换前面的晚上。\n# ===== 样例答案 =====\n# scores = [50, 80, 81, 99, 30, 77, 67] -> [1, 4, 2]\n# chapter = [3, 2, 1], evening = [2, 5, 3, 3] -> 3\n# 第一晚读不了 3；第二晚读完 3 + 2；第三晚读完 1。\n# ===== 核心思路（分步骤）=====\n# 1. 分数用三个计数器，每个分数只进入一个区间，特别注意 50 和 80。\n# 2. 读书用 chapter_index 指向下一章，逐晚取得 remaining_time。\n# 3. 当前章放得下就读完并扣除时间，否则停止这一晚，进入下一晚。\n# 4. 读完立即返回经过的晚数，所有晚上用完后仍有章节就返回 -1。\n# 5. 正确性：同一晚多读一章不会伤害未来。较早完成的章节可以从后续\n#    方案中删除，因此贪心在每个晚上结束时都不会落后于其他合法方案。\n# ===== 代码结构 =====\n# - exam_buckets(scores)：分数计数，返回 [低档数, 中档数, 高档数]。\n# - evenings(chapter, evening)：按顺序、不可拆章的双指针主解。\n# - evenings_split(chapter, evening)：允许拆章，累计容量。\n# - evenings_unordered(chapter, evening)：允许乱序，精确回溯分配章节。\n# - 本题没有图结构，不需要建图函数；main 初始化输入并运行断言。\n# ===== 复杂度 =====\n# S 为分数数量，N 为章节数量，M 为晚上数量。\n# exam_buckets：时间 O(S)，因为每个分数检查一次；额外空间 O(1)，仅三个计数。\n# evenings：时间 O(N + M)，因为章节指针总共前进 N 次、晚上最多遍历 M 次；\n# 额外空间 O(1)，因为只保存下标和当前晚剩余时间。\n# 对比：枚举各晚的章节分界最坏有指数种方案，线性贪心避免枚举。\n# ===== 解法对比 =====\n# - 逐档扫描计数：时间 O(S)，空间 O(1) | 优势：直观 | 劣势：扫描三次\n#   | 适用：快速写朴素版本；主解单次扫描完成三档计数。\n# - 枚举章节分界：时间 O((N + 1)^M * (N + M))，空间 O(N + M)\n#   | 优势：可作小数据基准 | 劣势：指数级 | 适用：验证贪心。\n# - 顺序贪心：时间 O(N + M)，空间 O(1) | 优势：快且简单\n#   | 劣势：依赖固定顺序和不可拆章条件 | 适用：原题。\n# - 乱序 First Fit 降序贪心：时间 O(N log N + NM)，空间 O(N + M)\n#   | 优势：大数据近似快 | 劣势：可能失败或非最优 | 适用：允许近似的乱序追问。\n\n\ndef exam_buckets(scores: list[int]) -> list[int]:\n    \"\"\"统计三档分数，边界 50 和 80 属于中档。\"\"\"\n    counts = [0, 0, 0]  # 档位计数 bucket counts，顺序为低、中、高\n    for score in scores:  # 当前分数 current score\n        if score < 50:\n            counts[0] += 1\n        elif score <= 80:\n            counts[1] += 1\n        else:\n            counts[2] += 1\n    return counts\n\n\ndef evenings(chapter: list[int], evening: list[int]) -> int:\n    \"\"\"按顺序读完整章，返回经过的最少晚数，无法完成返回 -1。\"\"\"\n    if not chapter:\n        return 0\n    chapter_index = 0  # 下一章下标 next chapter index\n    for evening_count, capacity in enumerate(evening, start=1):\n        # evening_count：经过晚数 elapsed evenings；capacity：本晚容量 capacity\n        remaining_time = capacity  # 本晚剩余时间 remaining time\n        while chapter_index < len(chapter) and chapter[chapter_index] <= remaining_time:\n            remaining_time -= chapter[chapter_index]\n            chapter_index += 1\n        if chapter_index == len(chapter):\n            return evening_count\n    return -1\n\n\n# ===== Follow-up 1：章节可以拆开读 =====\n# 复杂度：时间 O(N + M)，因为求和扫描章节、容量最多扫描 M 次；\n# 额外空间 O(1)，因为仅维护剩余总时间，不再维护章节边界。\n# 与逐章模拟相比，累计时间直接消除了每晚的整章限制。\ndef evenings_split(chapter: list[int], evening: list[int]) -> int:\n    \"\"\"允许把一章拆到多晚，返回最少经过晚数。\"\"\"\n    if not chapter:\n        return 0\n    # 🔴 改动1：用总耗时替换章节指针，因为拆章后只需关心剩余总工作量。\n    remaining_time = sum(chapter)  # 剩余总耗时 remaining total time\n    for evening_count, capacity in enumerate(evening, start=1):\n        # 🔴 改动2：直接扣除本晚容量，不再要求当前章能在本晚完整放下。\n        remaining_time -= capacity\n        # 🔴 改动3：剩余总时间不大于零就完成，允许最后一晚有空余时间。\n        if remaining_time <= 0:\n            return evening_count\n    return -1\n\n\n# ===== Follow-up 2：读书顺序可以打乱，仍然不可拆章 =====\n# 装箱是 NP-hard；First Fit 降序只能近似，不能保证最少晚数或准确判定无解。\n# 这里给出适用于小数据的精确版本：从短到长枚举晚上前缀，回溯分配整章。\n# 复杂度：时间 O(N log N + MN * M^N)，因为排序后枚举 M 个前缀，\n# 每次回溯至多 N 层、每层最多 M 个选择；此为宽松上界（M >= 1）。\n# 额外空间 O(N + M)，因为排序副本、剩余容量数组和 N 层递归栈。\n# 对比：近似贪心 O(N log N + NM) 更快，精确回溯以指数时间保证正确。\ndef evenings_unordered(chapter: list[int], evening: list[int]) -> int:\n    \"\"\"允许乱序的精确小数据解法，输入列表不会被修改。\"\"\"\n    if not chapter:\n        return 0\n    # 🔴 改动1：大章优先尝试放置，不再固定输入顺序，减少回溯分支。\n    ordered_chapters = sorted(chapter, reverse=True)  # 降序章节 descending chapters\n    # 🔴 改动2：先求总量，快速排除总容量不足的晚上前缀。\n    total_time = sum(chapter)  # 总阅读时间 total reading time\n    # 🔴 改动3：逐个枚举可用晚上前缀，首个可行前缀就是最少经过晚数。\n    for evening_count in range(1, len(evening) + 1):\n        remaining_capacity = evening[:evening_count]  # 各晚剩余容量 remaining capacities\n        if sum(remaining_capacity) < total_time:\n            continue\n\n        # 🔴 改动4：回溯尝试各晚，而非只往当前晚贪心放下一章，保证精确。\n        def assign_chapter(chapter_index: int) -> bool:\n            \"\"\"将当前章及后面的章节分配到这些晚上。\"\"\"\n            if chapter_index == len(ordered_chapters):\n                return True\n            duration = ordered_chapters[chapter_index]  # 当前章耗时 chapter duration\n            tried_capacities = set()  # 已尝试容量 tried capacities，等容量晚上等价\n            for evening_index, capacity in enumerate(remaining_capacity):\n                if capacity < duration or capacity in tried_capacities:\n                    continue\n                tried_capacities.add(capacity)\n                remaining_capacity[evening_index] -= duration\n                if assign_chapter(chapter_index + 1):\n                    return True\n                remaining_capacity[evening_index] += duration\n            return False\n\n        if assign_chapter(0):\n            return evening_count\n    return -1\n\n\n# ===== 常见追问：数据量大 =====\n# 分数逐个读入即可计数；顺序读书只需保留下一章，晚上也可逐个读入。\n# 接口按合同仍使用 list；算法本身可改为迭代器，额外空间保持 O(1)。\n# 允许拆章时先流式求章节总和，再逐晚累计容量即可。\n# 乱序精确解不具备这种流式性质，因为需要全局分配与回溯。\n# ===== 常见追问：多线程 =====\n# 分数可分片计数，再逐档相加；总工作量 O(S)，P 个工作线程保存 O(P) 个计数。\n# 顺序读书有章节位置依赖，不适合简单分片；原解已经是线性扫描。\n# Python 的 CPU 计算还受 GIL 影响，需要实际并行时可考虑进程及通信开销。\n\n\nif __name__ == '__main__':\n    # 初始化输入 init input\n    sample_scores = [50, 80, 81, 99, 30, 77, 67]  # 样例分数 sample scores\n    sample_chapters = [3, 2, 1]  # 样例章节 sample chapters\n    sample_evenings = [2, 5, 3, 3]  # 样例晚上 sample evenings\n\n    # 测试用例 test cases：空输入、边界、无法完成、恰好完成及不同追问。\n    assert exam_buckets(sample_scores) == [1, 4, 2]\n    assert exam_buckets([]) == [0, 0, 0]\n    assert exam_buckets([49, 50, 80, 81]) == [1, 2, 1]\n    assert evenings(sample_chapters, sample_evenings) == 3\n    assert evenings([], []) == 0\n    assert evenings([], [1]) == 0\n    assert evenings([1], []) == -1\n    assert evenings([6], [2, 5, 3]) == -1\n    assert evenings([2, 3], [5]) == 1\n    assert evenings([3], [0, 0, 3]) == 3\n    assert evenings([3, 2], [2, 3]) == -1\n    assert evenings_split(sample_chapters, sample_evenings) == 2\n    assert evenings_split([], []) == 0\n    assert evenings_split([6], [2, 3]) == -1\n    assert evenings_split([6], [0, 2, 4]) == 3\n    assert evenings_unordered([], []) == 0\n    assert evenings_unordered([1], []) == -1\n    assert evenings_unordered([3, 2], [2, 3]) == 2\n    assert evenings_unordered([6], [5, 5]) == -1\n    assert evenings_unordered([4, 3, 3, 2, 2], [7, 7]) == 2\n    assert sample_chapters == [3, 2, 1]\n    assert sample_evenings == [2, 5, 3, 3]\n    print('ok')\n"};
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const SRC = D.code, LINES = SRC.split('\n');
+const HLL = pyHL(SRC);
+const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { RED.add(i); if (/^\s*#/.test(l) && i + 1 < LINES.length && LINES[i + 1].trim()) RED.add(i + 1); } });
+
+/* ---------- 静态部分 ---------- */
+$('lead').innerHTML = D.lead;
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+$('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
+$('whyT').textContent = D.why.title;
+$('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('whyB').innerHTML = D.why.boxes.map(b => '<div class="box ' + (b.win ? 'win' : 'lose') + '"><span class="tag">' + esc(b.tag) + '</span><h3>' + b.title + '</h3><ol>' + b.items.map(x => '<li>' + x + '</li>').join('') + '</ol></div>').join('');
+
+/* 规模滑块：rows 的 expr 是参数的 JS 表达式 */
+const S = D.scale;
+$('scT').textContent = S.title;
+$('scI').innerHTML = (S.intro || []).map(p => '<p>' + p + '</p>').join('');
+const fmt = n => n >= 1e12 ? (n / 1e12).toFixed(1) + ' 万亿' : n >= 1e8 ? (n / 1e8).toFixed(1) + ' 亿' : n >= 1e4 ? (n / 1e4).toFixed(1) + ' 万' : (Math.round(n * 10) / 10).toString();
+$('scS').innerHTML = S.params.map(p => '<div class="sl"><label for="sp_' + p.id + '">' + esc(p.label) + '</label><input id="sp_' + p.id + '" type="range" min="' + p.min + '" max="' + p.max + '" step="' + (p.step || (p.log ? 0.1 : 1)) + '" value="' + p.val + '"><span class="big" id="spv_' + p.id + '"></span></div>').join('');
+const exprs = S.groups.map(g => g.rows.map(r => new Function(...S.params.map(p => p.id), 'const lg=x=>Math.max(1,Math.log2(Math.max(1,x)));return (' + r[1] + ');')));
+function scaleDraw() {
+  const vals = S.params.map(p => { const raw = +$('sp_' + p.id).value; let v = p.log ? Math.round(10 ** raw) : raw; if (p.min_of) v = Math.min(v, vals_tmp[p.min_of] ?? v); vals_tmp[p.id] = v; return v; });
+  S.params.forEach((p, i) => $('spv_' + p.id).textContent = fmt(vals[i]));
+  $('scB').innerHTML = S.groups.map((g, gi) => {
+    const v = g.rows.map((r, ri) => Math.max(0, exprs[gi][ri](...vals))); const mx = Math.max(...v, 1e-9);
+    return '<div class="bars"><h3>' + esc(g.title) + '</h3>' + g.rows.map((r, ri) => '<div class="row"><span>' + esc(r[0]) + '</span><div class="bar ' + (r[2] || '') + '" style="width:' + Math.max(1.5, v[ri] / mx * 100) + '%"></div><span class="v">' + fmt(v[ri]) + esc(g.unit || '') + '</span></div>').join('') + '</div>';
+  }).join('');
+}
+const vals_tmp = {};
+S.params.forEach(p => $('sp_' + p.id).oninput = scaleDraw); scaleDraw();
+$('scN').textContent = S.note || '';
+
+$('opT').textContent = D.ops.title;
+$('opI').innerHTML = (D.ops.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('opH').innerHTML = '<tr>' + D.ops.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>';
+$('opR').innerHTML = D.ops.rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + c + '</b>' : D.ops.code_col === i ? '<code>' + esc(c) + '</code>' : D.ops.cost_col === i ? '<span class="big">' + c + '</span>' : c) + '</td>').join('') + '</tr>').join('');
+
+/* 解法对比：解析代码里的「===== 解法对比 =====」注释 */
+{
+  const a = LINES.findIndex(l => /^# =+ 解法对比/.test(l)); const out = [];
+  if (a >= 0) {
+    let cur = null;
+    for (let i = a + 1; i < LINES.length && LINES[i].startsWith('#') && !/^# =+/.test(LINES[i]); i++) {
+      const l = LINES[i].replace(/^#\s?/, '');
+      if (/^- /.test(l)) { cur = l.slice(2); out.push(cur); } else if (cur !== null) out[out.length - 1] += ' ' + l.trim();
+    }
+  }
+  const KW = /(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/g;
+  const rows = out.map(t => {
+    const ci = t.search(/[：:]/); const name = ci >= 0 ? t.slice(0, ci) : t; const body = ci >= 0 ? t.slice(ci + 1) : '';
+    const fk = body.search(/(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/);
+    const head = (fk >= 0 ? body.slice(0, fk) : body).replace(/[|；;。，,\s]+$/, '');
+    const parts = {}; let m; const re = new RegExp(KW.source, 'g'); const idx = [];
+    while ((m = re.exec(body))) idx.push([m.index, m[1], m.index + m[0].length]);
+    idx.forEach(([i, k, j], n) => { const v = body.slice(j, n + 1 < idx.length ? idx[n + 1][0] : body.length).replace(/[|；;。，,\s]+$/, '').trim(); const key = k === '优势' ? 'a' : k === '劣势' ? 'd' : 'w'; parts[key] = parts[key] ? parts[key] + '；' + v : v; });
+    const spm = head.match(/(额外|辅助)?空间/); const sp = spm ? spm.index : -1;   // 「额外空间」整个算空间列的标签，别把「额外」留在时间列
+    let tm = (sp >= 0 ? head.slice(0, sp) : head).replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim();
+    let spc = sp >= 0 ? head.slice(sp + spm[0].length).replace(/^[\s：:]+/, '').trim() : '';
+    const both = head.match(/时间\s*[\/、和]\s*空间(?:均为|都是|均)?\s*(O\([^)]*\))/);   // 「初始化时间/空间 O(S)，抽样 O(1)」：两列共用 O(S)
+    if (both) { tm = head.replace(both[0], " " + both[1]).replace(/\s+/g, " ").replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim(); spc = both[1]; }
+    if (!parts.w && parts.d) { let k = parts.d.search(/\s*\|\s*/); if (k < 0) k = parts.d.search(/[；;，,]\s*(?=适合|适用|选用)/); if (k >= 0) { parts.w = parts.d.slice(k).replace(/^[\s|；;，,]+/, ''); parts.d = parts.d.slice(0, k).trim(); } }
+    if (!parts.w && parts.a) { const k = parts.a.search(/[；;]\s*(?=适合|适用)/); if (k >= 0) { parts.w = parts.a.slice(k + 1).trim(); parts.a = parts.a.slice(0, k).trim(); } }
+    parts.w = (parts.w || '').replace(/^(适合|适用|选用)(?:于|在)?[：:]?\s*/, '')   // 「适用于…」要连「于」一起去掉.replace(/[|。\s]+$/, '');
+    return [name, tm, spc, parts.a || '', parts.d || '', parts.w || ''];
+  });
+  $('cmpR').innerHTML = rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + esc(c) + '</b>' : i < 3 ? '<span class="big">' + esc(c) + '</span>' : esc(c)) + '</td>').join('') + '</tr>').join('');
+  $('cmpN').innerHTML = D.cmp_note || '';
+}
+
+$('extra').innerHTML = (D.extra || []).map((x, i) => '<section class="band" id="' + x.id + '"' + (i % 2 ? '' : ' style="background:var(--skyp)"') + '><div class="wrap"><h2>' + esc(x.title) + '</h2><div class="extra">' + x.html + '</div></div></section>').join('');
+$('umlB').innerHTML = D.uml.map((u, i) => '<div><h3>' + esc(u.title) + '</h3><div class="mermaid" id="m' + i + '">' + esc(u.src) + '</div></div>').join('');
+$('full').innerHTML = HLL.map((h, i) => RED.has(i) ? '<span class="red">' + h + '\n</span>' : h + '\n').join('');
+const copyTo = (id, text, label) => { $(id).onclick = async () => { try { await navigator.clipboard.writeText(text); $(id).textContent = '已复制'; setTimeout(() => $(id).textContent = label, 1500); } catch (e) { $(id).textContent = '复制失败，请手动选中'; } }; };
+copyTo('copy', SRC, '复制代码'); copyTo('copymd', '```python\n' + SRC + '\n```\n', '复制 Markdown');
+
+/* ---------- 代码面板：显示当前行所在的顶层函数/类 ---------- */
+const blocks = [];
+for (let i = 0; i < LINES.length; i++) {
+  if (/^(def |class |async def |@)/.test(LINES[i]) && !(i > 0 && /^@/.test(LINES[i - 1]))) {
+    let j = i + 1; while (j < LINES.length && (LINES[j] === '' || /^\s/.test(LINES[j]) || /^@/.test(LINES[j - 1]) && /^(def|class)/.test(LINES[j]))) j++;
+    while (j > i + 1 && LINES[j - 1] === '') j--;
+    blocks.push([i, j]);
+  }
+}
+let shown = null;
+function showCode(line) {
+  const idx = line - 1; let b = blocks.find(([s, e]) => idx >= s && idx < e);
+  if (!b) b = [Math.max(0, idx - 12), Math.min(LINES.length, idx + 13)];
+  const key = b.join(',');
+  if (shown !== key) {
+    shown = key;
+    $('code').innerHTML = LINES.slice(b[0], b[1]).map((l, k) => {
+      const n = b[0] + k; const body = HLL[n];
+      return '<span class="ln' + (RED.has(n) ? ' red' : '') + '" data-n="' + (n + 1) + '">' + (body || ' ') + '</span>';
+    }).join('');
+    const hd = LINES.slice(b[0], b[1]).find(l => /^(?:async )?(?:def|class) /.test(l)) || ''; const m = hd.match(/^(?:async )?(?:def|class) (\w+)/); $('fn').textContent = m ? (hd.startsWith('class') ? 'class ' : 'def ') + m[1] + '  ·  第 ' + (b[0] + 1) + '–' + b[1] + ' 行' : '第 ' + (b[0] + 1) + '–' + b[1] + ' 行';
+  }
+  document.querySelectorAll('.codep .ln').forEach(el => el.classList.toggle('hl', +el.dataset.n === line));
+  const hl = document.querySelector('.codep .ln.hl'); if (hl) { const pre = $('code'); pre.scrollTop = Math.max(0, hl.offsetTop - pre.clientHeight / 2); }
+}
+
+/* ---------- 视图渲染器 ---------- */
+const cls = (v, k) => (v.marks && v.marks[k]) || '';
+const hasHi = (v, k) => (v.hi || []).some(h => String(h) === String(k));
+const R = {
+  array(v) {
+    const ptr = {}; for (const [n, i] of Object.entries(v.ptrs || {})) { if (Array.isArray(i)) (ptr[n] = ptr[n] || []).push(...i); else if (i !== null && i !== undefined) (ptr[i] = ptr[i] || []).push(n); }
+    return '<div class="arr">' + v.items.map((x, i) => '<div class="c ' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '"><span class="i">' + esc(v.labels ? v.labels[i] : i) + '</span><div class="v">' + esc(x) + '</div><span class="p">' + esc((ptr[i] || []).join(' ')) + '</span></div>').join('') + (v.items.length ? '' : '<span class="note">空</span>') + '</div>';
+  },
+  grid(v) {
+    const rl = v.rowlab, cl = v.collab;
+    return '<div class="scroll"><table class="grid">' + (cl ? '<tr>' + (rl ? '<th></th>' : '') + cl.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + v.cells.map((row, r) => '<tr>' + (rl ? '<th>' + esc(rl[r]) + '</th>' : '') + row.map((x, c) => '<td><div class="' + cls(v, r + ',' + c) + (hasHi(v, r + ',' + c) ? ' hi' : '') + '">' + esc(x) + '</div></td>').join('') + '</tr>').join('') + '</table></div>';
+  },
+  list(v) {
+    return '<div class="lst' + (v.vertical ? ' vert' : '') + '">' + (v.items.length ? v.items.map((x, i) => '<span class="' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '">' + esc(x) + '</span>').join('') : '<span class="dim">空</span>') + '</div>';
+  },
+  kv(v) {
+    return '<div class="scroll"><table class="kv">' + (v.cols ? '<tr>' + v.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + (v.rows.length ? v.rows.map(r => '<tr class="' + cls(v, r[0]) + (hasHi(v, r[0]) ? ' cur' : '') + '">' + r.map(c => '<td>' + esc(c) + '</td>').join('') + '</tr>').join('') : '<tr><td class="note">空</td></tr>') + '</table></div>';
+  },
+  intervals(v) {
+    const lo = v.lo, hi = v.hi_x, span = Math.max(1e-9, hi - lo), x = t => (t - lo) / span * 100;
+    const rows = {}; v.bars.forEach(b => (rows[b.row ?? b.label] = rows[b.row ?? b.label] || []).push(b));
+    return '<div class="ivs">' + Object.entries(rows).map(([r, bs]) => '<div class="row"><span>' + esc(r) + '</span><div class="lane">' + bs.map(b => '<div class="b ' + (b.cls || '') + '" style="left:' + x(b.s) + '%;width:' + Math.max(1, x(b.e) - x(b.s)) + '%" title="' + esc(b.s + '–' + b.e) + '">' + esc(b.text ?? (b.s + '–' + b.e)) + '</div>').join('') + (v.cursor !== undefined && v.cursor !== null ? '<div class="cursor" style="left:' + x(v.cursor) + '%"></div>' : '') + '</div></div>').join('') + '<div class="axis"><span>' + esc(lo) + '</span><span>' + esc(hi) + '</span></div></div>';
+  },
+  text(v) { return '<div class="txt">' + v.html + '</div>'; },
+  heap(v) { return svgTree(v.items.map((it, i) => ({id: i, label: Array.isArray(it) ? it[0] : it, sub: Array.isArray(it) ? it[1] : '', parent: i ? (i - 1) >> 1 : null})), v, true); },
+  tree(v) { return svgTree(v.nodes, v, false); },
+  graph(v) {
+    const W = 460, H = v.height || 300, n = v.nodes.length, P = {};
+    v.nodes.forEach((nd, i) => { const a = 2 * Math.PI * i / Math.max(1, n) - Math.PI / 2; P[nd.id] = [(nd.x ?? (.5 + .4 * Math.cos(a))) * (W - 70) + 35, (nd.y ?? (.5 + .4 * Math.sin(a))) * (H - 70) + 35]; });
+    let s = '<defs><marker id="ar" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--mute)"/></marker><marker id="arh" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--coral)"/></marker></defs>';
+    for (const e of v.edges) {
+      const [a, b] = [P[e.a], P[e.b]]; if (!a || !b) continue; const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1, r = 22;
+      const x1 = a[0] + dx / L * r, y1 = a[1] + dy / L * r, x2 = b[0] - dx / L * r, y2 = b[1] - dy / L * r;
+      const col = e.cls === 'hi' || e.cls === 'cur' ? 'var(--coral)' : e.cls === 'ok' ? 'var(--good)' : e.cls === 'dim' ? 'var(--line)' : e.cls === 'bad' ? 'var(--coral)' : 'var(--mute)';
+      s += '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" stroke="' + col + '" stroke-width="' + (e.cls && e.cls !== 'dim' ? 4 : 2) + '"' + (e.cls === 'bad' ? ' stroke-dasharray="6 5"' : '') + (v.directed ? ' marker-end="url(#' + (e.cls === 'hi' || e.cls === 'cur' ? 'arh' : 'ar') + ')"' : '') + '/>';
+      if (e.label !== undefined && e.label !== '') s += '<text x="' + ((x1 + x2) / 2 + 4) + '" y="' + ((y1 + y2) / 2 - 4) + '" font-size="12" fill="var(--ink)">' + esc(e.label) + '</text>';
+    }
+    for (const nd of v.nodes) s += node(P[nd.id][0], P[nd.id][1], nd.label ?? nd.id, nd.sub, cls(v, nd.id), hasHi(v, nd.id), 22);
+    return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="图">' + s + '</svg>';
+  },
+};
+function node(x, y, label, sub, c, h, r) {
+  const fill = {cur: 'var(--sun)', ok: 'var(--good)', bad: 'var(--coral)', done: 'var(--sky)', sel: '#a78bfa', dim: 'var(--card)'}[c] || 'var(--card)';
+  const ink = c === 'done' || c === 'ok' || c === 'bad' ? '#fff' : c === 'cur' || c === 'sel' ? '#14142b' : 'var(--ink)';
+  let s = '<circle cx="' + x + '" cy="' + y + '" r="' + r + '" fill="' + fill + '" stroke="' + (h ? 'var(--coral)' : 'var(--line)') + '" stroke-width="' + (h ? 5 : 2) + '"' + (c === 'dim' ? ' opacity=".45"' : '') + '/>';
+  s += '<text x="' + x + '" y="' + (y + (sub !== undefined && sub !== '' ? -2 : 5)) + '" text-anchor="middle" font-size="' + (String(label).length > 4 ? 11 : 15) + '" font-weight="600" fill="' + ink + '">' + esc(String(label).slice(0, 9)) + '</text>';
+  if (sub !== undefined && sub !== '') s += '<text x="' + x + '" y="' + (y + 13) + '" text-anchor="middle" font-size="10" fill="' + ink + '">' + esc(String(sub).slice(0, 10)) + '</text>';
+  return s;
+}
+function svgTree(nodes, v, isHeap) {
+  if (!nodes.length) return '<p class="note">空</p>';
+  const kids = {}, byId = {}; let root = null;
+  nodes.forEach(n => { byId[n.id] = n; if (n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))) root = root ?? n.id; else (kids[n.parent] = kids[n.parent] || []).push(n.id); });
+  const roots = nodes.filter(n => n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))).map(n => n.id);
+  const pos = {}; let leaf = 0, maxd = 0;
+  const lay = (id, d) => { maxd = Math.max(maxd, d); const ks = kids[id] || []; if (!ks.length) { pos[id] = [leaf++, d]; return; } ks.forEach(k => lay(k, d + 1)); pos[id] = [(pos[ks[0]][0] + pos[ks[ks.length - 1]][0]) / 2, d]; };
+  roots.forEach(r => lay(r, 0));
+  const W = 460, rowH = 74, H = (maxd + 1) * rowH + 30, r = 24, X = i => (i + .5) / Math.max(1, leaf) * W, Y = d => 40 + d * rowH;
+  let s = '';
+  nodes.forEach(n => { if (pos[n.parent] && pos[n.id]) s += '<line x1="' + X(pos[n.parent][0]) + '" y1="' + Y(pos[n.parent][1]) + '" x2="' + X(pos[n.id][0]) + '" y2="' + Y(pos[n.id][1]) + '" stroke="var(--line)" stroke-width="3"/>'; });
+  nodes.forEach(n => { const [i, d] = pos[n.id]; s += node(X(i), Y(d), n.label ?? n.id, n.sub, cls(v, n.id), hasHi(v, n.id), r); if (isHeap) s += '<text x="' + (X(i) + r + 2) + '" y="' + (Y(d) - r + 4) + '" font-size="10" fill="var(--mute)">[' + n.id + ']</text>'; });
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="树">' + s + '</svg>';
+}
+
+/* ---------- 先把题目读懂：白话 + 样例输入输出图 + 易读错的规则 + 先问清 ---------- */
+const U = D.understand;
+const drawViews = vs => Object.entries(vs || {}).map(([lab, v]) => '<div class="lab">' + esc(lab) + '</div><div class="vw">' + (typeof v === 'string' ? '<p>' + v + '</p>' : R[v.type](v)) + '</div>').join('');
+if (U) {
+  let h = '<h2>先把题目读懂</h2>' + (U.plain || []).map(p => '<p>' + p + '</p>').join('');
+  (U.examples || []).forEach(ex => {
+    h += '<h3>' + esc(ex.name || '样例') + '</h3><div class="io"><div class="side"><h4>输入</h4>' + drawViews(ex.input) + '</div><div class="arrow" aria-hidden="true">→</div><div class="side"><h4>输出</h4>' + drawViews(ex.output) + '</div></div>' + (ex.why ? '<div class="why">' + ex.why + '</div>' : '');
+  });
+  const I = U.idea || {}; const ol = xs => '<ol>' + xs.map(x => '<li>' + x + '</li>').join('') + '</ol>';
+  if (I.signals || I.derive) h += '<h3>怎么想到这个算法</h3>' + (I.signals ? '<p><b>题目里的信号：</b></p>' + ol(I.signals) : '') + (I.derive ? '<p><b>从手算一步步推到算法：</b></p>' + ol(I.derive) : '');
+  if (I.why) h += '<h3>为什么这个算法能解这道题</h3>' + ol(I.why);
+  if (I.not) h += '<h3>直觉做法为什么不行</h3>' + ol(I.not);
+  if (U.rules && U.rules.length) h += '<h3>容易读错的规则</h3><table class="rules">' + U.rules.map(r => '<tr><td>' + r.rule + '</td><td>' + (r.eg || '') + '</td></tr>').join('') + '</table>';
+  if (U.ask && U.ask.length) h += '<h3>开写前先问清</h3><ol>' + U.ask.map(a => '<li>' + a + '</li>').join('') + '</ol>';
+  h += '<p class="note">下面第一个动画「' + esc((D.scenes.find(s => s.kind === 'read') || {}).name || '读题') + '」不跑代码，像人一样把样例手算一遍；后面的动画才跑真实代码。</p>';
+  $('und').innerHTML = h; $('und').hidden = false;
+  $('card').innerHTML = U.card || ((U.plain || []).map(p => '<p>' + p + '</p>').join(''));
+}
+
+/* ---------- 动画 ---------- */
+let SC = 0, step = -1, timer = null;
+$('scenes').innerHTML = D.scenes.length > 1 ? D.scenes.map((s, i) => '<button data-i="' + i + '" aria-pressed="' + (i === 0) + '">' + esc(s.name) + '</button>').join('') : '';
+$('scenes').onclick = e => { const b = e.target.closest('button'); if (!b) return; stop(); SC = +b.dataset.i; step = -1; document.querySelectorAll('#scenes button').forEach(x => x.setAttribute('aria-pressed', x === b)); build(); render(); };
+function build() {
+  const sc = D.scenes[SC];
+  $('views').className = 'views' + (sc.panels.length > 1 && sc.panels.every(p => !p.wide) && sc.panels.length % 2 === 0 ? ' two-col' : '');
+  $('views').innerHTML = sc.panels.map(p => '<div class="panel' + (p.wide ? ' wide' : '') + '"><h3>' + esc(p.title) + '</h3><div class="vw" id="v_' + p.id + '"></div>' + (p.note ? '<div class="note">' + esc(p.note) + '</div>' : '') + '</div>').join('');
+  shown = null;
+}
+function render() {
+  const sc = D.scenes[SC], F = sc.frames, st = step < 0 ? sc.start || F[0] : F[step];
+  for (const p of sc.panels) { const v = st.views[p.id]; $('v_' + p.id).innerHTML = v ? R[v.type || p.type](v) : '<p class="note">（这一步没用到）</p>'; }
+  const rd = sc.kind === 'read';
+  $('code').hidden = rd; $('card').hidden = !rd; $('codeT').textContent = rd ? '题目卡（读题，不跑代码）' : '正在执行哪一行';
+  if (rd) { $('fn').textContent = '照题意手算样例'; shown = null; } else showCode(st.line);
+  $('say').innerHTML = step < 0 ? (sc.intro || '点「下一步」开始。') : st.say;
+  $('stats').innerHTML = Object.entries(st.stats || {}).map(([k, v]) => '<span>' + esc(k) + ' <b>' + esc(v) + '</b></span>').join('');
+  $('bar').style.width = ((step + 1) / F.length * 100) + '%';
+}
+const go = d => { step = Math.max(-1, Math.min(D.scenes[SC].frames.length - 1, step + d)); render(); if (step === D.scenes[SC].frames.length - 1) stop(); };
+const stop = () => { clearInterval(timer); timer = null; $('play').textContent = '自动播放'; };
+$('next').onclick = () => go(1); $('prev').onclick = () => go(-1);
+$('reset').onclick = () => { stop(); step = -1; render(); };
+$('play').onclick = () => { if (timer) return stop(); if (step === D.scenes[SC].frames.length - 1) step = -1; $('play').textContent = '暂停'; timer = setInterval(() => go(1), +$('speed').value); };
+$('speed').onchange = () => { if (timer) { stop(); $('play').click(); } };
+document.addEventListener('keydown', e => { if (e.target.closest('input,select')) return; if (e.key === 'ArrowRight') go(1); if (e.key === 'ArrowLeft') go(-1); });
+build(); render();
+window.__viz = {scenes: D.scenes.length, frames: D.scenes.map(s => s.frames.length), go, pick: i => $('scenes').querySelectorAll('button')[i]?.click()};
+
+try { mermaid.initialize({startOnLoad: false, theme: matchMedia('(prefers-color-scheme: dark)').matches || document.documentElement.dataset.theme === 'dark' ? 'dark' : 'default'}); mermaid.run({nodes: document.querySelectorAll('.mermaid')}); } catch (e) {}
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,535 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 47 题 · 用异步查询 API 求文档长度之和</title>
+<meta name="claude:search" content="一个讲解 Sum of Document Lengths via an Async Query API（用只有 join / isDone 的异步查询类求所有文档长度之和）的交互动画页，Google SWE PhD 实习二面开放工程题，原题只给签名，API 行为是我们的假设。动画跑真实代码：先把所有查询造出来再逐个 join，时间轴上看等待怎么重叠，对照串行；追问场景是最多 k 个在路上、轮询 is_done 谁先好先收。页面有串行 / 全量并发 / 有界窗口 / 多副本的对比、规模滑块、操作代价表、不变量和易错实跑。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=ZCOOL+KuaiLe&family=Noto+Sans+SC:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0e1020);--ink:light-dark(#14142b,#f1f1fa);--mute:light-dark(#5b5b78,#a9a9c4);
+--sky:light-dark(#2b6fff,#4d86ff);--skyp:light-dark(#e8efff,#161c3a);--coral:light-dark(#ff4f6d,#ff6b85);--sun:#ffc93c;
+--card:light-dark(#f6f7fb,#171a30);--line:light-dark(#dcdff0,#2a2e4c);--good:light-dark(#0f9d6b,#34d399);--code:light-dark(#0f1226,#0a0c1a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Noto Sans SC",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"ZCOOL KuaiLe","Noto Sans SC",sans-serif;font-weight:400;line-height:1.1;margin:0 0 .4em}
+h1{font-size:clamp(32px,5vw,50px)}h2{font-size:clamp(26px,3.4vw,38px)}h3{font-size:22px}
+p{margin:.3em 0 .8em;max-width:70ch}
+.band{padding-block:clamp(28px,4vw,60px);padding-inline:max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.hero{background:var(--sky);color:#fff}
+.hero p{color:#eaf0ff;font-size:17px}
+.hero b{color:var(--sun)}
+pre,.scroll{overflow-x:auto}
+code,pre{font-family:"JetBrains Mono",ui-monospace,monospace}
+nav.scroll{display:flex;gap:8px;flex-wrap:nowrap;margin-top:14px}
+nav.scroll a{flex:none;color:#fff;background:rgba(255,255,255,.16);padding:8px 14px;border-radius:999px;text-decoration:none;font-size:14px}
+/* stage */
+.stage{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.25fr) minmax(0,1.15fr);gap:14px;margin-top:18px}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.codep{grid-column:1/-1}}
+@media(max-width:640px){.stage{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.panel h3{font-size:19px;margin-bottom:8px}
+.tree div{display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:8px;font-size:14px;transition:background .25s}
+.tree .sz{margin-left:auto;font:600 13px "JetBrains Mono",monospace;padding:1px 7px;border-radius:999px;background:var(--card)}
+.tree .cur{background:var(--sun);color:#14142b}
+.tree .inheap .sz{background:var(--sky);color:#fff}
+.tree .gone{opacity:.45;text-decoration:line-through}
+.tree .queued{outline:2px dashed var(--sky)}
+.q{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;min-height:30px}
+.q span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:2px 8px}
+.qlab{font-size:13px;color:var(--mute);margin-top:10px}
+svg text{font-family:"JetBrains Mono",monospace}
+#heap{width:100%;height:300px;display:block}
+.incoming{display:flex;align-items:center;gap:10px;min-height:46px;font-size:15px}
+.chip{font:600 14px "JetBrains Mono",monospace;padding:6px 12px;border-radius:12px;background:var(--coral);color:#fff}
+.chip.ok{background:var(--good)}.chip.no{background:var(--mute)}
+.codep pre{margin:0;background:var(--code);color:#dfe3ff;border-radius:12px;padding:10px 0;font-size:12.5px;line-height:1.55;max-height:430px}
+.codep .ln{display:block;padding:0 12px;white-space:pre}
+.codep .ln.hl{background:rgba(255,201,60,.28);box-shadow:inset 4px 0 0 var(--sun)}
+.codep .cm{color:#8f97c9}
+.say{grid-column:1/-1;display:grid;grid-template-columns:auto minmax(0,1fr);gap:14px;align-items:center}
+.bubble{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px 18px;font-size:17px;position:relative;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.bubble:before{content:"";position:absolute;left:-12px;top:22px;border:8px solid transparent;border-right:12px solid var(--bg)}
+.ctl{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button,select{font:600 16px "Noto Sans SC",sans-serif;min-height:44px;padding:0 18px;border-radius:12px;border:0;background:#fff;color:#14142b;cursor:pointer}
+button.main{background:var(--sun)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--sun);outline-offset:2px}
+.stats{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}
+.stats span{background:rgba(255,255,255,.16);padding:6px 12px;border-radius:10px;font-size:14px}
+.stats b{font:600 16px "JetBrains Mono",monospace;color:var(--sun)}
+.prog{flex:1 1 160px;height:8px;background:rgba(255,255,255,.25);border-radius:9px;overflow:hidden}
+.prog i{display:block;height:100%;background:var(--sun);width:0}
+/* sections */
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}
+@media(max-width:760px){.two{grid-template-columns:minmax(0,1fr)}}
+.box{background:var(--card);border-radius:18px;padding:18px}
+.box.win{box-shadow:inset 0 0 0 3px var(--good)}
+.box.lose{box-shadow:inset 0 0 0 3px var(--coral)}
+.tag{display:inline-block;font-size:13px;font-weight:800;padding:2px 10px;border-radius:999px;color:#fff;background:var(--good);margin-bottom:8px}
+.box.lose .tag{background:var(--coral)}
+ol,ul{padding-left:1.3em;margin:.3em 0}li{margin:.25em 0}
+.bars .row{display:grid;grid-template-columns:7.5em minmax(0,1fr) 9em;gap:10px;align-items:center;margin:8px 0;font-size:15px}
+.bars .bar{height:22px;border-radius:7px;background:var(--sky);transition:width .3s}
+.bars .bar.c{background:var(--coral)}.bars .bar.g{background:var(--good)}
+.bars .v{font:13px "JetBrains Mono",monospace;color:var(--mute);text-align:right}
+.sl{display:grid;grid-template-columns:7.5em minmax(0,1fr) 6em;gap:10px;align-items:center;margin:10px 0}
+input[type=range]{width:100%;accent-color:var(--sky);height:32px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:800}
+td code{font-size:13px;background:var(--card);padding:1px 6px;border-radius:6px}
+.big{font:600 15px "JetBrains Mono",monospace;color:var(--sky)}
+.mermaid{background:var(--card);border-radius:18px;padding:14px;overflow-x:auto}
+.full pre{background:var(--code);color:#dfe3ff;border-radius:14px;padding:16px;font-size:13px;line-height:1.55;max-height:640px}
+.copy{float:right;margin-bottom:8px}
+.note{font-size:13px;color:var(--mute)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:800}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* Python 高亮配色（深色代码底，两种主题都用同一套） */
+pre .kw{color:#c792ea}pre .bi{color:#82aaff}pre .fn{color:#ffcb6b;font-weight:600}pre .ca{color:#89ddff}
+pre .st{color:#c3e88d}pre .nu{color:#f78c6c}pre .dc{color:#f07178}pre .cm{color:#8f97c9;font-style:italic}
+pre .red{display:block;background:rgba(255,80,80,.16);box-shadow:inset 3px 0 #ff5a5a}
+code,pre{font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0}
+.copyrow{display:flex;gap:8px;margin:0 0 10px}
+
+/* ---- 通用视图 ---- */
+.stage{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr)}}
+.views{display:grid;gap:14px;align-content:start}
+.views.two-col{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+@media(max-width:640px){.views.two-col{grid-template-columns:minmax(0,1fr)}}
+.panel.wide{grid-column:1/-1}
+.panel .note{margin-top:6px}
+.vw svg{width:100%;display:block}
+.arr{display:flex;flex-wrap:wrap;gap:6px 4px}
+.arr .c{display:flex;flex-direction:column;align-items:center;min-width:42px}
+.arr .v{min-width:42px;min-height:40px;padding:0 8px;display:grid;place-items:center;border-radius:10px;background:var(--card);border:2px solid var(--line);font:600 15px "JetBrains Mono",monospace;transition:background .2s}
+.arr .i{font:11px "JetBrains Mono",monospace;color:var(--mute)}
+.arr .p{font:600 11px "Noto Sans SC",sans-serif;color:var(--coral);min-height:15px;text-align:center;line-height:1.2}
+.grid{border-collapse:separate;border-spacing:4px;width:auto}
+.grid td,.grid th{padding:0;border:0;text-align:center;font:600 14px "JetBrains Mono",monospace}
+.grid td>div{min-width:38px;height:38px;padding:0 4px;display:grid;place-items:center;border-radius:9px;background:var(--card);border:2px solid var(--line);transition:background .2s}
+.grid th{font:11px "JetBrains Mono",monospace;color:var(--mute);font-weight:400;padding:0 4px}
+.kv{width:100%;font-size:14px}
+.kv td,.kv th{padding:6px 8px}
+.kv td:first-child{font:600 13px "JetBrains Mono",monospace}
+.kv tr.cur td{background:var(--sun);color:#14142b}
+.kv tr.ok td{background:color-mix(in srgb,var(--good) 22%,transparent)}
+.kv tr.bad td{background:color-mix(in srgb,var(--coral) 22%,transparent)}
+.kv tr.dim td{opacity:.45}
+.lst{display:flex;flex-wrap:wrap;gap:6px;min-height:30px}
+.lst span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:3px 9px;border:2px solid transparent}
+.lst.vert{flex-direction:column;align-items:stretch}
+.ivs .row{display:grid;grid-template-columns:6.5em minmax(0,1fr);gap:8px;align-items:center;margin:5px 0;font-size:13px}
+.ivs .lane{position:relative;height:24px;background:var(--card);border-radius:7px}
+.ivs .b{position:absolute;top:2px;bottom:2px;border-radius:6px;background:var(--sky);color:#fff;font:600 11px "JetBrains Mono",monospace;display:grid;place-items:center;overflow:hidden;white-space:nowrap}
+.ivs .cursor{position:absolute;top:-4px;bottom:-4px;width:3px;background:var(--coral);border-radius:2px}
+.ivs .axis{display:flex;justify-content:space-between;font:11px "JetBrains Mono",monospace;color:var(--mute);margin-left:calc(6.5em + 8px)}
+.txt{font-size:15px}
+/* 标记颜色 */
+.cur{--mk:var(--sun)}.ok{--mk:var(--good)}.bad{--mk:var(--coral)}.done{--mk:var(--sky)}.sel{--mk:#a78bfa}
+.arr .cur .v,.arr .ok .v,.arr .bad .v,.arr .done .v,.arr .sel .v,.grid td>div.cur,.grid td>div.ok,.grid td>div.bad,.grid td>div.done,.grid td>div.sel,.lst span.cur,.lst span.ok,.lst span.bad,.lst span.done,.lst span.sel{background:var(--mk);border-color:var(--mk);color:#14142b}
+.arr .done .v,.grid td>div.done,.lst span.done,.ivs .b.done{color:#fff}
+.arr .hi .v,.grid td>div.hi,.lst span.hi{border-color:var(--coral);box-shadow:0 0 0 3px color-mix(in srgb,var(--coral) 35%,transparent)}
+.arr .dim,.grid td>div.dim,.lst span.dim{opacity:.4}
+.ivs .b.ok{background:var(--good)}.ivs .b.bad{background:var(--coral)}.ivs .b.cur{background:var(--sun);color:#14142b}.ivs .b.dim{opacity:.35}.ivs .b.sel{background:#a78bfa}
+.scenes{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.scenes button{background:rgba(255,255,255,.16);color:#fff}
+.scenes button[aria-pressed=true]{background:#fff;color:#14142b}
+.fnname{font:600 12px "JetBrains Mono",monospace;color:var(--mute);margin:-4px 0 6px}
+.extra{max-width:900px}
+.codep pre{position:relative}
+.und{background:var(--bg);color:var(--ink);border-radius:22px;padding:18px 20px;margin:16px 0 18px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.und h2{margin:0 0 8px;font-size:22px}.und h3{margin:16px 0 8px;font-size:17px}
+.und p,.und li{color:var(--ink);font-size:15.5px;line-height:1.7}.und p{margin:4px 0}
+.und .io{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:12px;align-items:center;margin:8px 0}
+.und .io .side{background:var(--card);border-radius:14px;padding:10px 12px;min-width:0}
+.und .io .side h4{margin:0 0 6px;font-size:13px;color:var(--mute);letter-spacing:.04em}
+.und .io .arrow{font-size:28px;font-weight:700;color:var(--sky)}
+.und .io .lab{font-size:12.5px;color:var(--mute);margin:6px 0 2px}
+.und .why{background:color-mix(in srgb,var(--sun) 22%,transparent);border-radius:12px;padding:8px 12px;margin:6px 0 4px}
+.und table.rules{width:100%;border-collapse:collapse;font-size:14.5px}.und table.rules td{border-top:1px solid var(--line);padding:7px 6px;vertical-align:top}
+.und table.rules td:first-child{width:46%;font-weight:600}
+@media(max-width:640px){.und .io{grid-template-columns:minmax(0,1fr)}.und .io .arrow{transform:rotate(90deg);justify-self:center}.und table.rules td{display:block;width:auto!important}}
+.codep .card{background:var(--bg);color:var(--ink);border-radius:12px;padding:12px 14px;font-size:14px;line-height:1.7;max-height:430px;overflow:auto}
+.codep .card p{margin:4px 0;color:var(--ink)}
+.und b,.codep .card b{color:var(--ink);background:color-mix(in srgb,var(--sun) 45%,transparent);padding:0 3px;border-radius:4px}
+td code{overflow-wrap:anywhere;word-break:break-all}
+.kv tr.sel td{background:color-mix(in srgb,#a78bfa 30%,transparent)}
+.kv tr.done td{background:color-mix(in srgb,var(--sky) 25%,transparent)}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<section class="band hero" id="top">
+<div class="wrap">
+<h1 id="h1">第 47 题 · 用异步查询 API 求文档长度之和</h1>
+<p id="lead"></p>
+<div class="und" id="und" hidden></div>
+<nav class="scroll" id="nav"></nav>
+<div class="scenes" id="scenes"></div>
+<div class="stage" id="stage">
+  <div class="views" id="views"></div>
+  <div class="panel codep">
+    <h3 id="codeT">正在执行哪一行</h3>
+    <div class="fnname" id="fn"></div>
+    <pre id="code"></pre>
+    <div class="card" id="card" hidden></div>
+  </div>
+  <div class="say">
+    <svg width="74" height="84" viewBox="0 0 74 84" aria-hidden="true">
+      <ellipse cx="37" cy="80" rx="22" ry="4" fill="rgba(0,0,0,.18)"/>
+      <path d="M14 70 Q37 46 60 70 Z" fill="#ff4f6d"/>
+      <circle cx="37" cy="36" r="24" fill="#ffe1cf"/>
+      <path d="M13 34 Q14 10 37 9 Q61 10 61 34 Q52 22 37 24 Q22 22 13 34Z" fill="#2a2350"/>
+      <path d="M24 8 L30 0 L37 7 L44 0 L50 8 Z" fill="#ffc93c"/>
+      <circle cx="28" cy="38" r="4.5" fill="#2a2350"/><circle cx="46" cy="38" r="4.5" fill="#2a2350"/>
+      <circle cx="29.5" cy="36.5" r="1.6" fill="#fff"/><circle cx="47.5" cy="36.5" r="1.6" fill="#fff"/>
+      <ellipse cx="22" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/><ellipse cx="52" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/>
+      <path d="M32 48 Q37 52 42 48" stroke="#2a2350" stroke-width="2" fill="none" stroke-linecap="round"/>
+    </svg>
+    <div class="bubble" id="say">点「下一步」开始。</div>
+  </div>
+  <div class="ctl">
+    <button id="prev">上一步</button>
+    <button id="next" class="main">下一步</button>
+    <button id="play">自动播放</button>
+    <select id="speed" aria-label="播放速度"><option value="1700">慢</option><option value="1050" selected>中</option><option value="550">快</option></select>
+    <button id="reset">重来</button>
+    <div class="prog" aria-hidden="true"><i id="bar"></i></div>
+    <div class="stats" id="stats"></div>
+  </div>
+</div>
+</div>
+</section>
+
+<section class="band" id="why">
+<div class="wrap">
+<h2 id="whyT"></h2>
+<div id="whyI"></div>
+<div class="two" id="whyB"></div>
+</div>
+</section>
+
+<section class="band" id="scale">
+<div class="wrap">
+<h2 id="scT"></h2>
+<div id="scI"></div>
+<div id="scS"></div>
+<div id="scB"></div>
+<p class="note" id="scN"></p>
+</div>
+</section>
+
+<section class="band" id="ops" style="background:var(--skyp)">
+<div class="wrap">
+<h2 id="opT"></h2>
+<div id="opI"></div>
+<table class="stack"><thead id="opH"></thead><tbody id="opR"></tbody></table>
+</div>
+</section>
+
+<section class="band" id="cmp">
+<div class="wrap">
+<h2>各解法的优势和劣势</h2>
+<p>下表直接取自题解文件里的「解法对比」注释，和代码同一处维护。</p>
+<table class="stack">
+<thead><tr><th>做法</th><th>时间</th><th>空间</th><th>优势</th><th>劣势</th><th>什么时候选</th></tr></thead>
+<tbody id="cmpR"></tbody>
+</table>
+<p class="note" id="cmpN"></p>
+</div>
+</section>
+
+<div id="extra"></div>
+
+<section class="band" id="uml" style="background:var(--card)">
+<div class="wrap">
+<h2>UML 与流程图</h2>
+<div class="two" id="umlB"></div>
+</div>
+</section>
+
+<section class="band full" id="code-all">
+<div class="wrap">
+<h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
+<div class="copyrow"><button class="copy" id="copy">复制代码</button><button class="copy" id="copymd">复制 Markdown</button></div>
+<pre id="full"></pre>
+</div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<script>
+{
+/* 12-14 用户要求「我要高亮的」：Python 语法高亮。整段源码一次切 token（三引号字符串可跨行），再按行拆，
+   这样逐行渲染的代码框和完整代码共用同一套。返回每行一段 HTML。🔴 所在行整行加红底。 */
+function pyHL(src) {
+  const KW = 'False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case';
+  const BI = 'abs all any bool dict enumerate filter float frozenset getattr hasattr heapq int isinstance len list map max min next object print range repr reversed round self set sorted str sum super tuple type zip deque defaultdict Counter bisect_left bisect_right heappush heappop heapify heappushpop heapreplace cls';
+  const kw = new Set(KW.split(' ')), bi = new Set(BI.split(' '));
+  const re = /(#[^\n]*)|([rRbBuUfF]{0,2}(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'))|(@[\w.]+)|\b(\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)\b|([A-Za-z_]\w*)/g;
+  const out = []; let last = 0, m, prevWord = '';
+  const push = (cls, t) => out.push([cls, t]);
+  while ((m = re.exec(src))) {
+    if (m.index > last) push('', src.slice(last, m.index));
+    if (m[1]) push('cm', m[1]);
+    else if (m[2]) push('st', m[2]);
+    else if (m[3]) push('dc', m[3]);
+    else if (m[4]) push('nu', m[4]);
+    else {
+      const w = m[5];
+      if (prevWord === 'def' || prevWord === 'class') push('fn', w);
+      else if (kw.has(w)) push('kw', w);
+      else if (bi.has(w)) push('bi', w);
+      else if (src[re.lastIndex] === '(') push('ca', w);
+      else push('', w);
+      prevWord = w;
+      last = re.lastIndex; continue;
+    }
+    prevWord = '';
+    last = re.lastIndex;
+  }
+  if (last < src.length) push('', src.slice(last));
+  const e = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const lines = [''];
+  for (const [cls, t] of out) {
+    t.split('\n').forEach((piece, i) => {
+      if (i > 0) lines.push('');
+      if (piece) lines[lines.length - 1] += cls ? '<span class="' + cls + '">' + e(piece) + '</span>' : e(piece);
+    });
+  }
+  return lines;
+}
+
+const D = {"sol": "p_doc_length_sum", "title": "第 47 题 · 用异步查询 API 求文档长度之和", "search": "一个讲解 Sum of Document Lengths via an Async Query API（用只有 join / isDone 的异步查询类求所有文档长度之和）的交互动画页，Google SWE PhD 实习二面开放工程题，原题只给签名，API 行为是我们的假设。动画跑真实代码：先把所有查询造出来再逐个 join，时间轴上看等待怎么重叠，对照串行；追问场景是最多 k 个在路上、轮询 is_done 谁先好先收。页面有串行 / 全量并发 / 有界窗口 / 多副本的对比、规模滑块、操作代价表、不变量和易错实跑。", "lead": "骨架一句话：<b>先全部发出去，再一个个收回来（fan-out / fan-in）：构造即开始查，所以先造完所有查询再 join，墙钟从延迟之和变成最慢的那一个<\/b>。这题的 API 只有签名，构造即开始、join 阻塞返回长度、is_done 不阻塞，都是要问出来的假设。下面的动画跑的是 Codex 写的真实代码，每一步都是执行时记录下来的（假 API 用虚拟时钟，一格一格走）。", "scenes": [{"name": "读题：手算样例 1", "kind": "read", "intro": "先不看代码，像人一样把样例手算一遍：每个查询 1 秒，两种问法各等多久。点「下一步」开始。", "panels": [{"id": "docs", "type": "kv", "title": "三个文档在哪、查到多长", "wide": true, "note": "黄 = 正在问的，绿 = 已经拿到长度。"}, {"id": "tl", "type": "intervals", "title": "时间线（0 到 3 秒，红线 = 现在）", "wide": true, "note": "黄 = 正在查，绿 = 拿到结果。上面一行是一个一个问，下面三行是同时问。"}], "frames": [{"line": 0, "say": "先看清楚题目给了什么：一个查询类，<b>告诉它服务器号和文档号，它就去查这个文档多长<\/b>；方法只有 join 和 isDone，别的都没说。三个文档：服务器 1 上的 101、102，服务器 2 上的 201。要所有文档的长度之和。", "stats": {"总和": "?", "花了几秒": 0}, "views": {"docs": {"type": "kv", "rows": [["文档 101", "服务器 1", "?"], ["文档 102", "服务器 1", "?"], ["文档 201", "服务器 2", "?"]], "hi": [], "marks": {}, "cols": ["文档", "在哪台服务器", "长度"]}, "tl": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "还没开始", "text": "每个查询要 1 秒", "cls": "dim"}], "lo": 0, "hi_x": 3, "cursor": null}}}, {"line": 0, "say": "我们先假设（面试时要问出来）：<b>造出查询的那一刻就开始查<\/b>，每个要 1 秒；join = 等它查完拿长度，isDone = 不等、问一声好了没。", "stats": {"总和": "?", "花了几秒": 0}, "views": {"docs": {"type": "kv", "rows": [["文档 101", "服务器 1", "?"], ["文档 102", "服务器 1", "?"], ["文档 201", "服务器 2", "?"]], "hi": [], "marks": {}, "cols": ["文档", "在哪台服务器", "长度"]}, "tl": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "还没开始", "text": "每个查询要 1 秒", "cls": "dim"}], "lo": 0, "hi_x": 3, "cursor": null}}}, {"line": 0, "say": "第一种问法：一个一个问。先问 101，<b>干等 1 秒<\/b>，拿到 10。", "stats": {"总和": 10, "花了几秒": 1}, "views": {"docs": {"type": "kv", "rows": [["文档 101", "服务器 1", "10"], ["文档 102", "服务器 1", "?"], ["文档 201", "服务器 2", "?"]], "hi": [], "marks": {"文档 101": "cur"}, "cols": ["文档", "在哪台服务器", "长度"]}, "tl": {"type": "intervals", "bars": [{"s": 0, "e": 1, "row": "一个一个问", "text": "101 = 10", "cls": "ok"}], "lo": 0, "hi_x": 3, "cursor": 1}}}, {"line": 0, "say": "再问 102，又等 1 秒，拿到 20。", "stats": {"总和": 30, "花了几秒": 2}, "views": {"docs": {"type": "kv", "rows": [["文档 101", "服务器 1", "10"], ["文档 102", "服务器 1", "20"], ["文档 201", "服务器 2", "?"]], "hi": [], "marks": {"文档 101": "ok", "文档 102": "cur"}, "cols": ["文档", "在哪台服务器", "长度"]}, "tl": {"type": "intervals", "bars": [{"s": 0, "e": 1, "row": "一个一个问", "text": "101 = 10", "cls": "ok"}, {"s": 1, "e": 2, "row": "一个一个问", "text": "102 = 20", "cls": "ok"}], "lo": 0, "hi_x": 3, "cursor": 2}}}, {"line": 0, "say": "再问 201，又等 1 秒，拿到 5。总和 <b>35<\/b>，花了 <b>3 秒<\/b>：一个等完才问下一个，等待一个个叠起来。", "stats": {"总和": 35, "花了几秒": 3}, "views": {"docs": {"type": "kv", "rows": [["文档 101", "服务器 1", "10"], ["文档 102", "服务器 1", "20"], ["文档 201", "服务器 2", "5"]], "hi": [], "marks": {"文档 101": "ok", "文档 102": "ok", "文档 201": "cur"}, "cols": ["文档", "在哪台服务器", "长度"]}, "tl": {"type": "intervals", "bars": [{"s": 0, "e": 1, "row": "一个一个问", "text": "101 = 10", "cls": "ok"}, {"s": 1, "e": 2, "row": "一个一个问", "text": "102 = 20", "cls": "ok"}, {"s": 2, "e": 3, "row": "一个一个问", "text": "201 = 5", "cls": "ok"}], "lo": 0, "hi_x": 3, "cursor": 3}}}, {"line": 0, "say": "第二种问法：三个请求<b>同时发出去<\/b>。两台服务器同时在查，谁也不等谁。", "stats": {"总和": "?", "花了几秒": 0}, "views": {"docs": {"type": "kv", "rows": [["文档 101", "服务器 1", "?"], ["文档 102", "服务器 1", "?"], ["文档 201", "服务器 2", "?"]], "hi": [], "marks": {}, "cols": ["文档", "在哪台服务器", "长度"]}, "tl": {"type": "intervals", "bars": [{"s": 0, "e": 1, "row": "一个一个问", "text": "101 = 10", "cls": "ok"}, {"s": 0, "e": 1, "row": "同时问 · 101", "text": "101 查询中", "cls": "cur"}, {"s": 1, "e": 2, "row": "一个一个问", "text": "102 = 20", "cls": "ok"}, {"s": 0, "e": 1, "row": "同时问 · 102", "text": "102 查询中", "cls": "cur"}, {"s": 2, "e": 3, "row": "一个一个问", "text": "201 = 5", "cls": "ok"}, {"s": 0, "e": 1, "row": "同时问 · 201", "text": "201 查询中", "cls": "cur"}], "lo": 0, "hi_x": 3, "cursor": 0}}}, {"line": 0, "say": "等第一个（101）：1 秒后拿到 10。而<b>这 1 秒里另外两个也查完了<\/b>。", "stats": {"总和": 10, "花了几秒": 1}, "views": {"docs": {"type": "kv", "rows": [["文档 101", "服务器 1", "10"], ["文档 102", "服务器 1", "?"], ["文档 201", "服务器 2", "?"]], "hi": [], "marks": {"文档 101": "cur"}, "cols": ["文档", "在哪台服务器", "长度"]}, "tl": {"type": "intervals", "bars": [{"s": 0, "e": 1, "row": "一个一个问", "text": "101 = 10", "cls": "ok"}, {"s": 0, "e": 1, "row": "同时问 · 101", "text": "101 = 10", "cls": "ok"}, {"s": 1, "e": 2, "row": "一个一个问", "text": "102 = 20", "cls": "ok"}, {"s": 0, "e": 1, "row": "同时问 · 102", "text": "102 = 20", "cls": "ok"}, {"s": 2, "e": 3, "row": "一个一个问", "text": "201 = 5", "cls": "ok"}, {"s": 0, "e": 1, "row": "同时问 · 201", "text": "201 = 5", "cls": "ok"}], "lo": 0, "hi_x": 3, "cursor": 1}}}, {"line": 0, "say": "再拿 102、201：早就好了，<b>立刻<\/b>拿到 20 和 5。", "stats": {"总和": 35, "花了几秒": 1}, "views": {"docs": {"type": "kv", "rows": [["文档 101", "服务器 1", "10"], ["文档 102", "服务器 1", "20"], ["文档 201", "服务器 2", "5"]], "hi": [], "marks": {"文档 101": "ok", "文档 102": "ok", "文档 201": "ok"}, "cols": ["文档", "在哪台服务器", "长度"]}, "tl": {"type": "intervals", "bars": [{"s": 0, "e": 1, "row": "一个一个问", "text": "101 = 10", "cls": "ok"}, {"s": 0, "e": 1, "row": "同时问 · 101", "text": "101 = 10", "cls": "ok"}, {"s": 1, "e": 2, "row": "一个一个问", "text": "102 = 20", "cls": "ok"}, {"s": 0, "e": 1, "row": "同时问 · 102", "text": "102 = 20", "cls": "ok"}, {"s": 2, "e": 3, "row": "一个一个问", "text": "201 = 5", "cls": "ok"}, {"s": 0, "e": 1, "row": "同时问 · 201", "text": "201 = 5", "cls": "ok"}], "lo": 0, "hi_x": 3, "cursor": 1}}}, {"line": 0, "say": "答案还是 <b>35<\/b>，可只等了 <b>1 秒<\/b>。差别不在答案，在等多久：一个一个问是<b>延迟之和<\/b>，同时问是<b>最慢的那一个<\/b>。", "stats": {"总和": 35, "花了几秒": 1}, "views": {"docs": {"type": "kv", "rows": [["文档 101", "服务器 1", "10"], ["文档 102", "服务器 1", "20"], ["文档 201", "服务器 2", "5"]], "hi": [], "marks": {"文档 101": "ok", "文档 102": "ok", "文档 201": "ok"}, "cols": ["文档", "在哪台服务器", "长度"]}, "tl": {"type": "intervals", "bars": [{"s": 0, "e": 1, "row": "一个一个问", "text": "101 = 10", "cls": "ok"}, {"s": 0, "e": 1, "row": "同时问 · 101", "text": "101 = 10", "cls": "ok"}, {"s": 1, "e": 2, "row": "一个一个问", "text": "102 = 20", "cls": "ok"}, {"s": 0, "e": 1, "row": "同时问 · 102", "text": "102 = 20", "cls": "ok"}, {"s": 2, "e": 3, "row": "一个一个问", "text": "201 = 5", "cls": "ok"}, {"s": 0, "e": 1, "row": "同时问 · 201", "text": "201 = 5", "cls": "ok"}], "lo": 0, "hi_x": 3, "cursor": 1}}}, {"line": 0, "say": "手算的套路就是：<b>先全部问出去，再一个个拿结果<\/b>。写成代码就是两个循环，第一个只造，第二个只 join。后面的动画看代码怎么跑。", "stats": {"答案": 35}, "views": {"docs": {"type": "kv", "rows": [["文档 101", "服务器 1", "10"], ["文档 102", "服务器 1", "20"], ["文档 201", "服务器 2", "5"]], "hi": [], "marks": {"文档 101": "ok", "文档 102": "ok", "文档 201": "ok"}, "cols": ["文档", "在哪台服务器", "长度"]}, "tl": {"type": "intervals", "bars": [{"s": 0, "e": 1, "row": "同时问 · 101", "text": "101 = 10", "cls": "ok"}, {"s": 0, "e": 1, "row": "同时问 · 102", "text": "102 = 20", "cls": "ok"}, {"s": 0, "e": 1, "row": "同时问 · 201", "text": "201 = 5", "cls": "ok"}], "lo": 0, "hi_x": 3, "cursor": 1}}}]}, {"name": "主解：先全部造出来，再逐个 join", "intro": "3 个文档，101 要 3 格、102 要 1 格、201 要 2 格，长度 10、20、5，答案 35。点「下一步」开始。", "panels": [{"id": "tl", "type": "intervals", "title": "主解的时间线（条 = 从发出到查完，红线 = 现在第几格）", "wide": true, "note": "黄 = 还在查，紫 = 查完了还没 join，绿 = 已收，半透明 = 还没发。"}, {"id": "qs", "type": "kv", "title": "每个查询的状态（queries 里的对象）", "wide": true, "note": "黄 = 这一步在处理的文档。"}, {"id": "ser", "type": "intervals", "title": "对照：第一版串行（brute_total_length 用同样延迟真跑）", "wide": true, "note": "造一个 join 一个：一个等完才发下一个，共 6 格。"}], "frames": [{"line": 53, "say": "主解两个循环：<b>第一个只造，第二个只 join<\/b>。三个文档：101 要 3 格，102 要 1 格，201 要 2 格。下面红色那张是第一版（造一个 join 一个）真跑出来的时间线：一个等完才发下一个，要 6 格。", "stats": {"墙钟（第几格）": 0, "total": 0, "在路上": 0, "join 次数": 0}, "views": {"tl": {"type": "intervals", "bars": [{"s": 0, "e": 6, "row": "文档 101", "text": "还没发", "cls": "dim"}, {"s": 0, "e": 6, "row": "文档 102", "text": "还没发", "cls": "dim"}, {"s": 0, "e": 6, "row": "文档 201", "text": "还没发", "cls": "dim"}], "lo": 0, "hi_x": 6, "cursor": 0}, "qs": {"type": "kv", "rows": [["文档 101", "1", "还没发", "第 0 格发出后要 3 格", "-"], ["文档 102", "1", "还没发", "第 0 格发出后要 1 格", "-"], ["文档 201", "2", "还没发", "第 0 格发出后要 2 格", "-"]], "hi": [], "marks": {"文档 101": "dim", "文档 102": "dim", "文档 201": "dim"}, "cols": ["文档", "服务器", "状态", "时间", "长度"]}, "ser": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "文档 101", "text": "0–3 格", "cls": "bad"}, {"s": 3, "e": 4, "row": "文档 102", "text": "3–4 格", "cls": "bad"}, {"s": 4, "e": 6, "row": "文档 201", "text": "4–6 格", "cls": "bad"}], "lo": 0, "hi_x": 6, "cursor": null}}}, {"line": 55, "say": "造出 make_query(1, 101)：<b>构造的这一刻就在后台开始查<\/b>（我们的假设），第 3 格查完。这一行不等，马上回到循环发下一个。", "stats": {"墙钟（第几格）": 0, "total": 0, "在路上": 1, "join 次数": 0}, "views": {"tl": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "文档 101", "text": "查询中", "cls": "cur"}, {"s": 0, "e": 6, "row": "文档 102", "text": "还没发", "cls": "dim"}, {"s": 0, "e": 6, "row": "文档 201", "text": "还没发", "cls": "dim"}], "lo": 0, "hi_x": 6, "cursor": 0}, "qs": {"type": "kv", "rows": [["文档 101", "1", "在路上", "第 0 格发出，第 3 格查完", "?"], ["文档 102", "1", "还没发", "第 0 格发出后要 1 格", "-"], ["文档 201", "2", "还没发", "第 0 格发出后要 2 格", "-"]], "hi": [], "marks": {"文档 102": "dim", "文档 201": "dim", "文档 101": "cur"}, "cols": ["文档", "服务器", "状态", "时间", "长度"]}, "ser": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "文档 101", "text": "0–3 格", "cls": "bad"}, {"s": 3, "e": 4, "row": "文档 102", "text": "3–4 格", "cls": "bad"}, {"s": 4, "e": 6, "row": "文档 201", "text": "4–6 格", "cls": "bad"}], "lo": 0, "hi_x": 6, "cursor": null}}}, {"line": 55, "say": "再造一个 make_query(1, 102)，同样马上返回，第 1 格查完。现在 2 个在路上，墙钟还是第 0 格。", "stats": {"墙钟（第几格）": 0, "total": 0, "在路上": 2, "join 次数": 0}, "views": {"tl": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "文档 101", "text": "查询中", "cls": "cur"}, {"s": 0, "e": 1, "row": "文档 102", "text": "查询中", "cls": "cur"}, {"s": 0, "e": 6, "row": "文档 201", "text": "还没发", "cls": "dim"}], "lo": 0, "hi_x": 6, "cursor": 0}, "qs": {"type": "kv", "rows": [["文档 101", "1", "在路上", "第 0 格发出，第 3 格查完", "?"], ["文档 102", "1", "在路上", "第 0 格发出，第 1 格查完", "?"], ["文档 201", "2", "还没发", "第 0 格发出后要 2 格", "-"]], "hi": [], "marks": {"文档 201": "dim", "文档 102": "cur"}, "cols": ["文档", "服务器", "状态", "时间", "长度"]}, "ser": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "文档 101", "text": "0–3 格", "cls": "bad"}, {"s": 3, "e": 4, "row": "文档 102", "text": "3–4 格", "cls": "bad"}, {"s": 4, "e": 6, "row": "文档 201", "text": "4–6 格", "cls": "bad"}], "lo": 0, "hi_x": 6, "cursor": null}}}, {"line": 55, "say": "再造一个 make_query(2, 201)，同样马上返回，第 2 格查完。现在 3 个在路上，墙钟还是第 0 格。", "stats": {"墙钟（第几格）": 0, "total": 0, "在路上": 3, "join 次数": 0}, "views": {"tl": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "文档 101", "text": "查询中", "cls": "cur"}, {"s": 0, "e": 1, "row": "文档 102", "text": "查询中", "cls": "cur"}, {"s": 0, "e": 2, "row": "文档 201", "text": "查询中", "cls": "cur"}], "lo": 0, "hi_x": 6, "cursor": 0}, "qs": {"type": "kv", "rows": [["文档 101", "1", "在路上", "第 0 格发出，第 3 格查完", "?"], ["文档 102", "1", "在路上", "第 0 格发出，第 1 格查完", "?"], ["文档 201", "2", "在路上", "第 0 格发出，第 2 格查完", "?"]], "hi": [], "marks": {"文档 201": "cur"}, "cols": ["文档", "服务器", "状态", "时间", "长度"]}, "ser": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "文档 101", "text": "0–3 格", "cls": "bad"}, {"s": 3, "e": 4, "row": "文档 102", "text": "3–4 格", "cls": "bad"}, {"s": 4, "e": 6, "row": "文档 201", "text": "4–6 格", "cls": "bad"}], "lo": 0, "hi_x": 6, "cursor": null}}}, {"line": 56, "say": "第一个循环结束：<b>三个查询都已经发出去了<\/b>，墙钟还是第 0 格。第一个 join 之前所有请求都在路上，这就是主解比串行快的全部原因。", "stats": {"墙钟（第几格）": 0, "total": 0, "在路上": 3, "join 次数": 0}, "views": {"tl": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "文档 101", "text": "查询中", "cls": "cur"}, {"s": 0, "e": 1, "row": "文档 102", "text": "查询中", "cls": "cur"}, {"s": 0, "e": 2, "row": "文档 201", "text": "查询中", "cls": "cur"}], "lo": 0, "hi_x": 6, "cursor": 0}, "qs": {"type": "kv", "rows": [["文档 101", "1", "在路上", "第 0 格发出，第 3 格查完", "?"], ["文档 102", "1", "在路上", "第 0 格发出，第 1 格查完", "?"], ["文档 201", "2", "在路上", "第 0 格发出，第 2 格查完", "?"]], "hi": [], "marks": {}, "cols": ["文档", "服务器", "状态", "时间", "长度"]}, "ser": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "文档 101", "text": "0–3 格", "cls": "bad"}, {"s": 3, "e": 4, "row": "文档 102", "text": "3–4 格", "cls": "bad"}, {"s": 4, "e": 6, "row": "文档 201", "text": "4–6 格", "cls": "bad"}], "lo": 0, "hi_x": 6, "cursor": null}}}, {"line": 58, "say": "join 文档 101：它要到第 3 格才查完，<b>阻塞<\/b>，墙钟拨到第 3 格，拿到 10，total = <b>10<\/b>。关键在这 3 格里<b>另外两个也在同时查<\/b>：102 第 1 格好了，201 第 2 格好了。等待是重叠的。", "stats": {"墙钟（第几格）": 3, "total": 10, "在路上": 2, "join 次数": 1}, "views": {"tl": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "文档 101", "text": "已收 10", "cls": "ok"}, {"s": 0, "e": 1, "row": "文档 102", "text": "好了没收", "cls": "sel"}, {"s": 0, "e": 2, "row": "文档 201", "text": "好了没收", "cls": "sel"}], "lo": 0, "hi_x": 6, "cursor": 3}, "qs": {"type": "kv", "rows": [["文档 101", "1", "已收（第 3 格）", "第 0 格发出，第 3 格查完", "10"], ["文档 102", "1", "查完了，等 join", "第 0 格发出，第 1 格查完", "?"], ["文档 201", "2", "查完了，等 join", "第 0 格发出，第 2 格查完", "?"]], "hi": [], "marks": {"文档 101": "cur", "文档 102": "sel", "文档 201": "sel"}, "cols": ["文档", "服务器", "状态", "时间", "长度"]}, "ser": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "文档 101", "text": "0–3 格", "cls": "bad"}, {"s": 3, "e": 4, "row": "文档 102", "text": "3–4 格", "cls": "bad"}, {"s": 4, "e": 6, "row": "文档 201", "text": "4–6 格", "cls": "bad"}], "lo": 0, "hi_x": 6, "cursor": null}}}, {"line": 58, "say": "join 文档 102：它第 1 格就查完了，现在已经第 3 格，<b>立刻返回<\/b> 20，total = <b>30<\/b>。join 只是「拿结果」，开始查的是构造。", "stats": {"墙钟（第几格）": 3, "total": 30, "在路上": 1, "join 次数": 2}, "views": {"tl": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "文档 101", "text": "已收 10", "cls": "ok"}, {"s": 0, "e": 1, "row": "文档 102", "text": "已收 20", "cls": "ok"}, {"s": 0, "e": 2, "row": "文档 201", "text": "好了没收", "cls": "sel"}], "lo": 0, "hi_x": 6, "cursor": 3}, "qs": {"type": "kv", "rows": [["文档 101", "1", "已收（第 3 格）", "第 0 格发出，第 3 格查完", "10"], ["文档 102", "1", "已收（第 3 格）", "第 0 格发出，第 1 格查完", "20"], ["文档 201", "2", "查完了，等 join", "第 0 格发出，第 2 格查完", "?"]], "hi": [], "marks": {"文档 101": "ok", "文档 102": "cur", "文档 201": "sel"}, "cols": ["文档", "服务器", "状态", "时间", "长度"]}, "ser": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "文档 101", "text": "0–3 格", "cls": "bad"}, {"s": 3, "e": 4, "row": "文档 102", "text": "3–4 格", "cls": "bad"}, {"s": 4, "e": 6, "row": "文档 201", "text": "4–6 格", "cls": "bad"}], "lo": 0, "hi_x": 6, "cursor": null}}}, {"line": 58, "say": "join 文档 201：它第 2 格就查完了，现在已经第 3 格，<b>立刻返回<\/b> 5，total = <b>35<\/b>。join 只是「拿结果」，开始查的是构造。", "stats": {"墙钟（第几格）": 3, "total": 35, "在路上": 0, "join 次数": 3}, "views": {"tl": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "文档 101", "text": "已收 10", "cls": "ok"}, {"s": 0, "e": 1, "row": "文档 102", "text": "已收 20", "cls": "ok"}, {"s": 0, "e": 2, "row": "文档 201", "text": "已收 5", "cls": "ok"}], "lo": 0, "hi_x": 6, "cursor": 3}, "qs": {"type": "kv", "rows": [["文档 101", "1", "已收（第 3 格）", "第 0 格发出，第 3 格查完", "10"], ["文档 102", "1", "已收（第 3 格）", "第 0 格发出，第 1 格查完", "20"], ["文档 201", "2", "已收（第 3 格）", "第 0 格发出，第 2 格查完", "5"]], "hi": [], "marks": {"文档 101": "ok", "文档 102": "ok", "文档 201": "cur"}, "cols": ["文档", "服务器", "状态", "时间", "长度"]}, "ser": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "文档 101", "text": "0–3 格", "cls": "bad"}, {"s": 3, "e": 4, "row": "文档 102", "text": "3–4 格", "cls": "bad"}, {"s": 4, "e": 6, "row": "文档 201", "text": "4–6 格", "cls": "bad"}], "lo": 0, "hi_x": 6, "cursor": null}}}, {"line": 59, "say": "返回 <b>35<\/b>，墙钟第 <b>3<\/b> 格 = 最慢那个的延迟；串行要 6 格 = 3 + 1 + 2。先 join 谁都一样，总是等最慢那个。复杂度：本地 O(N)（每个查询造一次、join 一次），墙钟 O(N + max(L_i))，空间 O(N) 存所有查询；串行墙钟是 O(N + sum(L_i))。", "stats": {"墙钟（第几格）": 3, "total": 35, "在路上": 0, "join 次数": 3}, "views": {"tl": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "文档 101", "text": "已收 10", "cls": "ok"}, {"s": 0, "e": 1, "row": "文档 102", "text": "已收 20", "cls": "ok"}, {"s": 0, "e": 2, "row": "文档 201", "text": "已收 5", "cls": "ok"}], "lo": 0, "hi_x": 6, "cursor": 3}, "qs": {"type": "kv", "rows": [["文档 101", "1", "已收（第 3 格）", "第 0 格发出，第 3 格查完", "10"], ["文档 102", "1", "已收（第 3 格）", "第 0 格发出，第 1 格查完", "20"], ["文档 201", "2", "已收（第 3 格）", "第 0 格发出，第 2 格查完", "5"]], "hi": [], "marks": {"文档 101": "ok", "文档 102": "ok", "文档 201": "ok"}, "cols": ["文档", "服务器", "状态", "时间", "长度"]}, "ser": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "文档 101", "text": "0–3 格", "cls": "bad"}, {"s": 3, "e": 4, "row": "文档 102", "text": "3–4 格", "cls": "bad"}, {"s": 4, "e": 6, "row": "文档 201", "text": "4–6 格", "cls": "bad"}], "lo": 0, "hi_x": 6, "cursor": null}}}]}, {"name": "追问 1：最多 k = 2 个在路上，轮询 is_done", "intro": "101 要 3 格，102、201 各 1 格，k = 2。窗口里谁先好先收谁。", "panels": [{"id": "tl", "type": "intervals", "title": "时间线（红线 = 现在第几格）", "wide": true, "note": "黄 = 还在查，紫 = 查完了还没收，绿 = 已收，半透明 = 还没发；箭头 = 正在问的那个。"}, {"id": "win", "type": "array", "title": "active_queries（窗口，最多 k 个槽）", "wide": true, "note": "黄 + 红框 = 正在问 is_done 的那个，紫 = 已经好了。"}, {"id": "qs", "type": "kv", "title": "每个文档的状态", "wide": true}], "frames": [{"line": 67, "say": "改动 1：先校验上限。k = 0 的话窗口永远不让发、又永远是空的，外层 while 停不下来（删掉校验、传 0 实跑：2 秒后还在空转）。这里 k = 2：101 要 3 格，102、201 各 1 格。", "stats": {"墙钟（第几格）": 0, "total": 0, "在路上 / 上限": "0 / 2", "is_done 次数": 0, "sleep 次数": 0}, "views": {"tl": {"type": "intervals", "bars": [{"s": 0, "e": 4, "row": "文档 101", "text": "还没发", "cls": "dim"}, {"s": 0, "e": 4, "row": "文档 102", "text": "还没发", "cls": "dim"}, {"s": 0, "e": 4, "row": "文档 201", "text": "还没发", "cls": "dim"}], "lo": 0, "hi_x": 4, "cursor": 0}, "win": {"type": "array", "items": ["空位", "空位"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["槽 0", "槽 1"]}, "qs": {"type": "kv", "rows": [["文档 101", "1", "还没发", "第 0 格发出后要 3 格", "-"], ["文档 102", "1", "还没发", "第 0 格发出后要 1 格", "-"], ["文档 201", "2", "还没发", "第 0 格发出后要 1 格", "-"]], "hi": [], "marks": {"文档 101": "dim", "文档 102": "dim", "文档 201": "dim"}, "cols": ["文档", "服务器", "状态", "时间", "长度"]}}}, {"line": 77, "say": "窗口没满（0 &lt; 2）：发 make_query(1, 101)，第 3 格查完。", "stats": {"墙钟（第几格）": 0, "total": 0, "在路上 / 上限": "1 / 2", "is_done 次数": 0, "sleep 次数": 0}, "views": {"tl": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "文档 101", "text": "查询中", "cls": "cur"}, {"s": 0, "e": 4, "row": "文档 102", "text": "还没发", "cls": "dim"}, {"s": 0, "e": 4, "row": "文档 201", "text": "还没发", "cls": "dim"}], "lo": 0, "hi_x": 4, "cursor": 0}, "win": {"type": "array", "items": ["Q(1, 101)", "空位"], "hi": [0], "marks": {"0": "cur"}, "ptrs": {}, "labels": ["槽 0", "槽 1"]}, "qs": {"type": "kv", "rows": [["文档 101", "1", "在路上", "第 0 格发出，第 3 格查完", "?"], ["文档 102", "1", "还没发", "第 0 格发出后要 1 格", "-"], ["文档 201", "2", "还没发", "第 0 格发出后要 1 格", "-"]], "hi": [], "marks": {"文档 102": "dim", "文档 201": "dim", "文档 101": "cur"}, "cols": ["文档", "服务器", "状态", "时间", "长度"]}}}, {"line": 77, "say": "窗口没满（1 &lt; 2）：发 make_query(1, 102)，第 1 格查完。", "stats": {"墙钟（第几格）": 0, "total": 0, "在路上 / 上限": "2 / 2", "is_done 次数": 0, "sleep 次数": 0}, "views": {"tl": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "文档 101", "text": "查询中", "cls": "cur"}, {"s": 0, "e": 1, "row": "文档 102", "text": "查询中", "cls": "cur"}, {"s": 0, "e": 4, "row": "文档 201", "text": "还没发", "cls": "dim"}], "lo": 0, "hi_x": 4, "cursor": 0}, "win": {"type": "array", "items": ["Q(1, 101)", "Q(1, 102)"], "hi": [1], "marks": {"1": "cur"}, "ptrs": {}, "labels": ["槽 0", "槽 1"]}, "qs": {"type": "kv", "rows": [["文档 101", "1", "在路上", "第 0 格发出，第 3 格查完", "?"], ["文档 102", "1", "在路上", "第 0 格发出，第 1 格查完", "?"], ["文档 201", "2", "还没发", "第 0 格发出后要 1 格", "-"]], "hi": [], "marks": {"文档 201": "dim", "文档 102": "cur"}, "cols": ["文档", "服务器", "状态", "时间", "长度"]}}}, {"line": 82, "say": "第 0 格，问窗口第 0 个 Query(1, 101)：还没好（要到第 3 格）。<b>不等它<\/b>，问下一个。", "stats": {"墙钟（第几格）": 0, "total": 0, "在路上 / 上限": "2 / 2", "is_done 次数": 0, "sleep 次数": 0}, "views": {"tl": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "文档 101", "text": "← 查询中", "cls": "cur"}, {"s": 0, "e": 1, "row": "文档 102", "text": "查询中", "cls": "cur"}, {"s": 0, "e": 4, "row": "文档 201", "text": "还没发", "cls": "dim"}], "lo": 0, "hi_x": 4, "cursor": 0}, "win": {"type": "array", "items": ["Q(1, 101)", "Q(1, 102)"], "hi": [0], "marks": {"0": "cur"}, "ptrs": {}, "labels": ["槽 0", "槽 1"]}, "qs": {"type": "kv", "rows": [["文档 101", "1", "在路上", "第 0 格发出，第 3 格查完", "?"], ["文档 102", "1", "在路上", "第 0 格发出，第 1 格查完", "?"], ["文档 201", "2", "还没发", "第 0 格发出后要 1 格", "-"]], "hi": [], "marks": {"文档 201": "dim", "文档 101": "cur"}, "cols": ["文档", "服务器", "状态", "时间", "长度"]}}}, {"line": 82, "say": "第 0 格，问窗口第 1 个 Query(1, 102)：还没好（要到第 1 格）。<b>不等它<\/b>，问下一个。", "stats": {"墙钟（第几格）": 0, "total": 0, "在路上 / 上限": "2 / 2", "is_done 次数": 1, "sleep 次数": 0}, "views": {"tl": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "文档 101", "text": "查询中", "cls": "cur"}, {"s": 0, "e": 1, "row": "文档 102", "text": "← 查询中", "cls": "cur"}, {"s": 0, "e": 4, "row": "文档 201", "text": "还没发", "cls": "dim"}], "lo": 0, "hi_x": 4, "cursor": 0}, "win": {"type": "array", "items": ["Q(1, 101)", "Q(1, 102)"], "hi": [1], "marks": {"1": "cur"}, "ptrs": {}, "labels": ["槽 0", "槽 1"]}, "qs": {"type": "kv", "rows": [["文档 101", "1", "在路上", "第 0 格发出，第 3 格查完", "?"], ["文档 102", "1", "在路上", "第 0 格发出，第 1 格查完", "?"], ["文档 201", "2", "还没发", "第 0 格发出后要 1 格", "-"]], "hi": [], "marks": {"文档 201": "dim", "文档 102": "cur"}, "cols": ["文档", "服务器", "状态", "时间", "长度"]}}}, {"line": 90, "say": "第 0 格，窗口里一个都没好：改动 5，<b>sleep 一下<\/b>再问（动画里时钟走一格）。不 sleep 就是空转：实跑 11 个文档，is_done 被调 4637125 次，有 sleep 只有 903 次。", "stats": {"墙钟（第几格）": 0, "total": 0, "在路上 / 上限": "2 / 2", "is_done 次数": 2, "sleep 次数": 0}, "views": {"tl": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "文档 101", "text": "查询中", "cls": "cur"}, {"s": 0, "e": 1, "row": "文档 102", "text": "查询中", "cls": "cur"}, {"s": 0, "e": 4, "row": "文档 201", "text": "还没发", "cls": "dim"}], "lo": 0, "hi_x": 4, "cursor": 0}, "win": {"type": "array", "items": ["Q(1, 101)", "Q(1, 102)"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["槽 0", "槽 1"]}, "qs": {"type": "kv", "rows": [["文档 101", "1", "在路上", "第 0 格发出，第 3 格查完", "?"], ["文档 102", "1", "在路上", "第 0 格发出，第 1 格查完", "?"], ["文档 201", "2", "还没发", "第 0 格发出后要 1 格", "-"]], "hi": [], "marks": {"文档 201": "dim"}, "cols": ["文档", "服务器", "状态", "时间", "长度"]}}}, {"line": 82, "say": "第 1 格，问窗口第 0 个 Query(1, 101)：还没好（要到第 3 格）。<b>不等它<\/b>，问下一个。 死等它的话，好了的那个收不回来，空位也补不上。", "stats": {"墙钟（第几格）": 1, "total": 0, "在路上 / 上限": "2 / 2", "is_done 次数": 2, "sleep 次数": 1}, "views": {"tl": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "文档 101", "text": "← 查询中", "cls": "cur"}, {"s": 0, "e": 1, "row": "文档 102", "text": "好了没收", "cls": "sel"}, {"s": 0, "e": 4, "row": "文档 201", "text": "还没发", "cls": "dim"}], "lo": 0, "hi_x": 4, "cursor": 1}, "win": {"type": "array", "items": ["Q(1, 101)", "Q(1, 102)"], "hi": [0], "marks": {"1": "sel", "0": "cur"}, "ptrs": {}, "labels": ["槽 0", "槽 1"]}, "qs": {"type": "kv", "rows": [["文档 101", "1", "在路上", "第 0 格发出，第 3 格查完", "?"], ["文档 102", "1", "查完了，等 join", "第 0 格发出，第 1 格查完", "?"], ["文档 201", "2", "还没发", "第 1 格发出后要 1 格", "-"]], "hi": [], "marks": {"文档 102": "sel", "文档 201": "dim", "文档 101": "cur"}, "cols": ["文档", "服务器", "状态", "时间", "长度"]}}}, {"line": 82, "say": "第 1 格，问窗口第 1 个 Query(1, 102)：<b>好了<\/b>。收它。", "stats": {"墙钟（第几格）": 1, "total": 0, "在路上 / 上限": "2 / 2", "is_done 次数": 3, "sleep 次数": 1}, "views": {"tl": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "文档 101", "text": "查询中", "cls": "cur"}, {"s": 0, "e": 1, "row": "文档 102", "text": "← 好了没收", "cls": "sel"}, {"s": 0, "e": 4, "row": "文档 201", "text": "还没发", "cls": "dim"}], "lo": 0, "hi_x": 4, "cursor": 1}, "win": {"type": "array", "items": ["Q(1, 101)", "Q(1, 102)"], "hi": [1], "marks": {"1": "cur"}, "ptrs": {}, "labels": ["槽 0", "槽 1"]}, "qs": {"type": "kv", "rows": [["文档 101", "1", "在路上", "第 0 格发出，第 3 格查完", "?"], ["文档 102", "1", "查完了，等 join", "第 0 格发出，第 1 格查完", "?"], ["文档 201", "2", "还没发", "第 1 格发出后要 1 格", "-"]], "hi": [], "marks": {"文档 102": "cur", "文档 201": "dim"}, "cols": ["文档", "服务器", "状态", "时间", "长度"]}}}, {"line": 87, "say": "join Query(1, 102) 立刻拿到 20，total = <b>20<\/b>，pop 出窗口。改动 4：<b>马上 break<\/b>，回外层先补位。不 break 接着扫会越界：刚 pop 过，range 还是旧长度（实跑 3 个文档、k = 2、延迟 0 -> IndexError）。", "stats": {"墙钟（第几格）": 1, "total": 20, "在路上 / 上限": "1 / 2", "is_done 次数": 4, "sleep 次数": 1}, "views": {"tl": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "文档 101", "text": "查询中", "cls": "cur"}, {"s": 0, "e": 1, "row": "文档 102", "text": "已收 20", "cls": "ok"}, {"s": 0, "e": 4, "row": "文档 201", "text": "还没发", "cls": "dim"}], "lo": 0, "hi_x": 4, "cursor": 1}, "win": {"type": "array", "items": ["Q(1, 101)", "空位"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["槽 0", "槽 1"]}, "qs": {"type": "kv", "rows": [["文档 101", "1", "在路上", "第 0 格发出，第 3 格查完", "?"], ["文档 102", "1", "已收（第 1 格）", "第 0 格发出，第 1 格查完", "20"], ["文档 201", "2", "还没发", "第 1 格发出后要 1 格", "-"]], "hi": [], "marks": {"文档 102": "cur", "文档 201": "dim"}, "cols": ["文档", "服务器", "状态", "时间", "长度"]}}}, {"line": 77, "say": "窗口没满（1 &lt; 2）：发 make_query(2, 201)，第 2 格查完。 这是<b>补位<\/b>：上一格刚收走一个，空出的位置立刻给下一个文档。", "stats": {"墙钟（第几格）": 1, "total": 20, "在路上 / 上限": "2 / 2", "is_done 次数": 4, "sleep 次数": 1}, "views": {"tl": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "文档 101", "text": "查询中", "cls": "cur"}, {"s": 0, "e": 1, "row": "文档 102", "text": "已收 20", "cls": "ok"}, {"s": 1, "e": 2, "row": "文档 201", "text": "查询中", "cls": "cur"}], "lo": 0, "hi_x": 4, "cursor": 1}, "win": {"type": "array", "items": ["Q(1, 101)", "Q(2, 201)"], "hi": [1], "marks": {"1": "cur"}, "ptrs": {}, "labels": ["槽 0", "槽 1"]}, "qs": {"type": "kv", "rows": [["文档 101", "1", "在路上", "第 0 格发出，第 3 格查完", "?"], ["文档 102", "1", "已收（第 1 格）", "第 0 格发出，第 1 格查完", "20"], ["文档 201", "2", "在路上", "第 1 格发出，第 2 格查完", "?"]], "hi": [], "marks": {"文档 102": "ok", "文档 201": "cur"}, "cols": ["文档", "服务器", "状态", "时间", "长度"]}}}, {"line": 82, "say": "第 1 格，问窗口第 0 个 Query(1, 101)：还没好（要到第 3 格）。<b>不等它<\/b>，问下一个。 死等它的话，好了的那个收不回来，空位也补不上。", "stats": {"墙钟（第几格）": 1, "total": 20, "在路上 / 上限": "2 / 2", "is_done 次数": 4, "sleep 次数": 1}, "views": {"tl": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "文档 101", "text": "← 查询中", "cls": "cur"}, {"s": 0, "e": 1, "row": "文档 102", "text": "已收 20", "cls": "ok"}, {"s": 1, "e": 2, "row": "文档 201", "text": "查询中", "cls": "cur"}], "lo": 0, "hi_x": 4, "cursor": 1}, "win": {"type": "array", "items": ["Q(1, 101)", "Q(2, 201)"], "hi": [0], "marks": {"0": "cur"}, "ptrs": {}, "labels": ["槽 0", "槽 1"]}, "qs": {"type": "kv", "rows": [["文档 101", "1", "在路上", "第 0 格发出，第 3 格查完", "?"], ["文档 102", "1", "已收（第 1 格）", "第 0 格发出，第 1 格查完", "20"], ["文档 201", "2", "在路上", "第 1 格发出，第 2 格查完", "?"]], "hi": [], "marks": {"文档 102": "ok", "文档 101": "cur"}, "cols": ["文档", "服务器", "状态", "时间", "长度"]}}}, {"line": 82, "say": "第 1 格，问窗口第 1 个 Query(2, 201)：还没好（要到第 2 格）。<b>不等它<\/b>，问下一个。", "stats": {"墙钟（第几格）": 1, "total": 20, "在路上 / 上限": "2 / 2", "is_done 次数": 5, "sleep 次数": 1}, "views": {"tl": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "文档 101", "text": "查询中", "cls": "cur"}, {"s": 0, "e": 1, "row": "文档 102", "text": "已收 20", "cls": "ok"}, {"s": 1, "e": 2, "row": "文档 201", "text": "← 查询中", "cls": "cur"}], "lo": 0, "hi_x": 4, "cursor": 1}, "win": {"type": "array", "items": ["Q(1, 101)", "Q(2, 201)"], "hi": [1], "marks": {"1": "cur"}, "ptrs": {}, "labels": ["槽 0", "槽 1"]}, "qs": {"type": "kv", "rows": [["文档 101", "1", "在路上", "第 0 格发出，第 3 格查完", "?"], ["文档 102", "1", "已收（第 1 格）", "第 0 格发出，第 1 格查完", "20"], ["文档 201", "2", "在路上", "第 1 格发出，第 2 格查完", "?"]], "hi": [], "marks": {"文档 102": "ok", "文档 201": "cur"}, "cols": ["文档", "服务器", "状态", "时间", "长度"]}}}, {"line": 90, "say": "第 1 格，还是没有好的，sleep，时钟走一格。", "stats": {"墙钟（第几格）": 1, "total": 20, "在路上 / 上限": "2 / 2", "is_done 次数": 6, "sleep 次数": 1}, "views": {"tl": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "文档 101", "text": "查询中", "cls": "cur"}, {"s": 0, "e": 1, "row": "文档 102", "text": "已收 20", "cls": "ok"}, {"s": 1, "e": 2, "row": "文档 201", "text": "查询中", "cls": "cur"}], "lo": 0, "hi_x": 4, "cursor": 1}, "win": {"type": "array", "items": ["Q(1, 101)", "Q(2, 201)"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["槽 0", "槽 1"]}, "qs": {"type": "kv", "rows": [["文档 101", "1", "在路上", "第 0 格发出，第 3 格查完", "?"], ["文档 102", "1", "已收（第 1 格）", "第 0 格发出，第 1 格查完", "20"], ["文档 201", "2", "在路上", "第 1 格发出，第 2 格查完", "?"]], "hi": [], "marks": {"文档 102": "ok"}, "cols": ["文档", "服务器", "状态", "时间", "长度"]}}}, {"line": 82, "say": "第 2 格，问窗口第 0 个 Query(1, 101)：还没好（要到第 3 格）。<b>不等它<\/b>，问下一个。 死等它的话，好了的那个收不回来，空位也补不上。", "stats": {"墙钟（第几格）": 2, "total": 20, "在路上 / 上限": "2 / 2", "is_done 次数": 6, "sleep 次数": 2}, "views": {"tl": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "文档 101", "text": "← 查询中", "cls": "cur"}, {"s": 0, "e": 1, "row": "文档 102", "text": "已收 20", "cls": "ok"}, {"s": 1, "e": 2, "row": "文档 201", "text": "好了没收", "cls": "sel"}], "lo": 0, "hi_x": 4, "cursor": 2}, "win": {"type": "array", "items": ["Q(1, 101)", "Q(2, 201)"], "hi": [0], "marks": {"1": "sel", "0": "cur"}, "ptrs": {}, "labels": ["槽 0", "槽 1"]}, "qs": {"type": "kv", "rows": [["文档 101", "1", "在路上", "第 0 格发出，第 3 格查完", "?"], ["文档 102", "1", "已收（第 1 格）", "第 0 格发出，第 1 格查完", "20"], ["文档 201", "2", "查完了，等 join", "第 1 格发出，第 2 格查完", "?"]], "hi": [], "marks": {"文档 102": "ok", "文档 201": "sel", "文档 101": "cur"}, "cols": ["文档", "服务器", "状态", "时间", "长度"]}}}, {"line": 82, "say": "第 2 格，问窗口第 1 个 Query(2, 201)：<b>好了<\/b>。收它。", "stats": {"墙钟（第几格）": 2, "total": 20, "在路上 / 上限": "2 / 2", "is_done 次数": 7, "sleep 次数": 2}, "views": {"tl": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "文档 101", "text": "查询中", "cls": "cur"}, {"s": 0, "e": 1, "row": "文档 102", "text": "已收 20", "cls": "ok"}, {"s": 1, "e": 2, "row": "文档 201", "text": "← 好了没收", "cls": "sel"}], "lo": 0, "hi_x": 4, "cursor": 2}, "win": {"type": "array", "items": ["Q(1, 101)", "Q(2, 201)"], "hi": [1], "marks": {"1": "cur"}, "ptrs": {}, "labels": ["槽 0", "槽 1"]}, "qs": {"type": "kv", "rows": [["文档 101", "1", "在路上", "第 0 格发出，第 3 格查完", "?"], ["文档 102", "1", "已收（第 1 格）", "第 0 格发出，第 1 格查完", "20"], ["文档 201", "2", "查完了，等 join", "第 1 格发出，第 2 格查完", "?"]], "hi": [], "marks": {"文档 102": "ok", "文档 201": "cur"}, "cols": ["文档", "服务器", "状态", "时间", "长度"]}}}, {"line": 87, "say": "join Query(2, 201) 立刻拿到 5，total = <b>25<\/b>，pop 出窗口。改动 4：<b>马上 break<\/b>，回外层先补位。不 break 接着扫会越界：刚 pop 过，range 还是旧长度（实跑 3 个文档、k = 2、延迟 0 -> IndexError）。", "stats": {"墙钟（第几格）": 2, "total": 25, "在路上 / 上限": "1 / 2", "is_done 次数": 8, "sleep 次数": 2}, "views": {"tl": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "文档 101", "text": "查询中", "cls": "cur"}, {"s": 0, "e": 1, "row": "文档 102", "text": "已收 20", "cls": "ok"}, {"s": 1, "e": 2, "row": "文档 201", "text": "已收 5", "cls": "ok"}], "lo": 0, "hi_x": 4, "cursor": 2}, "win": {"type": "array", "items": ["Q(1, 101)", "空位"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["槽 0", "槽 1"]}, "qs": {"type": "kv", "rows": [["文档 101", "1", "在路上", "第 0 格发出，第 3 格查完", "?"], ["文档 102", "1", "已收（第 1 格）", "第 0 格发出，第 1 格查完", "20"], ["文档 201", "2", "已收（第 2 格）", "第 1 格发出，第 2 格查完", "5"]], "hi": [], "marks": {"文档 102": "ok", "文档 201": "cur"}, "cols": ["文档", "服务器", "状态", "时间", "长度"]}}}, {"line": 82, "say": "第 2 格，问窗口第 0 个 Query(1, 101)：还没好（要到第 3 格）。<b>不等它<\/b>，问下一个。 死等它的话，好了的那个收不回来，空位也补不上。", "stats": {"墙钟（第几格）": 2, "total": 25, "在路上 / 上限": "1 / 2", "is_done 次数": 8, "sleep 次数": 2}, "views": {"tl": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "文档 101", "text": "← 查询中", "cls": "cur"}, {"s": 0, "e": 1, "row": "文档 102", "text": "已收 20", "cls": "ok"}, {"s": 1, "e": 2, "row": "文档 201", "text": "已收 5", "cls": "ok"}], "lo": 0, "hi_x": 4, "cursor": 2}, "win": {"type": "array", "items": ["Q(1, 101)", "空位"], "hi": [0], "marks": {"0": "cur"}, "ptrs": {}, "labels": ["槽 0", "槽 1"]}, "qs": {"type": "kv", "rows": [["文档 101", "1", "在路上", "第 0 格发出，第 3 格查完", "?"], ["文档 102", "1", "已收（第 1 格）", "第 0 格发出，第 1 格查完", "20"], ["文档 201", "2", "已收（第 2 格）", "第 1 格发出，第 2 格查完", "5"]], "hi": [], "marks": {"文档 102": "ok", "文档 201": "ok", "文档 101": "cur"}, "cols": ["文档", "服务器", "状态", "时间", "长度"]}}}, {"line": 90, "say": "第 2 格，还是没有好的，sleep，时钟走一格。", "stats": {"墙钟（第几格）": 2, "total": 25, "在路上 / 上限": "1 / 2", "is_done 次数": 9, "sleep 次数": 2}, "views": {"tl": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "文档 101", "text": "查询中", "cls": "cur"}, {"s": 0, "e": 1, "row": "文档 102", "text": "已收 20", "cls": "ok"}, {"s": 1, "e": 2, "row": "文档 201", "text": "已收 5", "cls": "ok"}], "lo": 0, "hi_x": 4, "cursor": 2}, "win": {"type": "array", "items": ["Q(1, 101)", "空位"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["槽 0", "槽 1"]}, "qs": {"type": "kv", "rows": [["文档 101", "1", "在路上", "第 0 格发出，第 3 格查完", "?"], ["文档 102", "1", "已收（第 1 格）", "第 0 格发出，第 1 格查完", "20"], ["文档 201", "2", "已收（第 2 格）", "第 1 格发出，第 2 格查完", "5"]], "hi": [], "marks": {"文档 102": "ok", "文档 201": "ok"}, "cols": ["文档", "服务器", "状态", "时间", "长度"]}}}, {"line": 82, "say": "第 3 格，问窗口第 0 个 Query(1, 101)：<b>好了<\/b>。收它。", "stats": {"墙钟（第几格）": 3, "total": 25, "在路上 / 上限": "1 / 2", "is_done 次数": 9, "sleep 次数": 3}, "views": {"tl": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "文档 101", "text": "← 好了没收", "cls": "sel"}, {"s": 0, "e": 1, "row": "文档 102", "text": "已收 20", "cls": "ok"}, {"s": 1, "e": 2, "row": "文档 201", "text": "已收 5", "cls": "ok"}], "lo": 0, "hi_x": 4, "cursor": 3}, "win": {"type": "array", "items": ["Q(1, 101)", "空位"], "hi": [0], "marks": {"0": "cur"}, "ptrs": {}, "labels": ["槽 0", "槽 1"]}, "qs": {"type": "kv", "rows": [["文档 101", "1", "查完了，等 join", "第 0 格发出，第 3 格查完", "?"], ["文档 102", "1", "已收（第 1 格）", "第 0 格发出，第 1 格查完", "20"], ["文档 201", "2", "已收（第 2 格）", "第 1 格发出，第 2 格查完", "5"]], "hi": [], "marks": {"文档 101": "cur", "文档 102": "ok", "文档 201": "ok"}, "cols": ["文档", "服务器", "状态", "时间", "长度"]}}}, {"line": 87, "say": "join Query(1, 101) 立刻拿到 10，total = <b>35<\/b>，pop 出窗口。改动 4：<b>马上 break<\/b>，回外层先补位。不 break 接着扫会越界：刚 pop 过，range 还是旧长度（实跑 3 个文档、k = 2、延迟 0 -> IndexError）。", "stats": {"墙钟（第几格）": 3, "total": 35, "在路上 / 上限": "0 / 2", "is_done 次数": 10, "sleep 次数": 3}, "views": {"tl": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "文档 101", "text": "已收 10", "cls": "ok"}, {"s": 0, "e": 1, "row": "文档 102", "text": "已收 20", "cls": "ok"}, {"s": 1, "e": 2, "row": "文档 201", "text": "已收 5", "cls": "ok"}], "lo": 0, "hi_x": 4, "cursor": 3}, "win": {"type": "array", "items": ["空位", "空位"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["槽 0", "槽 1"]}, "qs": {"type": "kv", "rows": [["文档 101", "1", "已收（第 3 格）", "第 0 格发出，第 3 格查完", "10"], ["文档 102", "1", "已收（第 1 格）", "第 0 格发出，第 1 格查完", "20"], ["文档 201", "2", "已收（第 2 格）", "第 1 格发出，第 2 格查完", "5"]], "hi": [], "marks": {"文档 101": "cur", "文档 102": "ok", "文档 201": "ok"}, "cols": ["文档", "服务器", "状态", "时间", "长度"]}}}, {"line": 91, "say": "返回 <b>35<\/b>，用了 <b>3<\/b> 格，同时在路上的从没超过 2 个。死等窗口里最老的 101 要 4 格：102 早好了，可它的位置被 101 堵着，201 第 3 格才发出去。复杂度：本地 O(N + Pk)（P 次扫描、每次最多 k 个），空间 O(min(N,k))，墙钟至少 max(max(L_i), sum(L_i)/k)。", "stats": {"墙钟（第几格）": 3, "total": 35, "在路上 / 上限": "0 / 2", "is_done 次数": 10, "sleep 次数": 3}, "views": {"tl": {"type": "intervals", "bars": [{"s": 0, "e": 3, "row": "文档 101", "text": "已收 10", "cls": "ok"}, {"s": 0, "e": 1, "row": "文档 102", "text": "已收 20", "cls": "ok"}, {"s": 1, "e": 2, "row": "文档 201", "text": "已收 5", "cls": "ok"}], "lo": 0, "hi_x": 4, "cursor": 3}, "win": {"type": "array", "items": ["空位", "空位"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["槽 0", "槽 1"]}, "qs": {"type": "kv", "rows": [["文档 101", "1", "已收（第 3 格）", "第 0 格发出，第 3 格查完", "10"], ["文档 102", "1", "已收（第 1 格）", "第 0 格发出，第 1 格查完", "20"], ["文档 201", "2", "已收（第 2 格）", "第 1 格发出，第 2 格查完", "5"]], "hi": [], "marks": {"文档 101": "ok", "文档 102": "ok", "文档 201": "ok"}, "cols": ["文档", "服务器", "状态", "时间", "长度"]}}}]}], "why": {"title": "为什么拆成两个循环，而不是造一个 join 一个", "nav": "为什么这样做", "intro": ["最自然的写法是一个循环里造一个、join 一个。结果完全对，测试只比结果的话也能过。", "关键一句：<b>开始查的是构造，join 只是拿结果<\/b>。造一个 join 一个，下一个要等上一个查完才开始；先全部造出来，等待就重叠了。"], "boxes": [{"win": true, "tag": "主解：先全部造出来，再逐个 join", "title": "墙钟 = 最慢的那一个", "items": ["第一个 join 之前，所有请求都已经在路上。", "join 慢的那个时，其它的也在查；轮到它们时多半已经好了，立刻返回。", "实跑 3 个各 0.2 秒：<b>0.205 秒<\/b>。代价是同时打开 N 个连接、存 N 个对象。"]}, {"win": false, "tag": "慢：造一个 join 一个（第一版）", "title": "墙钟 = 延迟之和", "items": ["结果一样是 35，不报错，是静默的性能 bug。", "实跑 3 个各 0.2 秒：<b>0.611 秒<\/b>；延迟 0.3 / 0.1 / 0.2 秒时 0.615 秒，主解 0.304 秒。", "同时在路上的峰值永远是 1。"]}, {"win": true, "tag": "追问 1：有界窗口 + 轮询 is_done", "title": "连接有限时谁先好先收", "items": ["窗口最多 k 个；扫一遍谁 is_done 了收谁，收一个就 break 回去补位。", "11 个文档、第 1 个 0.6 秒其余 0.05 秒、k = 2：实跑 <b>0.600 秒<\/b>，峰值 2。", "一个都没好就 sleep 一下，别空转。"]}, {"win": false, "tag": "慢：有界但死等窗口里最老的", "title": "队头阻塞", "items": ["最老的那个特别慢时，好了的收不回来，空位补不上。", "同一组 11 个文档：实跑 <b>0.872 秒<\/b>。动画那组 3 个文档：4 格对 3 格。"]}]}, "scale": {"title": "规模一变，谁先扛不住", "intro": ["滑块调文档数 N、每个查询延迟 L（毫秒，按都一样估）、并发上限 k。看墙钟要等多久、同时开多少个连接。"], "params": [{"id": "N", "label": "文档数 N", "min": 0, "max": 4, "val": 3, "log": true}, {"id": "L", "label": "单次延迟 L（毫秒）", "min": 0, "max": 3, "val": 2, "log": true}, {"id": "k", "label": "并发上限 k（追问 1）", "min": 0, "max": 3, "val": 1, "log": true}], "groups": [{"title": "墙钟（毫秒，忽略本地开销）", "unit": " ms", "rows": [["主解：max(L_i)", "L", "g"], ["追问 1：约 sum(L_i)/k", "Math.max(L, N*L/Math.min(k, N))", ""], ["串行：sum(L_i)", "N*L", "c"]]}, {"title": "同时打开的连接 / 存着的查询", "unit": " 个", "rows": [["主解：N", "N", "g"], ["追问 1：min(N, k)", "Math.min(N, k)", ""], ["串行：1", "1", "c"]]}], "note": "延迟都一样时的估算。实跑（假 API 用 sleep）：3 个各 0.2 秒，串行 0.611 秒、主解 0.205 秒；1000 个各 0.05 秒，主解 0.056 秒、k = 50 的追问 1 是 1.009 秒（= 1000 / 50 × 0.05）。墙钟和连接数是一对 trade-off。"}, "ops": {"title": "每个操作到底花多少", "intro": ["本地操作都是 O(1)，真正的代价是墙钟（等网络）和连接数。"], "cols": ["操作", "代码", "做了什么", "代价", "动画里在哪"], "code_col": 1, "cost_col": 3, "rows": [["发一个查询", "make_query(server_id, doc_id)", "构造即在后台开始查（假设），不阻塞", "本地 O(1)；占一个连接", "场景 1 前三帧，时间线上出现黄条"], ["拿结果", "query.join()", "阻塞到这个查询完成，返回长度", "本地 O(1)；墙钟最多等到它完成，已好则立刻返回", "场景 1 后三帧，条变绿"], ["问一声", "query.is_done()", "不阻塞，返回好了没有", "O(1)", "场景 2 每次「问窗口第 i 个」"], ["补位", "active_queries.append(make_query(...))", "窗口不满就发下一个", "O(1)", "场景 2 发 201 那一帧"], ["收一个", "total += query.join(); active_queries.pop(i)", "收结果并移出窗口，然后 break", "O(k)（pop 中间元素）", "场景 2 「收它」之后"], ["歇一下", "time.sleep(0.001)", "一个都没好时别空转", "墙钟 1 毫秒；省掉上百万次 is_done", "场景 2 时钟走一格"], ["一轮重试（追问 2）", "pending.append((doc_id, replica_index + 1))", "失败的文档下一轮换副本，一起发", "每轮 O(待查文档数)；墙钟约一个延迟", "文字讲解，没有单独动画"]]}, "cmp_note": "N 文档数，L_i 第 i 个延迟，k 并发上限，P 轮询扫描次数。注意表里的时间是<b>本地操作<\/b>，串行和全量并发都是 O(N)；真正的差别在墙钟：串行 O(N + sum(L_i))，全量并发 O(N + max(L_i))，有界至少 max(max(L_i), sum(L_i)/k)。面试时先说串行，再说构造即开始所以先全造再 join，连接有限就有界窗口轮询 is_done。", "extra": [{"id": "proof", "title": "为什么答案一定对、为什么快（不变量）", "nav": "为什么一定对", "html": "<ol><li><b>结果对<\/b>：每个文档恰好造一个查询、join 一次，total 是这些长度的和；加法和顺序无关。<\/li><li><b>主解的不变量<\/b>：第一个循环结束时 len(queries) == N，所有查询都在路上；第二个循环每收一个，total = 已 join 文档的长度和。<\/li><li><b>为什么快<\/b>：所有查询在第一个 join 之前就发出了。join 第一个最多等到它完成；之后每个 join 只等「还没好的那一点」。墙钟约等于构造开销 + max(L_i)，而任何做法都至少要等最慢的那一个，所以已经是最好。<\/li><li><b>追问 1 的不变量<\/b>：每个文档恰好处在「还没发 / 在窗口里 / 已收」之一；补位后 len(active_queries) &lt;= k。收一个才 pop、pop 后立刻 break，下标不会越界；一个都没好就 sleep，时间会往前走，最后都会被收完。<\/li><li><b>追问 2 的不变量<\/b>：每轮开始时每个没结论的文档在 pending 里恰好一次，带着下一个要试的副本下标；成功的只算一次，副本用完的进 failed。每轮副本下标加一，最多 max(副本数) + 1 轮。<\/li><li>前提都是我们的假设：构造即开始、join 阻塞返回长度、失败抛 ConnectionError。API 要是同步的（join 才去查），两个循环就没用了，要线程池或 asyncio。<\/li><\/ol>"}, {"id": "replica", "title": "追问 2：多副本按轮重试（文字推演，sol 测试那组）", "nav": "追问 2 推演", "html": "<p>doc_servers = {101: [1, 2], 102: [1], 201: [], 301: [1, 2]}，挂掉的是 (1, 101)、(1, 301)、(2, 301)。<\/p><div style=\"overflow-x:auto\"><table class=\"kv\"><tr><th>轮<\/th><th>发出<\/th><th>结果<\/th><th>下一轮 pending<\/th><\/tr><tr><td>1<\/td><td>101@1、102@1、301@1；201 没副本直接进 failed<\/td><td>101 挂，102 -&gt; 20，301 挂<\/td><td>(101, 1)、(301, 1)<\/td><\/tr><tr><td>2<\/td><td>101@2、301@2<\/td><td>101 -&gt; 10，301 挂<\/td><td>(301, 2)<\/td><\/tr><tr><td>3<\/td><td>301 副本下标 2 == 长度，进 failed<\/td><td>-<\/td><td>空<\/td><\/tr><\/table><\/div><p>返回 (30, [201, 301])。每个请求 0.1 秒时：按轮实跑 0.203 秒，join 失败当场串行重试 0.516 秒。<\/p>"}, {"id": "bugs", "title": "易错现场（都是改坏一处或换写法实跑的）", "nav": "易错现场", "html": "<ul><li><b>造一个 join 一个<\/b>：结果 35 对，3 个各 0.2 秒要 <b>0.611 秒<\/b>（主解 0.205）。不报错。<\/li><li><b>追问 1 死等最老的<\/b>：11 个文档实跑 <b>0.872 秒<\/b>（轮询版 0.600）。<\/li><li><b>追问 1 收完不 break<\/b>：3 个文档、k = 2、延迟 0，<b>IndexError: list index out of range<\/b>。<\/li><li><b>追问 1 不 sleep<\/b>：is_done 被调 <b>4637125<\/b> 次（有 sleep 903 次）。<\/li><li><b>追问 1 不校验 k<\/b>：k = 0 外层 while 停不下来。<\/li><li><b>追问 2 不检查副本用完<\/b>：IndexError。<\/li><li><b>追问 2 当场重试<\/b>：0.516 秒（按轮 0.203）。<\/li><li><b>主解里一个查询挂了<\/b>：ConnectionError 直接抛出，还有 2 个查询发了没人 join。<\/li><\/ul>"}], "uml": [{"title": "时序图：主解", "src": "sequenceDiagram\n  participant C as total_length\n  participant A as 服务器 1\n  participant B as 服务器 2\n  C->>A: make_query 1 101\n  C->>A: make_query 1 102\n  C->>B: make_query 2 201\n  Note over C,B: 三个都在路上\n  C->>A: join 101 阻塞到第 3 格\n  A-->>C: 10\n  C->>A: join 102 已好\n  A-->>C: 20\n  C->>B: join 201 已好\n  B-->>C: 5"}, {"title": "类图：题解只依赖 API 的两个方法", "src": "classDiagram\n  class Query {\n    +is_done() bool\n    +join() int\n  }\n  class MakeQuery {\n    +call(server_id, doc_id) Query\n  }\n  class DocLengthModule {\n    +brute_total_length(make_query, placements) int\n    +total_length(make_query, placements) int\n    +total_length_bounded(make_query, placements, max_in_flight) int\n    +total_length_replicated(make_query, doc_servers) tuple\n  }\n  MakeQuery ..> Query : 构造即开始查\n  DocLengthModule ..> MakeQuery : 调用方传进来\n  DocLengthModule ..> Query : join 和 is_done"}, {"title": "流程图：追问 1 主循环", "src": "flowchart TD\n  A{还有没发的 或 窗口不空} -- 是 --> B[窗口不满就补位发下一个]\n  B --> C[从头扫窗口 问 is_done]\n  C -- 找到好了的 --> D[join 收结果 pop 出窗口 break]\n  D --> A\n  C -- 一个都没好 --> E[sleep 一下]\n  E --> A\n  A -- 否 --> F[返回 total]"}], "understand": {"plain": ["面试官只给了一个类的<b>签名<\/b>：用「服务器号 + 文档编号」构造它，它就去查这个文档有多长；方法只有 <b>join<\/b> 和 <b>isDone<\/b>。没有实现，没有示例。", "要你求：所有文档的长度之和。答案本身是个加法，真正要想的是<b>每次查询都要等网络，怎么等得最少<\/b>。", "下面的 API 行为（构造即开始查、join 阻塞并返回长度、isDone 不阻塞、挂了抛 ConnectionError）和样例都是<b>我们的假设<\/b>，原帖没给，面试时要一条条问出来。"], "examples": [{"name": "样例（假设的）", "input": {"placements（哪个文档在哪台服务器）": {"type": "kv", "rows": [["文档 101", "服务器 1"], ["文档 102", "服务器 1"], ["文档 201", "服务器 2"]], "hi": [], "marks": {}, "cols": ["文档", "服务器"]}, "查到的长度（假 API）": {"type": "array", "items": ["10", "20", "5"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["101", "102", "201"]}}, "output": {"长度之和": {"type": "array", "items": ["35"], "hi": [], "marks": {"0": "ok"}, "ptrs": {}}}, "why": "10 + 20 + 5 = <b>35<\/b>。空列表返回 0。"}, {"name": "同一个样例，每个查询 1 秒：等多久", "input": {"三个查询，每个 1 秒": {"type": "array", "items": ["101", "102", "201"], "hi": [], "marks": {}, "ptrs": {}}}, "output": {"两种问法的时间线": {"type": "intervals", "bars": [{"s": 0, "e": 1, "row": "一个一个", "text": "101", "cls": "bad"}, {"s": 1, "e": 2, "row": "一个一个", "text": "102", "cls": "bad"}, {"s": 2, "e": 3, "row": "一个一个", "text": "201", "cls": "bad"}, {"s": 0, "e": 1, "row": "同时问", "text": "三个一起", "cls": "ok"}], "lo": 0, "hi_x": 3, "cursor": null}}, "why": "一个一个问要 3 秒（延迟之和），同时问只要 1 秒（最慢的那个）。答案都是 35。"}], "rules": [{"rule": "构造就开始查（假设），所以「造一个、join 一个」就是串行。", "eg": "3 个查询各 0.2 秒：串行实跑 0.611 秒，主解 0.205 秒，答案都是 35。"}, {"rule": "join 阻塞，is_done 不阻塞；主解用不到 is_done。", "eg": "is_done 是给追问 1「谁先好先收谁」用的。"}, {"rule": "空列表返回 0。", "eg": "total_length(make_query, []) -> 0。"}, {"rule": "主解不吞异常。", "eg": "101 所在服务器挂了：total_length 直接抛 ConnectionError，没有部分结果。"}], "idea": {"signals": ["方法叫 join 和 isDone：这是 future / 线程那一套名字，说明 API 是异步的，构造就开始干活（要确认）。", "「服务器 + 文档」、要「所有文档」：N 次互不依赖的远程调用，瓶颈是网络延迟不是 CPU，互不依赖就能同时发。", "面试官说「真实工作里知道有这个 API 就能用」：考的是主动问行为、边界、失败，不是背算法。"], "derive": ["手算第一种：一个一个问 -> 循环里造一个、join 一个，墙钟 = 延迟之和（第一版）。", "手算第二种：先全部问出去，再一个个拿 -> 拆成两个循环，第一个只造、第二个只 join（主解）。", "服务器扛不住、最多 k 个在路上 -> 窗口 + 轮询 is_done，谁先好收谁（追问 1）。", "服务器会挂 -> 失败的换下一个副本，下一轮一起发（追问 2）。"], "why": ["<b>结果对<\/b>：每个文档恰好造一次、join 一次，加起来就是长度和，和顺序无关。", "<b>快<\/b>：第一个 join 之前所有请求都已发出，等待重叠；墙钟约等于最大延迟。", "<b>已经最好<\/b>：任何做法都至少要等最慢的那个文档，主解达到了这个下界。"], "not": ["「造一个 join 一个」：答案对，但墙钟是延迟之和，3 个各 0.2 秒实跑 0.611 秒（主解 0.205 秒）。不报错，只比结果的测试抓不到。", "「有上限时按顺序死等最老的」：最老的特别慢时空位补不上，11 个文档实跑 0.872 秒（轮询版 0.600 秒）。"]}, "ask": ["构造时就开始查，还是要再调 start？（假设：构造即开始）", "join 阻塞吗、返回什么？isDone 返回什么？（假设：join 阻塞返回长度，isDone 不阻塞返回 bool）", "文档和服务器的对应关系从哪来？有没有副本、要不要去重？（主解每个文档一台；追问 2 多副本）", "失败、超时怎么办？同时能发几个？（主解抛异常、不限；追问 1、2）"], "card": "<p><b>题目<\/b>：Query(服务器号, 文档号) 能查文档长度，只有 join 和 isDone 两个方法，没有实现、没有示例。<\/p><p><b>求<\/b>：所有文档的长度之和。<\/p><p><b>样例（假设）<\/b>：101、102 在服务器 1，201 在服务器 2，长度 10、20、5 -> <b>35<\/b>。每个查询 1 秒，等多久？<\/p><p>左边先像人一样手算一遍，不看代码。<\/p>"}, "code": "# ===== 题目理解 =====\n# 用服务器编号和文档编号构造查询对象，返回所有文档的长度之和。\n# 假设：make_query(server_id, doc_id) 不阻塞，构造时就在后台开始查询；\n# is_done() 不阻塞并返回是否完成，join() 阻塞并返回长度，失败抛 ConnectionError。\n# 假设：join 可以重复调用；主解每个文档只有一个位置，失败异常直接向上传播。\n# 开写前要问清：\n# 1. 构造参数是什么，构造即开始还是需要 start？这里假设构造即开始。\n# 2. join 是否阻塞、返回什么，isDone 是否阻塞、返回什么？这里按上述合同。\n# 3. 文档位置从哪里来，是否有副本、是否去重？主解传 placements，追问 2 去重计数。\n# 4. 失败和超时怎么处理？主解抛出异常，追问 2 换副本，超时见常见追问。\n# 5. 并发数是否有限？主解不限，追问 1 限制为 max_in_flight。\n# 6. 长度和是否溢出？Python 整数不溢出，其他语言应考虑 64 位整数。\n# ===== 样例答案 =====\n# [(1, 101), (1, 102), (2, 201)]，长度分别 10、20、5 -> 35；空列表 -> 0。\n# 每个查询耗时 1 秒时，串行约 3 秒，主解约 1 秒。\n# ===== 核心思路（分步骤）=====\n# 1. 串行版构造一个查询就 join，后一个查询必须等前一个结束才开始。\n# 2. 主解先构造全部查询，让所有请求在后台并发执行。\n# 3. 再依次 join 并累加。等待一个慢查询时，其他查询也在执行，\n#    因此按顺序 join 不会把已经并发的查询变成串行查询。\n# 4. 追问 1 轮询完成的查询，收取结果后立即补位；追问 2 按副本次序分轮重试。\n# ===== 代码结构 =====\n# - 无需建图：输入已经给出文档位置，不存在图上的关系。\n# - brute_total_length(...)：串行基线。\n# - total_length(...)：先发出全部查询，再收取结果。\n# - total_length_bounded(...)：轮询和补位，限制在路上的查询数。\n# - total_length_replicated(...)：每轮并发请求，失败后下一轮换副本。\n# - main：初始化位置和假的异步 API，验证结果、并发、上限及异常。\n# ===== 复杂度 =====\n# N 为文档数，L_i 为第 i 次查询延迟，k 为并发上限，P 为轮询扫描次数。\n# A 为实际副本请求总数，R 为重试轮数，F 为最终失败数。\n# 主解时间 O(N) 为本地操作，因为每个查询构造和 join 各一次；\n# 墙钟时间约 O(N + max(L_i))，因为后台请求重叠；空间 O(N)，因为保存全部查询。\n# 串行本地时间 O(N)、墙钟 O(N + sum(L_i))，空间 O(1)，因为只保留一个查询。\n# 对比：主解用 O(N) 空间把等待从延迟之和降为最大延迟（假设构造开销很小）。\n# ===== 解法对比 =====\n# - 串行：本地 O(N)，空间 O(1) | 优势：简单 | 劣势：等待累加 | 选它：无需并发。\n# - 全量并发：本地 O(N)，空间 O(N) | 优势：等待重叠 | 劣势：连接多 | 选它：规模适中。\n# - 有界轮询：本地 O(N + Pk)，空间 O(min(N,k)) | 优势：限制连接 | 劣势：有轮询成本 | 选它：资源有限。\n\nimport time\n\n\ndef brute_total_length(make_query, placements: list[tuple[int, int]]) -> int:\n    total = 0  # 长度总和 total length\n    for server_id, doc_id in placements:  # 服务器编号 server ID；文档编号 document ID\n        query = make_query(server_id, doc_id)  # 当前查询 current query\n        total += query.join()\n    return total\n\n\ndef total_length(make_query, placements: list[tuple[int, int]]) -> int:\n    queries = []  # 所有已发起查询 started queries\n    for server_id, doc_id in placements:\n        queries.append(make_query(server_id, doc_id))\n    total = 0  # 长度总和 total length\n    for query in queries:\n        total += query.join()\n    return total\n\n\n# ===== Follow-up 1：最多 k 个查询在路上 =====\n# 复杂度：时间 O(N + Pk)，因为每次扫描最多 k 个查询；空间 O(min(N,k))，因为仅存活动查询。\n# 墙钟取决于延迟和调度，至少为 max(max(L_i), sum(L_i)/k)，另有轮询及本地操作开销。\ndef total_length_bounded(make_query, placements: list[tuple[int, int]], max_in_flight: int) -> int:\n    # 🔴 改动1：校验并发上限，避免无法发出查询而永久等待。\n    if max_in_flight < 1:\n        raise ValueError('max_in_flight must be at least 1')\n    # 🔴 改动2：只保存有界活动窗口，避免一次发出全部查询。\n    active_queries = []  # 在路上的查询 in-flight queries\n    next_index = 0  # 下一个待发位置 next placement index\n    total = 0  # 长度总和 total length\n    while next_index < len(placements) or active_queries:\n        while next_index < len(placements) and len(active_queries) < max_in_flight:\n            server_id, doc_id = placements[next_index]\n            active_queries.append(make_query(server_id, doc_id))\n            next_index += 1\n        # 🔴 改动3：轮询谁先完成就收谁，不阻塞等待窗口中的第一个查询。\n        collected = False  # 本轮是否收取结果 whether a result was collected\n        for i in range(len(active_queries)):\n            query = active_queries[i]\n            if query.is_done():\n                total += query.join()\n                active_queries.pop(i)\n                collected = True\n                # 🔴 改动4：收取一个结果立即返回补位，充分利用空闲连接。\n                break\n        # 🔴 改动5：没有完成的查询时短暂休眠，避免忙等。\n        if not collected and active_queries:\n            time.sleep(0.001)\n    return total\n\n\n# ===== Follow-up 2：多副本与故障重试 =====\n# 复杂度：时间 O(N + A + F log F)，因为逐次请求并排序失败编号；\n# 空间 O(N)，因为每轮最多保存每个文档的一个查询及重试状态。\n# 墙钟约为各轮最大延迟之和（相近延迟时约 R × 单次延迟），因为每轮先发完再 join。\ndef total_length_replicated(make_query, doc_servers: dict[int, list[int]]) -> tuple[int, list[int]]:\n    # 🔴 改动1：记录每个文档下一次使用的副本下标，按输入优先顺序重试。\n    pending = [(doc_id, 0) for doc_id in doc_servers]  # 待查文档与副本下标 pending attempts\n    total = 0  # 成功文档长度总和 successful total\n    failed = []  # 所有副本耗尽的文档 exhausted documents\n    while pending:\n        queries = []  # 本轮查询 (document ID, replica index, query)\n        for doc_id, replica_index in pending:\n            servers = doc_servers[doc_id]  # 副本服务器列表 replica servers\n            # 🔴 改动2：没有可用副本时直接记失败，不构造查询。\n            if replica_index == len(servers):\n                failed.append(doc_id)\n            else:\n                query = make_query(servers[replica_index], doc_id)\n                queries.append((doc_id, replica_index, query))\n        pending = []\n        for doc_id, replica_index, query in queries:\n            # 🔴 改动3：API 用 ConnectionError 表示服务器故障，只能捕获该异常来换副本。\n            try:\n                total += query.join()\n            except ConnectionError:\n                pending.append((doc_id, replica_index + 1))\n    # 🔴 改动4：成功后不再重试，文档只算一次，失败编号排序后返回。\n    return total, sorted(failed)\n\n\n# ===== 常见追问 =====\n# 超时：记录每个查询的截止时间，轮询超时后可换副本；没有 cancel 时旧请求仍在后台运行。\n# 对冲请求：同时请求两个副本，采用先完成的成功结果，以额外请求换取更低长尾延迟。\n# 文档很多：流式读取并配合有界窗口，结果边收边加，避免保存所有查询。\n# 同服务器文档很多：若 API 支持批量查询，可按服务器分组减少请求数。\n\nif __name__ == '__main__':\n    # 初始化输入 init input；假 API 仅用于测试，生产代码由调用方传入 make_query。\n    class FakeQuery:\n        def __init__(self, owner, server_id, doc_id):\n            self.owner = owner  # 测试工厂 test factory\n            self.key = (server_id, doc_id)  # 查询位置 query location\n            self.ready_at = time.monotonic() + owner.delays.get(self.key, 0)\n            self.joined = False  # 是否已 join whether joined\n\n        def is_done(self):\n            return time.monotonic() >= self.ready_at\n\n        def join(self):\n            remaining = self.ready_at - time.monotonic()  # 剩余等待 remaining delay\n            if remaining > 0:\n                time.sleep(remaining)\n            if not self.joined:\n                self.joined = True\n                self.owner.in_flight -= 1\n                self.owner.events.append(('join', self.key))\n            if self.key in self.owner.failures:\n                raise ConnectionError('server unavailable')\n            return self.owner.lengths[self.key]\n\n    class FakeFactory:\n        def __init__(self, lengths, delays=None, failures=None):\n            self.lengths = lengths  # 文档长度 document lengths\n            self.delays = delays or {}  # 请求延迟 query delays\n            self.failures = failures or set()  # 故障位置 failed locations\n            self.in_flight = 0  # 当前在路上的查询 current in-flight count\n            self.peak = 0  # 并发峰值 peak count\n            self.events = []  # 发起和收取记录 start/join events\n\n        def __call__(self, server_id, doc_id):\n            self.in_flight += 1\n            self.peak = max(self.peak, self.in_flight)\n            self.events.append(('start', (server_id, doc_id)))\n            return FakeQuery(self, server_id, doc_id)\n\n    # 测试用例 test cases\n    placements = [(1, 101), (1, 102), (2, 201)]\n    lengths = {(1, 101): 10, (1, 102): 20, (2, 201): 5}\n    factory = FakeFactory(lengths)\n    assert brute_total_length(factory, placements) == 35\n    assert factory.peak == 1\n    factory = FakeFactory(lengths)\n    assert total_length(factory, placements) == 35\n    assert factory.peak == 3\n    assert all(event[0] == 'start' for event in factory.events[:3])\n    assert total_length(factory, []) == 0\n    assert brute_total_length(factory, []) == 0\n    for limit in (1, 2, 10):\n        factory = FakeFactory(lengths)\n        assert total_length_bounded(factory, placements, limit) == 35\n        assert factory.peak <= limit\n    assert total_length_bounded(factory, [], 1) == 0\n    try:\n        total_length_bounded(factory, [], 0)\n        raise AssertionError('expected ValueError')\n    except ValueError:\n        pass\n\n    # 首个查询很慢时，第三个查询应在它被 join 前发出，避免队头阻塞。\n    factory = FakeFactory(lengths, {(1, 101): 0.03, (1, 102): 0.001})\n    assert total_length_bounded(factory, placements, 2) == 35\n    assert factory.events.index(('start', (2, 201))) < factory.events.index(('join', (1, 101)))\n    assert factory.peak == 2\n\n    doc_servers = {101: [1, 2], 102: [1], 201: [], 301: [1, 2]}\n    factory = FakeFactory({(2, 101): 10, (1, 102): 20},\n                          failures={(1, 101), (1, 301), (2, 301)})\n    assert total_length_replicated(factory, doc_servers) == (30, [201, 301])\n    assert all(event[0] == 'start' for event in factory.events[:3])\n    assert total_length_replicated(factory, {}) == (0, [])\n    assert total_length_replicated(factory, {9: [], 2: []}) == (0, [2, 9])\n    factory = FakeFactory({(1, 1): 0, (2, 1): 99})\n    assert total_length_replicated(factory, {1: [1, 2]}) == (0, [])\n    assert factory.events == [('start', (1, 1)), ('join', (1, 1))]\n    for solver in (brute_total_length, total_length):\n        factory = FakeFactory({}, failures={(1, 1)})\n        try:\n            solver(factory, [(1, 1)])\n            raise AssertionError('expected ConnectionError')\n        except ConnectionError:\n            pass\n    print('ok')\n"};
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const SRC = D.code, LINES = SRC.split('\n');
+const HLL = pyHL(SRC);
+const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { RED.add(i); if (/^\s*#/.test(l) && i + 1 < LINES.length && LINES[i + 1].trim()) RED.add(i + 1); } });
+
+/* ---------- 静态部分 ---------- */
+$('lead').innerHTML = D.lead;
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+$('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
+$('whyT').textContent = D.why.title;
+$('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('whyB').innerHTML = D.why.boxes.map(b => '<div class="box ' + (b.win ? 'win' : 'lose') + '"><span class="tag">' + esc(b.tag) + '</span><h3>' + b.title + '</h3><ol>' + b.items.map(x => '<li>' + x + '</li>').join('') + '</ol></div>').join('');
+
+/* 规模滑块：rows 的 expr 是参数的 JS 表达式 */
+const S = D.scale;
+$('scT').textContent = S.title;
+$('scI').innerHTML = (S.intro || []).map(p => '<p>' + p + '</p>').join('');
+const fmt = n => n >= 1e12 ? (n / 1e12).toFixed(1) + ' 万亿' : n >= 1e8 ? (n / 1e8).toFixed(1) + ' 亿' : n >= 1e4 ? (n / 1e4).toFixed(1) + ' 万' : (Math.round(n * 10) / 10).toString();
+$('scS').innerHTML = S.params.map(p => '<div class="sl"><label for="sp_' + p.id + '">' + esc(p.label) + '</label><input id="sp_' + p.id + '" type="range" min="' + p.min + '" max="' + p.max + '" step="' + (p.step || (p.log ? 0.1 : 1)) + '" value="' + p.val + '"><span class="big" id="spv_' + p.id + '"></span></div>').join('');
+const exprs = S.groups.map(g => g.rows.map(r => new Function(...S.params.map(p => p.id), 'const lg=x=>Math.max(1,Math.log2(Math.max(1,x)));return (' + r[1] + ');')));
+function scaleDraw() {
+  const vals = S.params.map(p => { const raw = +$('sp_' + p.id).value; let v = p.log ? Math.round(10 ** raw) : raw; if (p.min_of) v = Math.min(v, vals_tmp[p.min_of] ?? v); vals_tmp[p.id] = v; return v; });
+  S.params.forEach((p, i) => $('spv_' + p.id).textContent = fmt(vals[i]));
+  $('scB').innerHTML = S.groups.map((g, gi) => {
+    const v = g.rows.map((r, ri) => Math.max(0, exprs[gi][ri](...vals))); const mx = Math.max(...v, 1e-9);
+    return '<div class="bars"><h3>' + esc(g.title) + '</h3>' + g.rows.map((r, ri) => '<div class="row"><span>' + esc(r[0]) + '</span><div class="bar ' + (r[2] || '') + '" style="width:' + Math.max(1.5, v[ri] / mx * 100) + '%"></div><span class="v">' + fmt(v[ri]) + esc(g.unit || '') + '</span></div>').join('') + '</div>';
+  }).join('');
+}
+const vals_tmp = {};
+S.params.forEach(p => $('sp_' + p.id).oninput = scaleDraw); scaleDraw();
+$('scN').textContent = S.note || '';
+
+$('opT').textContent = D.ops.title;
+$('opI').innerHTML = (D.ops.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('opH').innerHTML = '<tr>' + D.ops.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>';
+$('opR').innerHTML = D.ops.rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + c + '</b>' : D.ops.code_col === i ? '<code>' + esc(c) + '</code>' : D.ops.cost_col === i ? '<span class="big">' + c + '</span>' : c) + '</td>').join('') + '</tr>').join('');
+
+/* 解法对比：解析代码里的「===== 解法对比 =====」注释 */
+{
+  const a = LINES.findIndex(l => /^# =+ 解法对比/.test(l)); const out = [];
+  if (a >= 0) {
+    let cur = null;
+    for (let i = a + 1; i < LINES.length && LINES[i].startsWith('#') && !/^# =+/.test(LINES[i]); i++) {
+      const l = LINES[i].replace(/^#\s?/, '');
+      if (/^- /.test(l)) { cur = l.slice(2); out.push(cur); } else if (cur !== null) out[out.length - 1] += ' ' + l.trim();
+    }
+  }
+  const KW = /(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/g;
+  let prevTS = null;
+  const rows = out.map(t => {
+    const ci = t.search(/[：:]/); const name = ci >= 0 ? t.slice(0, ci) : t; const body = ci >= 0 ? t.slice(ci + 1) : '';
+    const fk = body.search(/(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/);
+    const head = (fk >= 0 ? body.slice(0, fk) : body).replace(/[|；;。，,\s]+$/, '');
+    const parts = {}; let m; const re = new RegExp(KW.source, 'g'); const idx = [];
+    while ((m = re.exec(body))) idx.push([m.index, m[1], m.index + m[0].length]);
+    idx.forEach(([i, k, j], n) => { const v = body.slice(j, n + 1 < idx.length ? idx[n + 1][0] : body.length).replace(/[|；;。，,\s]+$/, '').trim(); const key = k === '优势' ? 'a' : k === '劣势' ? 'd' : 'w'; parts[key] = parts[key] ? parts[key] + '；' + v : v; });
+    const spm = head.match(/(额外|辅助)?空间/); const sp = spm ? spm.index : -1;   // 「额外空间」整个算空间列的标签，别把「额外」留在时间列
+    let tm = (sp >= 0 ? head.slice(0, sp) : head).replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim();
+    let spc = sp >= 0 ? head.slice(sp + spm[0].length).replace(/^[\s：:]+/, '').trim() : '';
+    const both = head.match(/时间\s*[\/、和]\s*空间(?:均为|都是|均)?\s*(O\([^)]*\))/);   // 「初始化时间/空间 O(S)，抽样 O(1)」：两列共用 O(S)
+    if (both) { tm = head.replace(both[0], " " + both[1]).replace(/\s+/g, " ").replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim(); spc = both[1]; }
+    if (/^\s*(同样|相同)\s*(时间|复杂度)\s*[、和\/]?\s*(空间)?\s*$/.test(head) && prevTS) { tm = prevTS[0]; spc = prevTS[1]; }   // 「同样时间、空间」：沿用上一行的两列，别把「同样时间、」留在时间列、空间列空着
+    prevTS = [tm, spc];
+    if (!parts.w && parts.d) { let k = parts.d.search(/\s*\|\s*/); if (k < 0) k = parts.d.search(/[；;，,]\s*(?=适合|适用|选用)/); if (k >= 0) { parts.w = parts.d.slice(k).replace(/^[\s|；;，,]+/, ''); parts.d = parts.d.slice(0, k).trim(); } }
+    if (!parts.w && parts.a) { const k = parts.a.search(/[；;]\s*(?=适合|适用)/); if (k >= 0) { parts.w = parts.a.slice(k + 1).trim(); parts.a = parts.a.slice(0, k).trim(); } }
+    parts.w = (parts.w || '').replace(/^(适合|适用|选用)(?:于|在)?[：:]?\s*/, '')   // 「适用于…」要连「于」一起去掉.replace(/[|。\s]+$/, '');
+    return [name, tm, spc, parts.a || '', parts.d || '', parts.w || ''];
+  });
+  $('cmpR').innerHTML = rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + esc(c) + '</b>' : i < 3 ? '<span class="big">' + esc(c) + '</span>' : esc(c)) + '</td>').join('') + '</tr>').join('');
+  $('cmpN').innerHTML = D.cmp_note || '';
+}
+
+$('extra').innerHTML = (D.extra || []).map((x, i) => '<section class="band" id="' + x.id + '"' + (i % 2 ? '' : ' style="background:var(--skyp)"') + '><div class="wrap"><h2>' + esc(x.title) + '</h2><div class="extra">' + x.html + '</div></div></section>').join('');
+$('umlB').innerHTML = D.uml.map((u, i) => '<div><h3>' + esc(u.title) + '</h3><div class="mermaid" id="m' + i + '">' + esc(u.src) + '</div></div>').join('');
+$('full').innerHTML = HLL.map((h, i) => RED.has(i) ? '<span class="red">' + h + '\n</span>' : h + '\n').join('');
+const copyTo = (id, text, label) => { $(id).onclick = async () => { try { await navigator.clipboard.writeText(text); $(id).textContent = '已复制'; setTimeout(() => $(id).textContent = label, 1500); } catch (e) { $(id).textContent = '复制失败，请手动选中'; } }; };
+copyTo('copy', SRC, '复制代码'); copyTo('copymd', '```python\n' + SRC + '\n```\n', '复制 Markdown');
+
+/* ---------- 代码面板：显示当前行所在的顶层函数/类 ---------- */
+const blocks = [];
+for (let i = 0; i < LINES.length; i++) {
+  if (/^(def |class |async def |@)/.test(LINES[i]) && !(i > 0 && /^@/.test(LINES[i - 1]))) {
+    let j = i + 1; while (j < LINES.length && (LINES[j] === '' || /^\s/.test(LINES[j]) || /^@/.test(LINES[j - 1]) && /^(def|class)/.test(LINES[j]))) j++;
+    while (j > i + 1 && LINES[j - 1] === '') j--;
+    blocks.push([i, j]);
+  }
+}
+let shown = null;
+function showCode(line) {
+  const idx = line - 1; let b = blocks.find(([s, e]) => idx >= s && idx < e);
+  if (!b) b = [Math.max(0, idx - 12), Math.min(LINES.length, idx + 13)];
+  const key = b.join(',');
+  if (shown !== key) {
+    shown = key;
+    $('code').innerHTML = LINES.slice(b[0], b[1]).map((l, k) => {
+      const n = b[0] + k; const body = HLL[n];
+      return '<span class="ln' + (RED.has(n) ? ' red' : '') + '" data-n="' + (n + 1) + '">' + (body || ' ') + '</span>';
+    }).join('');
+    const hd = LINES.slice(b[0], b[1]).find(l => /^(?:async )?(?:def|class) /.test(l)) || ''; const m = hd.match(/^(?:async )?(?:def|class) (\w+)/); $('fn').textContent = m ? (hd.startsWith('class') ? 'class ' : 'def ') + m[1] + '  ·  第 ' + (b[0] + 1) + '–' + b[1] + ' 行' : '第 ' + (b[0] + 1) + '–' + b[1] + ' 行';
+  }
+  document.querySelectorAll('.codep .ln').forEach(el => el.classList.toggle('hl', +el.dataset.n === line));
+  const hl = document.querySelector('.codep .ln.hl'); if (hl) { const pre = $('code'); pre.scrollTop = Math.max(0, hl.offsetTop - pre.clientHeight / 2); }
+}
+
+/* ---------- 视图渲染器 ---------- */
+const cls = (v, k) => (v.marks && v.marks[k]) || '';
+const hasHi = (v, k) => (v.hi || []).some(h => String(h) === String(k));
+const R = {
+  array(v) {
+    const ptr = {}; for (const [n, i] of Object.entries(v.ptrs || {})) { if (Array.isArray(i)) (ptr[n] = ptr[n] || []).push(...i); else if (i !== null && i !== undefined) (ptr[i] = ptr[i] || []).push(n); }
+    return '<div class="arr">' + v.items.map((x, i) => '<div class="c ' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '"><span class="i">' + esc(v.labels ? v.labels[i] : i) + '</span><div class="v">' + esc(x) + '</div><span class="p">' + esc((ptr[i] || []).join(' ')) + '</span></div>').join('') + (v.items.length ? '' : '<span class="note">空</span>') + '</div>';
+  },
+  grid(v) {
+    const rl = v.rowlab, cl = v.collab;
+    return '<div class="scroll"><table class="grid">' + (cl ? '<tr>' + (rl ? '<th></th>' : '') + cl.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + v.cells.map((row, r) => '<tr>' + (rl ? '<th>' + esc(rl[r]) + '</th>' : '') + row.map((x, c) => '<td><div class="' + cls(v, r + ',' + c) + (hasHi(v, r + ',' + c) ? ' hi' : '') + '">' + esc(x) + '</div></td>').join('') + '</tr>').join('') + '</table></div>';
+  },
+  list(v) {
+    return '<div class="lst' + (v.vertical ? ' vert' : '') + '">' + (v.items.length ? v.items.map((x, i) => '<span class="' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '">' + esc(x) + '</span>').join('') : '<span class="dim">空</span>') + '</div>';
+  },
+  kv(v) {
+    return '<div class="scroll"><table class="kv">' + (v.cols ? '<tr>' + v.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + (v.rows.length ? v.rows.map(r => '<tr class="' + cls(v, r[0]) + (hasHi(v, r[0]) ? ' cur' : '') + '">' + r.map(c => '<td>' + esc(c) + '</td>').join('') + '</tr>').join('') : '<tr><td class="note">空</td></tr>') + '</table></div>';
+  },
+  intervals(v) {
+    const lo = v.lo, hi = v.hi_x, span = Math.max(1e-9, hi - lo), x = t => (t - lo) / span * 100;
+    const rows = {}; v.bars.forEach(b => (rows[b.row ?? b.label] = rows[b.row ?? b.label] || []).push(b));
+    return '<div class="ivs">' + Object.entries(rows).map(([r, bs]) => '<div class="row"><span>' + esc(r) + '</span><div class="lane">' + bs.map(b => '<div class="b ' + (b.cls || '') + '" style="left:' + x(b.s) + '%;width:' + Math.max(1, x(b.e) - x(b.s)) + '%" title="' + esc(b.s + '–' + b.e) + '">' + esc(b.text ?? (b.s + '–' + b.e)) + '</div>').join('') + (v.cursor !== undefined && v.cursor !== null ? '<div class="cursor" style="left:' + x(v.cursor) + '%"></div>' : '') + '</div></div>').join('') + '<div class="axis"><span>' + esc(lo) + '</span><span>' + esc(hi) + '</span></div></div>';
+  },
+  text(v) { return '<div class="txt">' + v.html + '</div>'; },
+  heap(v) { return svgTree(v.items.map((it, i) => ({id: i, label: Array.isArray(it) ? it[0] : it, sub: Array.isArray(it) ? it[1] : '', parent: i ? (i - 1) >> 1 : null})), v, true); },
+  tree(v) { return svgTree(v.nodes, v, false); },
+  graph(v) {
+    const W = 460, H = v.height || 300, n = v.nodes.length, P = {};
+    v.nodes.forEach((nd, i) => { const a = 2 * Math.PI * i / Math.max(1, n) - Math.PI / 2; P[nd.id] = [(nd.x ?? (.5 + .4 * Math.cos(a))) * (W - 70) + 35, (nd.y ?? (.5 + .4 * Math.sin(a))) * (H - 70) + 35]; });
+    let s = '<defs><marker id="ar" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--mute)"/></marker><marker id="arh" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--coral)"/></marker></defs>';
+    for (const e of v.edges) {
+      const [a, b] = [P[e.a], P[e.b]]; if (!a || !b) continue; const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1, r = 22;
+      const x1 = a[0] + dx / L * r, y1 = a[1] + dy / L * r, x2 = b[0] - dx / L * r, y2 = b[1] - dy / L * r;
+      const col = e.cls === 'hi' || e.cls === 'cur' ? 'var(--coral)' : e.cls === 'ok' ? 'var(--good)' : e.cls === 'dim' ? 'var(--line)' : e.cls === 'bad' ? 'var(--coral)' : 'var(--mute)';
+      s += '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" stroke="' + col + '" stroke-width="' + (e.cls && e.cls !== 'dim' ? 4 : 2) + '"' + (e.cls === 'bad' ? ' stroke-dasharray="6 5"' : '') + (v.directed ? ' marker-end="url(#' + (e.cls === 'hi' || e.cls === 'cur' ? 'arh' : 'ar') + ')"' : '') + '/>';
+      if (e.label !== undefined && e.label !== '') s += '<text x="' + ((x1 + x2) / 2 + 4) + '" y="' + ((y1 + y2) / 2 - 4) + '" font-size="12" fill="var(--ink)">' + esc(e.label) + '</text>';
+    }
+    for (const nd of v.nodes) s += node(P[nd.id][0], P[nd.id][1], nd.label ?? nd.id, nd.sub, cls(v, nd.id), hasHi(v, nd.id), 22);
+    return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="图">' + s + '</svg>';
+  },
+};
+function node(x, y, label, sub, c, h, r) {
+  const fill = {cur: 'var(--sun)', ok: 'var(--good)', bad: 'var(--coral)', done: 'var(--sky)', sel: '#a78bfa', dim: 'var(--card)'}[c] || 'var(--card)';
+  const ink = c === 'done' || c === 'ok' || c === 'bad' ? '#fff' : c === 'cur' || c === 'sel' ? '#14142b' : 'var(--ink)';
+  let s = '<circle cx="' + x + '" cy="' + y + '" r="' + r + '" fill="' + fill + '" stroke="' + (h ? 'var(--coral)' : 'var(--line)') + '" stroke-width="' + (h ? 5 : 2) + '"' + (c === 'dim' ? ' opacity=".45"' : '') + '/>';
+  s += '<text x="' + x + '" y="' + (y + (sub !== undefined && sub !== '' ? -2 : 5)) + '" text-anchor="middle" font-size="' + (String(label).length > 4 ? 11 : 15) + '" font-weight="600" fill="' + ink + '">' + esc(String(label).slice(0, 9)) + '</text>';
+  if (sub !== undefined && sub !== '') s += '<text x="' + x + '" y="' + (y + 13) + '" text-anchor="middle" font-size="10" fill="' + ink + '">' + esc(String(sub).slice(0, 10)) + '</text>';
+  return s;
+}
+function svgTree(nodes, v, isHeap) {
+  if (!nodes.length) return '<p class="note">空</p>';
+  const kids = {}, byId = {}; let root = null;
+  nodes.forEach(n => { byId[n.id] = n; if (n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))) root = root ?? n.id; else (kids[n.parent] = kids[n.parent] || []).push(n.id); });
+  const roots = nodes.filter(n => n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))).map(n => n.id);
+  const pos = {}; let leaf = 0, maxd = 0;
+  const lay = (id, d) => { maxd = Math.max(maxd, d); const ks = kids[id] || []; if (!ks.length) { pos[id] = [leaf++, d]; return; } ks.forEach(k => lay(k, d + 1)); pos[id] = [(pos[ks[0]][0] + pos[ks[ks.length - 1]][0]) / 2, d]; };
+  roots.forEach(r => lay(r, 0));
+  const W = 460, rowH = 74, H = (maxd + 1) * rowH + 30, r = 24, X = i => (i + .5) / Math.max(1, leaf) * W, Y = d => 40 + d * rowH;
+  let s = '';
+  nodes.forEach(n => { if (pos[n.parent] && pos[n.id]) s += '<line x1="' + X(pos[n.parent][0]) + '" y1="' + Y(pos[n.parent][1]) + '" x2="' + X(pos[n.id][0]) + '" y2="' + Y(pos[n.id][1]) + '" stroke="var(--line)" stroke-width="3"/>'; });
+  nodes.forEach(n => { const [i, d] = pos[n.id]; s += node(X(i), Y(d), n.label ?? n.id, n.sub, cls(v, n.id), hasHi(v, n.id), r); if (isHeap) s += '<text x="' + (X(i) + r + 2) + '" y="' + (Y(d) - r + 4) + '" font-size="10" fill="var(--mute)">[' + n.id + ']</text>'; });
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="树">' + s + '</svg>';
+}
+
+/* ---------- 先把题目读懂：白话 + 样例输入输出图 + 易读错的规则 + 先问清 ---------- */
+const U = D.understand;
+const drawViews = vs => Object.entries(vs || {}).map(([lab, v]) => '<div class="lab">' + esc(lab) + '</div><div class="vw">' + (typeof v === 'string' ? '<p>' + v + '</p>' : R[v.type](v)) + '</div>').join('');
+if (U) {
+  let h = '<h2>先把题目读懂</h2>' + (U.plain || []).map(p => '<p>' + p + '</p>').join('');
+  (U.examples || []).forEach(ex => {
+    h += '<h3>' + esc(ex.name || '样例') + '</h3><div class="io"><div class="side"><h4>输入</h4>' + drawViews(ex.input) + '</div><div class="arrow" aria-hidden="true">→</div><div class="side"><h4>输出</h4>' + drawViews(ex.output) + '</div></div>' + (ex.why ? '<div class="why">' + ex.why + '</div>' : '');
+  });
+  const I = U.idea || {}; const ol = xs => '<ol>' + xs.map(x => '<li>' + x + '</li>').join('') + '</ol>';
+  if (I.signals || I.derive) h += '<h3>怎么想到这个算法</h3>' + (I.signals ? '<p><b>题目里的信号：</b></p>' + ol(I.signals) : '') + (I.derive ? '<p><b>从手算一步步推到算法：</b></p>' + ol(I.derive) : '');
+  if (I.why) h += '<h3>为什么这个算法能解这道题</h3>' + ol(I.why);
+  if (I.not) h += '<h3>直觉做法为什么不行</h3>' + ol(I.not);
+  if (U.rules && U.rules.length) h += '<h3>容易读错的规则</h3><table class="rules">' + U.rules.map(r => '<tr><td>' + r.rule + '</td><td>' + (r.eg || '') + '</td></tr>').join('') + '</table>';
+  if (U.ask && U.ask.length) h += '<h3>开写前先问清</h3><ol>' + U.ask.map(a => '<li>' + a + '</li>').join('') + '</ol>';
+  h += '<p class="note">下面第一个动画「' + esc((D.scenes.find(s => s.kind === 'read') || {}).name || '读题') + '」不跑代码，像人一样把样例手算一遍；后面的动画才跑真实代码。</p>';
+  $('und').innerHTML = h; $('und').hidden = false;
+  $('card').innerHTML = U.card || ((U.plain || []).map(p => '<p>' + p + '</p>').join(''));
+}
+
+/* ---------- 动画 ---------- */
+let SC = 0, step = -1, timer = null;
+$('scenes').innerHTML = D.scenes.length > 1 ? D.scenes.map((s, i) => '<button data-i="' + i + '" aria-pressed="' + (i === 0) + '">' + esc(s.name) + '</button>').join('') : '';
+$('scenes').onclick = e => { const b = e.target.closest('button'); if (!b) return; stop(); SC = +b.dataset.i; step = -1; document.querySelectorAll('#scenes button').forEach(x => x.setAttribute('aria-pressed', x === b)); build(); render(); };
+function build() {
+  const sc = D.scenes[SC];
+  $('views').className = 'views' + (sc.panels.length > 1 && sc.panels.every(p => !p.wide) && sc.panels.length % 2 === 0 ? ' two-col' : '');
+  $('views').innerHTML = sc.panels.map(p => '<div class="panel' + (p.wide ? ' wide' : '') + '"><h3>' + esc(p.title) + '</h3><div class="vw" id="v_' + p.id + '"></div>' + (p.note ? '<div class="note">' + esc(p.note) + '</div>' : '') + '</div>').join('');
+  shown = null;
+}
+function render() {
+  const sc = D.scenes[SC], F = sc.frames, st = step < 0 ? sc.start || F[0] : F[step];
+  for (const p of sc.panels) { const v = st.views[p.id]; $('v_' + p.id).innerHTML = v ? R[v.type || p.type](v) : '<p class="note">（这一步没用到）</p>'; }
+  const rd = sc.kind === 'read';
+  $('code').hidden = rd; $('card').hidden = !rd; $('codeT').textContent = rd ? '题目卡（读题，不跑代码）' : '正在执行哪一行';
+  if (rd) { $('fn').textContent = '照题意手算样例'; shown = null; } else showCode(st.line);
+  $('say').innerHTML = step < 0 ? (sc.intro || '点「下一步」开始。') : st.say;
+  $('stats').innerHTML = Object.entries(st.stats || {}).map(([k, v]) => '<span>' + esc(k) + ' <b>' + esc(v) + '</b></span>').join('');
+  $('bar').style.width = ((step + 1) / F.length * 100) + '%';
+}
+const go = d => { step = Math.max(-1, Math.min(D.scenes[SC].frames.length - 1, step + d)); render(); if (step === D.scenes[SC].frames.length - 1) stop(); };
+const stop = () => { clearInterval(timer); timer = null; $('play').textContent = '自动播放'; };
+$('next').onclick = () => go(1); $('prev').onclick = () => go(-1);
+$('reset').onclick = () => { stop(); step = -1; render(); };
+$('play').onclick = () => { if (timer) return stop(); if (step === D.scenes[SC].frames.length - 1) step = -1; $('play').textContent = '暂停'; timer = setInterval(() => go(1), +$('speed').value); };
+$('speed').onchange = () => { if (timer) { stop(); $('play').click(); } };
+document.addEventListener('keydown', e => { if (e.target.closest('input,select')) return; if (e.key === 'ArrowRight') go(1); if (e.key === 'ArrowLeft') go(-1); });
+build(); render();
+window.__viz = {scenes: D.scenes.length, frames: D.scenes.map(s => s.frames.length), go, pick: i => $('scenes').querySelectorAll('button')[i]?.click()};
+
+try { mermaid.initialize({startOnLoad: false, theme: matchMedia('(prefers-color-scheme: dark)').matches || document.documentElement.dataset.theme === 'dark' ? 'dark' : 'default'}); mermaid.run({nodes: document.querySelectorAll('.mermaid')}); } catch (e) {}
+}
+</script>
+</body>
+</html>

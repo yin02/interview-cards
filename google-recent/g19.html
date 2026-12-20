@@ -1,0 +1,532 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 19 题 · 跳数受限网络的最少新增连接</title>
+<meta name="claude:search" content="一个讲解跳数受限网络最少新增连接（Minimum New Connections for a Hop-Limited Network，ttl=1 求完全图缺边，不限 ttl 类似 LC 1319 / LC 323 连通块）的交互动画页：看边怎么归一化成 (min,max) 放进集合去重、自环怎么跳过、答案为什么是完全图边数减去已有边数；再看 follow-up 里并查集怎么按大小合并、路径减半、数连通块。页面对比邻接矩阵、集合计数、DFS/BFS、并查集的时间空间，有规模滑块、操作代价表、流程图和类图、完整 Python 代码。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=ZCOOL+KuaiLe&family=Noto+Sans+SC:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0e1020);--ink:light-dark(#14142b,#f1f1fa);--mute:light-dark(#5b5b78,#a9a9c4);
+--sky:light-dark(#2b6fff,#4d86ff);--skyp:light-dark(#e8efff,#161c3a);--coral:light-dark(#ff4f6d,#ff6b85);--sun:#ffc93c;
+--card:light-dark(#f6f7fb,#171a30);--line:light-dark(#dcdff0,#2a2e4c);--good:light-dark(#0f9d6b,#34d399);--code:light-dark(#0f1226,#0a0c1a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Noto Sans SC",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"ZCOOL KuaiLe","Noto Sans SC",sans-serif;font-weight:400;line-height:1.1;margin:0 0 .4em}
+h1{font-size:clamp(32px,5vw,50px)}h2{font-size:clamp(26px,3.4vw,38px)}h3{font-size:22px}
+p{margin:.3em 0 .8em;max-width:70ch}
+.band{padding-block:clamp(28px,4vw,60px);padding-inline:max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.hero{background:var(--sky);color:#fff}
+.hero p{color:#eaf0ff;font-size:17px}
+.hero b{color:var(--sun)}
+pre,.scroll{overflow-x:auto}
+code,pre{font-family:"JetBrains Mono",ui-monospace,monospace}
+nav.scroll{display:flex;gap:8px;flex-wrap:nowrap;margin-top:14px}
+nav.scroll a{flex:none;color:#fff;background:rgba(255,255,255,.16);padding:8px 14px;border-radius:999px;text-decoration:none;font-size:14px}
+/* stage */
+.stage{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.25fr) minmax(0,1.15fr);gap:14px;margin-top:18px}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.codep{grid-column:1/-1}}
+@media(max-width:640px){.stage{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.panel h3{font-size:19px;margin-bottom:8px}
+.tree div{display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:8px;font-size:14px;transition:background .25s}
+.tree .sz{margin-left:auto;font:600 13px "JetBrains Mono",monospace;padding:1px 7px;border-radius:999px;background:var(--card)}
+.tree .cur{background:var(--sun);color:#14142b}
+.tree .inheap .sz{background:var(--sky);color:#fff}
+.tree .gone{opacity:.45;text-decoration:line-through}
+.tree .queued{outline:2px dashed var(--sky)}
+.q{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;min-height:30px}
+.q span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:2px 8px}
+.qlab{font-size:13px;color:var(--mute);margin-top:10px}
+svg text{font-family:"JetBrains Mono",monospace}
+#heap{width:100%;height:300px;display:block}
+.incoming{display:flex;align-items:center;gap:10px;min-height:46px;font-size:15px}
+.chip{font:600 14px "JetBrains Mono",monospace;padding:6px 12px;border-radius:12px;background:var(--coral);color:#fff}
+.chip.ok{background:var(--good)}.chip.no{background:var(--mute)}
+.codep pre{margin:0;background:var(--code);color:#dfe3ff;border-radius:12px;padding:10px 0;font-size:12.5px;line-height:1.55;max-height:430px}
+.codep .ln{display:block;padding:0 12px;white-space:pre}
+.codep .ln.hl{background:rgba(255,201,60,.28);box-shadow:inset 4px 0 0 var(--sun)}
+.codep .cm{color:#8f97c9}
+.say{grid-column:1/-1;display:grid;grid-template-columns:auto minmax(0,1fr);gap:14px;align-items:center}
+.bubble{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px 18px;font-size:17px;position:relative;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.bubble:before{content:"";position:absolute;left:-12px;top:22px;border:8px solid transparent;border-right:12px solid var(--bg)}
+.ctl{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button,select{font:600 16px "Noto Sans SC",sans-serif;min-height:44px;padding:0 18px;border-radius:12px;border:0;background:#fff;color:#14142b;cursor:pointer}
+button.main{background:var(--sun)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--sun);outline-offset:2px}
+.stats{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}
+.stats span{background:rgba(255,255,255,.16);padding:6px 12px;border-radius:10px;font-size:14px}
+.stats b{font:600 16px "JetBrains Mono",monospace;color:var(--sun)}
+.prog{flex:1 1 160px;height:8px;background:rgba(255,255,255,.25);border-radius:9px;overflow:hidden}
+.prog i{display:block;height:100%;background:var(--sun);width:0}
+/* sections */
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}
+@media(max-width:760px){.two{grid-template-columns:minmax(0,1fr)}}
+.box{background:var(--card);border-radius:18px;padding:18px}
+.box.win{box-shadow:inset 0 0 0 3px var(--good)}
+.box.lose{box-shadow:inset 0 0 0 3px var(--coral)}
+.tag{display:inline-block;font-size:13px;font-weight:800;padding:2px 10px;border-radius:999px;color:#fff;background:var(--good);margin-bottom:8px}
+.box.lose .tag{background:var(--coral)}
+ol,ul{padding-left:1.3em;margin:.3em 0}li{margin:.25em 0}
+.bars .row{display:grid;grid-template-columns:7.5em minmax(0,1fr) 9em;gap:10px;align-items:center;margin:8px 0;font-size:15px}
+.bars .bar{height:22px;border-radius:7px;background:var(--sky);transition:width .3s}
+.bars .bar.c{background:var(--coral)}.bars .bar.g{background:var(--good)}
+.bars .v{font:13px "JetBrains Mono",monospace;color:var(--mute);text-align:right}
+.sl{display:grid;grid-template-columns:7.5em minmax(0,1fr) 6em;gap:10px;align-items:center;margin:10px 0}
+input[type=range]{width:100%;accent-color:var(--sky);height:32px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:800}
+td code{font-size:13px;background:var(--card);padding:1px 6px;border-radius:6px}
+.big{font:600 15px "JetBrains Mono",monospace;color:var(--sky)}
+.mermaid{background:var(--card);border-radius:18px;padding:14px;overflow-x:auto}
+.full pre{background:var(--code);color:#dfe3ff;border-radius:14px;padding:16px;font-size:13px;line-height:1.55;max-height:640px}
+.copy{float:right;margin-bottom:8px}
+.note{font-size:13px;color:var(--mute)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:800}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* Python 高亮配色（深色代码底，两种主题都用同一套） */
+pre .kw{color:#c792ea}pre .bi{color:#82aaff}pre .fn{color:#ffcb6b;font-weight:600}pre .ca{color:#89ddff}
+pre .st{color:#c3e88d}pre .nu{color:#f78c6c}pre .dc{color:#f07178}pre .cm{color:#8f97c9;font-style:italic}
+pre .red{display:block;background:rgba(255,80,80,.16);box-shadow:inset 3px 0 #ff5a5a}
+code,pre{font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0}
+.copyrow{display:flex;gap:8px;margin:0 0 10px}
+
+/* ---- 通用视图 ---- */
+.stage{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr)}}
+.views{display:grid;gap:14px;align-content:start}
+.views.two-col{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+@media(max-width:640px){.views.two-col{grid-template-columns:minmax(0,1fr)}}
+.panel.wide{grid-column:1/-1}
+.panel .note{margin-top:6px}
+.vw svg{width:100%;display:block}
+.arr{display:flex;flex-wrap:wrap;gap:6px 4px}
+.arr .c{display:flex;flex-direction:column;align-items:center;min-width:42px}
+.arr .v{min-width:42px;min-height:40px;padding:0 8px;display:grid;place-items:center;border-radius:10px;background:var(--card);border:2px solid var(--line);font:600 15px "JetBrains Mono",monospace;transition:background .2s}
+.arr .i{font:11px "JetBrains Mono",monospace;color:var(--mute)}
+.arr .p{font:600 11px "Noto Sans SC",sans-serif;color:var(--coral);min-height:15px;text-align:center;line-height:1.2}
+.grid{border-collapse:separate;border-spacing:4px;width:auto}
+.grid td,.grid th{padding:0;border:0;text-align:center;font:600 14px "JetBrains Mono",monospace}
+.grid td>div{min-width:38px;height:38px;padding:0 4px;display:grid;place-items:center;border-radius:9px;background:var(--card);border:2px solid var(--line);transition:background .2s}
+.grid th{font:11px "JetBrains Mono",monospace;color:var(--mute);font-weight:400;padding:0 4px}
+.kv{width:100%;font-size:14px}
+.kv td,.kv th{padding:6px 8px}
+.kv td:first-child{font:600 13px "JetBrains Mono",monospace}
+.kv tr.cur td{background:var(--sun);color:#14142b}
+.kv tr.ok td{background:color-mix(in srgb,var(--good) 22%,transparent)}
+.kv tr.bad td{background:color-mix(in srgb,var(--coral) 22%,transparent)}
+.kv tr.dim td{opacity:.45}
+.lst{display:flex;flex-wrap:wrap;gap:6px;min-height:30px}
+.lst span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:3px 9px;border:2px solid transparent}
+.lst.vert{flex-direction:column;align-items:stretch}
+.ivs .row{display:grid;grid-template-columns:6.5em minmax(0,1fr);gap:8px;align-items:center;margin:5px 0;font-size:13px}
+.ivs .lane{position:relative;height:24px;background:var(--card);border-radius:7px}
+.ivs .b{position:absolute;top:2px;bottom:2px;border-radius:6px;background:var(--sky);color:#fff;font:600 11px "JetBrains Mono",monospace;display:grid;place-items:center;overflow:hidden;white-space:nowrap}
+.ivs .cursor{position:absolute;top:-4px;bottom:-4px;width:3px;background:var(--coral);border-radius:2px}
+.ivs .axis{display:flex;justify-content:space-between;font:11px "JetBrains Mono",monospace;color:var(--mute);margin-left:calc(6.5em + 8px)}
+.txt{font-size:15px}
+/* 标记颜色 */
+.cur{--mk:var(--sun)}.ok{--mk:var(--good)}.bad{--mk:var(--coral)}.done{--mk:var(--sky)}.sel{--mk:#a78bfa}
+.arr .cur .v,.arr .ok .v,.arr .bad .v,.arr .done .v,.arr .sel .v,.grid td>div.cur,.grid td>div.ok,.grid td>div.bad,.grid td>div.done,.grid td>div.sel,.lst span.cur,.lst span.ok,.lst span.bad,.lst span.done,.lst span.sel{background:var(--mk);border-color:var(--mk);color:#14142b}
+.arr .done .v,.grid td>div.done,.lst span.done,.ivs .b.done{color:#fff}
+.arr .hi .v,.grid td>div.hi,.lst span.hi{border-color:var(--coral);box-shadow:0 0 0 3px color-mix(in srgb,var(--coral) 35%,transparent)}
+.arr .dim,.grid td>div.dim,.lst span.dim{opacity:.4}
+.ivs .b.ok{background:var(--good)}.ivs .b.bad{background:var(--coral)}.ivs .b.cur{background:var(--sun);color:#14142b}.ivs .b.dim{opacity:.35}.ivs .b.sel{background:#a78bfa}
+.scenes{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.scenes button{background:rgba(255,255,255,.16);color:#fff}
+.scenes button[aria-pressed=true]{background:#fff;color:#14142b}
+.fnname{font:600 12px "JetBrains Mono",monospace;color:var(--mute);margin:-4px 0 6px}
+.extra{max-width:900px}
+.codep pre{position:relative}
+.und{background:var(--bg);color:var(--ink);border-radius:22px;padding:18px 20px;margin:16px 0 18px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.und h2{margin:0 0 8px;font-size:22px}.und h3{margin:16px 0 8px;font-size:17px}
+.und p,.und li{color:var(--ink);font-size:15.5px;line-height:1.7}.und p{margin:4px 0}
+.und .io{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:12px;align-items:center;margin:8px 0}
+.und .io .side{background:var(--card);border-radius:14px;padding:10px 12px;min-width:0}
+.und .io .side h4{margin:0 0 6px;font-size:13px;color:var(--mute);letter-spacing:.04em}
+.und .io .arrow{font-size:28px;font-weight:700;color:var(--sky)}
+.und .io .lab{font-size:12.5px;color:var(--mute);margin:6px 0 2px}
+.und .why{background:color-mix(in srgb,var(--sun) 22%,transparent);border-radius:12px;padding:8px 12px;margin:6px 0 4px}
+.und table.rules{width:100%;border-collapse:collapse;font-size:14.5px}.und table.rules td{border-top:1px solid var(--line);padding:7px 6px;vertical-align:top}
+.und table.rules td:first-child{width:46%;font-weight:600}
+@media(max-width:640px){.und .io{grid-template-columns:minmax(0,1fr)}.und .io .arrow{transform:rotate(90deg);justify-self:center}.und table.rules td{display:block;width:auto!important}}
+.codep .card{background:var(--bg);color:var(--ink);border-radius:12px;padding:12px 14px;font-size:14px;line-height:1.7;max-height:430px;overflow:auto}
+.codep .card p{margin:4px 0;color:var(--ink)}
+.und b,.codep .card b{color:var(--ink);background:color-mix(in srgb,var(--sun) 45%,transparent);padding:0 3px;border-radius:4px}
+td code{overflow-wrap:anywhere;word-break:break-all}
+.kv tr.sel td{background:color-mix(in srgb,#a78bfa 30%,transparent)}
+.kv tr.done td{background:color-mix(in srgb,var(--sky) 25%,transparent)}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<section class="band hero" id="top">
+<div class="wrap">
+<h1 id="h1">第 19 题 · 跳数受限网络的最少新增连接</h1>
+<p id="lead"></p>
+<div class="und" id="und" hidden></div>
+<nav class="scroll" id="nav"></nav>
+<div class="scenes" id="scenes"></div>
+<div class="stage" id="stage">
+  <div class="views" id="views"></div>
+  <div class="panel codep">
+    <h3 id="codeT">正在执行哪一行</h3>
+    <div class="fnname" id="fn"></div>
+    <pre id="code"></pre>
+    <div class="card" id="card" hidden></div>
+  </div>
+  <div class="say">
+    <svg width="74" height="84" viewBox="0 0 74 84" aria-hidden="true">
+      <ellipse cx="37" cy="80" rx="22" ry="4" fill="rgba(0,0,0,.18)"/>
+      <path d="M14 70 Q37 46 60 70 Z" fill="#ff4f6d"/>
+      <circle cx="37" cy="36" r="24" fill="#ffe1cf"/>
+      <path d="M13 34 Q14 10 37 9 Q61 10 61 34 Q52 22 37 24 Q22 22 13 34Z" fill="#2a2350"/>
+      <path d="M24 8 L30 0 L37 7 L44 0 L50 8 Z" fill="#ffc93c"/>
+      <circle cx="28" cy="38" r="4.5" fill="#2a2350"/><circle cx="46" cy="38" r="4.5" fill="#2a2350"/>
+      <circle cx="29.5" cy="36.5" r="1.6" fill="#fff"/><circle cx="47.5" cy="36.5" r="1.6" fill="#fff"/>
+      <ellipse cx="22" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/><ellipse cx="52" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/>
+      <path d="M32 48 Q37 52 42 48" stroke="#2a2350" stroke-width="2" fill="none" stroke-linecap="round"/>
+    </svg>
+    <div class="bubble" id="say">点「下一步」开始。</div>
+  </div>
+  <div class="ctl">
+    <button id="prev">上一步</button>
+    <button id="next" class="main">下一步</button>
+    <button id="play">自动播放</button>
+    <select id="speed" aria-label="播放速度"><option value="1700">慢</option><option value="1050" selected>中</option><option value="550">快</option></select>
+    <button id="reset">重来</button>
+    <div class="prog" aria-hidden="true"><i id="bar"></i></div>
+    <div class="stats" id="stats"></div>
+  </div>
+</div>
+</div>
+</section>
+
+<section class="band" id="why">
+<div class="wrap">
+<h2 id="whyT"></h2>
+<div id="whyI"></div>
+<div class="two" id="whyB"></div>
+</div>
+</section>
+
+<section class="band" id="scale">
+<div class="wrap">
+<h2 id="scT"></h2>
+<div id="scI"></div>
+<div id="scS"></div>
+<div id="scB"></div>
+<p class="note" id="scN"></p>
+</div>
+</section>
+
+<section class="band" id="ops" style="background:var(--skyp)">
+<div class="wrap">
+<h2 id="opT"></h2>
+<div id="opI"></div>
+<table class="stack"><thead id="opH"></thead><tbody id="opR"></tbody></table>
+</div>
+</section>
+
+<section class="band" id="cmp">
+<div class="wrap">
+<h2>各解法的优势和劣势</h2>
+<p>下表直接取自题解文件里的「解法对比」注释，和代码同一处维护。</p>
+<table class="stack">
+<thead><tr><th>做法</th><th>时间</th><th>空间</th><th>优势</th><th>劣势</th><th>什么时候选</th></tr></thead>
+<tbody id="cmpR"></tbody>
+</table>
+<p class="note" id="cmpN"></p>
+</div>
+</section>
+
+<div id="extra"></div>
+
+<section class="band" id="uml" style="background:var(--card)">
+<div class="wrap">
+<h2>UML 与流程图</h2>
+<div class="two" id="umlB"></div>
+</div>
+</section>
+
+<section class="band full" id="code-all">
+<div class="wrap">
+<h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
+<div class="copyrow"><button class="copy" id="copy">复制代码</button><button class="copy" id="copymd">复制 Markdown</button></div>
+<pre id="full"></pre>
+</div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<script>
+{
+/* 12-14 用户要求「我要高亮的」：Python 语法高亮。整段源码一次切 token（三引号字符串可跨行），再按行拆，
+   这样逐行渲染的代码框和完整代码共用同一套。返回每行一段 HTML。🔴 所在行整行加红底。 */
+function pyHL(src) {
+  const KW = 'False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case';
+  const BI = 'abs all any bool dict enumerate filter float frozenset getattr hasattr heapq int isinstance len list map max min next object print range repr reversed round self set sorted str sum super tuple type zip deque defaultdict Counter bisect_left bisect_right heappush heappop heapify heappushpop heapreplace cls';
+  const kw = new Set(KW.split(' ')), bi = new Set(BI.split(' '));
+  const re = /(#[^\n]*)|([rRbBuUfF]{0,2}(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'))|(@[\w.]+)|\b(\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)\b|([A-Za-z_]\w*)/g;
+  const out = []; let last = 0, m, prevWord = '';
+  const push = (cls, t) => out.push([cls, t]);
+  while ((m = re.exec(src))) {
+    if (m.index > last) push('', src.slice(last, m.index));
+    if (m[1]) push('cm', m[1]);
+    else if (m[2]) push('st', m[2]);
+    else if (m[3]) push('dc', m[3]);
+    else if (m[4]) push('nu', m[4]);
+    else {
+      const w = m[5];
+      if (prevWord === 'def' || prevWord === 'class') push('fn', w);
+      else if (kw.has(w)) push('kw', w);
+      else if (bi.has(w)) push('bi', w);
+      else if (src[re.lastIndex] === '(') push('ca', w);
+      else push('', w);
+      prevWord = w;
+      last = re.lastIndex; continue;
+    }
+    prevWord = '';
+    last = re.lastIndex;
+  }
+  if (last < src.length) push('', src.slice(last));
+  const e = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const lines = [''];
+  for (const [cls, t] of out) {
+    t.split('\n').forEach((piece, i) => {
+      if (i > 0) lines.push('');
+      if (piece) lines[lines.length - 1] += cls ? '<span class="' + cls + '">' + e(piece) + '</span>' : e(piece);
+    });
+  }
+  return lines;
+}
+
+const D = {"sol": "p_ttl_network", "title": "第 19 题 · 跳数受限网络的最少新增连接", "search": "一个讲解跳数受限网络最少新增连接（Minimum New Connections for a Hop-Limited Network，ttl=1 求完全图缺边，不限 ttl 类似 LC 1319 / LC 323 连通块）的交互动画页：看边怎么归一化成 (min,max) 放进集合去重、自环怎么跳过、答案为什么是完全图边数减去已有边数；再看 follow-up 里并查集怎么按大小合并、路径减半、数连通块。页面对比邻接矩阵、集合计数、DFS/BFS、并查集的时间空间，有规模滑块、操作代价表、流程图和类图、完整 Python 代码。", "lead": "骨架一句话：<b>ttl=1 就是完全图<\/b>，答案 = n(n−1)/2 − 去重后的已有边数，<b>只计数不建图<\/b>；不限 ttl 时答案 = <b>连通块数 − 1<\/b>，用并查集数块。下面的动画跑的是 Codex 写的真实代码，每一步都是执行时记录下来的。", "scenes": [{"name": "读题：手算样例 1", "kind": "read", "intro": "先不看代码，像人一样把样例手算一遍：先整理 links，再分别算 ttl = 1 和不限 ttl。点「下一步」开始。", "panels": [{"id": "net", "type": "graph", "title": "4 台机器（绿实线 = 已有连接，红虚线 = ttl = 1 必须新加的，红框 = 正在看的）", "wide": true, "note": "紫色节点 = 已经连在一起的一组；黄色 = 单独一组。"}, {"id": "links", "type": "kv", "title": "links 一条条看：算不算一条真连接", "wide": true}], "frames": [{"line": 0, "say": "先看清题目给了什么：<b>4 台机器<\/b>（0..3），已有的连接 links = [[0,1], [1,0], [1,2], [2,2]]。消息沿连接走，<b>最多走 ttl 跳<\/b>。问最少再加几条连接，才能让任意两台都能把消息送到。", "stats": {"机器": 4, "已有真连接": 0}, "views": {"net": {"type": "graph", "nodes": [{"id": 0, "label": "0", "sub": "机器", "x": 0.15, "y": 0.2}, {"id": 1, "label": "1", "sub": "机器", "x": 0.85, "y": 0.2}, {"id": 2, "label": "2", "sub": "机器", "x": 0.85, "y": 0.85}, {"id": 3, "label": "3", "sub": "机器", "x": 0.15, "y": 0.85}], "edges": [], "hi": [], "marks": {}, "directed": false, "height": 230}, "links": {"type": "kv", "rows": [["[0, 1]", ""], ["[1, 0]", ""], ["[1, 2]", ""], ["[2, 2]", ""]], "hi": [], "marks": {}, "cols": ["links 里的一条", "算不算一条真连接"]}}}, {"line": 0, "say": "一条条看 links。[0, 1]：机器 0 和 1 之间有一根线（绿）。", "stats": {"已有真连接": 1}, "views": {"net": {"type": "graph", "nodes": [{"id": 0, "label": "0", "sub": "机器", "x": 0.15, "y": 0.2}, {"id": 1, "label": "1", "sub": "机器", "x": 0.85, "y": 0.2}, {"id": 2, "label": "2", "sub": "机器", "x": 0.85, "y": 0.85}, {"id": 3, "label": "3", "sub": "机器", "x": 0.15, "y": 0.85}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 0, "b": 1, "cls": "hi", "label": "当前"}], "hi": [0, 1], "marks": {}, "directed": false, "height": 230}, "links": {"type": "kv", "rows": [["[0, 1]", "新的一条 0-1"], ["[1, 0]", ""], ["[1, 2]", ""], ["[2, 2]", ""]], "hi": ["[0, 1]"], "marks": {}, "cols": ["links 里的一条", "算不算一条真连接"]}}}, {"line": 0, "say": "[1, 0]：连接是<b>无向<\/b>的，1-0 和 0-1 是同一根线，<b>不算新的<\/b>。", "stats": {"已有真连接": 1}, "views": {"net": {"type": "graph", "nodes": [{"id": 0, "label": "0", "sub": "机器", "x": 0.15, "y": 0.2}, {"id": 1, "label": "1", "sub": "机器", "x": 0.85, "y": 0.2}, {"id": 2, "label": "2", "sub": "机器", "x": 0.85, "y": 0.85}, {"id": 3, "label": "3", "sub": "机器", "x": 0.15, "y": 0.85}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 1, "b": 0, "cls": "hi", "label": "重复"}], "hi": [1, 0], "marks": {}, "directed": false, "height": 230}, "links": {"type": "kv", "rows": [["[0, 1]", "新的一条 0-1"], ["[1, 0]", "和 0-1 是同一根线（无向）"], ["[1, 2]", ""], ["[2, 2]", ""]], "hi": ["[1, 0]"], "marks": {}, "cols": ["links 里的一条", "算不算一条真连接"]}}}, {"line": 0, "say": "[1, 2]：新的一根线 1-2。", "stats": {"已有真连接": 2}, "views": {"net": {"type": "graph", "nodes": [{"id": 0, "label": "0", "sub": "机器", "x": 0.15, "y": 0.2}, {"id": 1, "label": "1", "sub": "机器", "x": 0.85, "y": 0.2}, {"id": 2, "label": "2", "sub": "机器", "x": 0.85, "y": 0.85}, {"id": 3, "label": "3", "sub": "机器", "x": 0.15, "y": 0.85}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 1, "b": 2, "cls": "ok"}, {"a": 1, "b": 2, "cls": "hi", "label": "当前"}], "hi": [1, 2], "marks": {}, "directed": false, "height": 230}, "links": {"type": "kv", "rows": [["[0, 1]", "新的一条 0-1"], ["[1, 0]", "和 0-1 是同一根线（无向）"], ["[1, 2]", "新的一条 1-2"], ["[2, 2]", ""]], "hi": ["[1, 2]"], "marks": {}, "cols": ["links 里的一条", "算不算一条真连接"]}}}, {"line": 0, "say": "[2, 2]：机器 2 连自己，对别人没有用，<b>忽略<\/b>。所以真正的连接只有 <b>0-1、1-2 两条<\/b>，机器 3 谁都没连。", "stats": {"已有真连接": 2}, "views": {"net": {"type": "graph", "nodes": [{"id": 0, "label": "0", "sub": "机器", "x": 0.15, "y": 0.2}, {"id": 1, "label": "1", "sub": "机器", "x": 0.85, "y": 0.2}, {"id": 2, "label": "2", "sub": "机器", "x": 0.85, "y": 0.85}, {"id": 3, "label": "3", "sub": "机器", "x": 0.15, "y": 0.85}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 1, "b": 2, "cls": "ok"}], "hi": [], "marks": {"2": "bad"}, "directed": false, "height": 230}, "links": {"type": "kv", "rows": [["[0, 1]", "新的一条 0-1"], ["[1, 0]", "和 0-1 是同一根线（无向）"], ["[1, 2]", "新的一条 1-2"], ["[2, 2]", "自己连自己，没用，忽略"]], "hi": ["[2, 2]"], "marks": {}, "cols": ["links 里的一条", "算不算一条真连接"]}}}, {"line": 0, "say": "主问 <b>ttl = 1<\/b>：消息最多走 1 跳。0 想发给 2，要走 0 -> 1 -> 2，<b>2 跳，超了<\/b>。所以 ttl = 1 等于说：<b>每两台机器之间都要直接有线<\/b>。", "stats": {"ttl": 1}, "views": {"net": {"type": "graph", "nodes": [{"id": 0, "label": "0", "sub": "机器", "x": 0.15, "y": 0.2}, {"id": 1, "label": "1", "sub": "机器", "x": 0.85, "y": 0.2}, {"id": 2, "label": "2", "sub": "机器", "x": 0.85, "y": 0.85}, {"id": 3, "label": "3", "sub": "机器", "x": 0.15, "y": 0.85}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 1, "b": 2, "cls": "ok"}, {"a": 0, "b": 2, "cls": "hi", "label": "0 到 2 要 2 跳"}], "hi": [0, 2], "marks": {"0": "cur", "2": "cur"}, "directed": false, "height": 230}, "links": {"type": "kv", "rows": [["[0, 1]", "新的一条 0-1"], ["[1, 0]", "和 0-1 是同一根线（无向）"], ["[1, 2]", "新的一条 1-2"], ["[2, 2]", "自己连自己，没用，忽略"]], "hi": ["[2, 2]"], "marks": {}, "cols": ["links 里的一条", "算不算一条真连接"]}}}, {"line": 0, "say": "4 台机器两两配对一共 4 × 3 / 2 = <b>6 对<\/b>：0-1、0-2、0-3、1-2、1-3、2-3。已有的是 0-1、1-2（绿），缺的 0-2、0-3、1-3、2-3 都得补（红虚线）。", "stats": {"一共几对": 6, "已有": 2, "缺": 4}, "views": {"net": {"type": "graph", "nodes": [{"id": 0, "label": "0", "sub": "机器", "x": 0.15, "y": 0.2}, {"id": 1, "label": "1", "sub": "机器", "x": 0.85, "y": 0.2}, {"id": 2, "label": "2", "sub": "机器", "x": 0.85, "y": 0.85}, {"id": 3, "label": "3", "sub": "机器", "x": 0.15, "y": 0.85}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 1, "b": 2, "cls": "ok"}, {"a": 0, "b": 2, "cls": "bad", "label": "新加"}, {"a": 0, "b": 3, "cls": "bad", "label": "新加"}, {"a": 1, "b": 3, "cls": "bad", "label": "新加"}, {"a": 2, "b": 3, "cls": "bad", "label": "新加"}], "hi": [], "marks": {}, "directed": false, "height": 230}, "links": {"type": "kv", "rows": [["[0, 1]", "新的一条 0-1"], ["[1, 0]", "和 0-1 是同一根线（无向）"], ["[1, 2]", "新的一条 1-2"], ["[2, 2]", "自己连自己，没用，忽略"]], "hi": ["[2, 2]"], "marks": {}, "cols": ["links 里的一条", "算不算一条真连接"]}}}, {"line": 0, "say": "每条新线只能补上一对，缺 4 对就至少要 4 条；补齐正好 4 条。ttl = 1 的答案：<b>4<\/b>。", "stats": {"ttl = 1 答案": 4}, "views": {"net": {"type": "graph", "nodes": [{"id": 0, "label": "0", "sub": "机器", "x": 0.15, "y": 0.2}, {"id": 1, "label": "1", "sub": "机器", "x": 0.85, "y": 0.2}, {"id": 2, "label": "2", "sub": "机器", "x": 0.85, "y": 0.85}, {"id": 3, "label": "3", "sub": "机器", "x": 0.15, "y": 0.85}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 1, "b": 2, "cls": "ok"}, {"a": 0, "b": 2, "cls": "sel", "label": "新加"}, {"a": 0, "b": 3, "cls": "sel", "label": "新加"}, {"a": 1, "b": 3, "cls": "sel", "label": "新加"}, {"a": 2, "b": 3, "cls": "sel", "label": "新加"}], "hi": [], "marks": {}, "directed": false, "height": 230}, "links": {"type": "kv", "rows": [["[0, 1]", "新的一条 0-1"], ["[1, 0]", "和 0-1 是同一根线（无向）"], ["[1, 2]", "新的一条 1-2"], ["[2, 2]", "自己连自己，没用，忽略"]], "hi": ["[2, 2]"], "marks": {}, "cols": ["links 里的一条", "算不算一条真连接"]}}}, {"line": 0, "say": "follow-up：<b>不限 ttl<\/b>，消息可以转很多跳，只要连得通就行。0、1、2 已经通过 0-1-2 连在一起（一组），机器 3 自己一组。<b>一共 2 组<\/b>。", "stats": {"几组": 2}, "views": {"net": {"type": "graph", "nodes": [{"id": 0, "label": "0", "sub": "机器", "x": 0.15, "y": 0.2}, {"id": 1, "label": "1", "sub": "机器", "x": 0.85, "y": 0.2}, {"id": 2, "label": "2", "sub": "机器", "x": 0.85, "y": 0.85}, {"id": 3, "label": "3", "sub": "机器", "x": 0.15, "y": 0.85}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 1, "b": 2, "cls": "ok"}], "hi": [], "marks": {"0": "sel", "1": "sel", "2": "sel", "3": "cur"}, "directed": false, "height": 230}, "links": {"type": "kv", "rows": [["[0, 1]", "新的一条 0-1"], ["[1, 0]", "和 0-1 是同一根线（无向）"], ["[1, 2]", "新的一条 1-2"], ["[2, 2]", "自己连自己，没用，忽略"]], "hi": ["[2, 2]"], "marks": {}, "cols": ["links 里的一条", "算不算一条真连接"]}}}, {"line": 0, "say": "两组之间随便连一条（比如 2-3），4 台就全通了。不限 ttl 的答案：<b>1<\/b>。", "stats": {"不限 ttl 答案": 1}, "views": {"net": {"type": "graph", "nodes": [{"id": 0, "label": "0", "sub": "机器", "x": 0.15, "y": 0.2}, {"id": 1, "label": "1", "sub": "机器", "x": 0.85, "y": 0.2}, {"id": 2, "label": "2", "sub": "机器", "x": 0.85, "y": 0.85}, {"id": 3, "label": "3", "sub": "机器", "x": 0.15, "y": 0.85}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 1, "b": 2, "cls": "ok"}, {"a": 2, "b": 3, "cls": "sel", "label": "新加"}], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok"}, "directed": false, "height": 230}, "links": {"type": "kv", "rows": [["[0, 1]", "新的一条 0-1"], ["[1, 0]", "和 0-1 是同一根线（无向）"], ["[1, 2]", "新的一条 1-2"], ["[2, 2]", "自己连自己，没用，忽略"]], "hi": ["[2, 2]"], "marks": {}, "cols": ["links 里的一条", "算不算一条真连接"]}}}, {"line": 0, "say": "手算的套路：先<b>把 links 整理成真连接<\/b>（去重、去自环）；ttl = 1 就是「总对数 − 已有的不同连接数」；不限 ttl 就是「数有几组连在一起的，组数 − 1」。后面的动画看代码怎么用集合去重、用并查集数组。", "stats": {"答案": "ttl=1 -> 4，不限 -> 1"}, "views": {"net": {"type": "graph", "nodes": [{"id": 0, "label": "0", "sub": "机器", "x": 0.15, "y": 0.2}, {"id": 1, "label": "1", "sub": "机器", "x": 0.85, "y": 0.2}, {"id": 2, "label": "2", "sub": "机器", "x": 0.85, "y": 0.85}, {"id": 3, "label": "3", "sub": "机器", "x": 0.15, "y": 0.85}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 1, "b": 2, "cls": "ok"}, {"a": 2, "b": 3, "cls": "sel", "label": "新加"}], "hi": [], "marks": {}, "directed": false, "height": 230}, "links": {"type": "kv", "rows": [["[0, 1]", "新的一条 0-1"], ["[1, 0]", "和 0-1 是同一根线（无向）"], ["[1, 2]", "新的一条 1-2"], ["[2, 2]", "自己连自己，没用，忽略"]], "hi": ["[2, 2]"], "marks": {}, "cols": ["links 里的一条", "算不算一条真连接"]}}}]}, {"name": "主解：ttl=1 边集合计数", "intro": "n = 5，links = [[0,1],[1,0],[1,2],[2,2],[3,1],[1,3],[4,2]]：在题解样例上多加了几条，里面有两条反向重复边和一个自环。点「下一步」开始。", "panels": [{"id": "net", "type": "graph", "title": "机器网络（绿 = existing_edges 里的边）", "note": "红框是当前这条 link 的两端；最后一帧的红色虚线是 ttl=1 必须补的边。"}, {"id": "edges", "type": "list", "title": "existing_edges 集合（只存 (小, 大)）", "note": "红框是刚放进去（或撞上已有）的那一条。"}, {"id": "links", "type": "array", "title": "links（黄色是正在读的）"}, {"id": "calc", "type": "text", "title": "答案怎么算"}], "frames": [{"line": 50, "say": "links[0] = <b>[0,1]<\/b>：先归一化成 <b>(min, max) = (0,1)<\/b>。集合里还没有它，放进去，集合大小变成 <b>1<\/b>。 无向边是「无序的一对」，(0,1) 和 (1,0) 是同一条，所以必须统一成小的在前，set 才能去重。", "stats": {"已读 links": 1, "集合大小": 1, "重复被吞": 0, "自环跳过": 0}, "views": {"net": {"type": "graph", "nodes": [{"id": 0, "label": "0"}, {"id": 1, "label": "1"}, {"id": 2, "label": "2"}, {"id": 3, "label": "3"}, {"id": 4, "label": "4"}], "edges": [{"a": 0, "b": 1, "cls": "hi", "label": "当前"}], "hi": [0, 1], "marks": {}, "directed": false, "height": 240}, "links": {"type": "array", "items": ["0-1", "1-0", "1-2", "2-2", "3-1", "1-3", "4-2"], "hi": [], "marks": {"0": "cur"}, "ptrs": {}}, "edges": {"type": "list", "items": ["(0,1)"], "hi": [0], "marks": {"0": "ok"}, "vertical": false}, "calc": {"type": "text", "html": "完全图边数 n(n-1)/2 = 5·4/2 = <b>10<\/b><br>已有不同有效边 len(existing_edges) = <b>1<\/b><br>（还在扫 links，答案还没算）"}}}, {"line": 50, "say": "links[1] = <b>[1,0]<\/b>：先归一化成 <b>(min, max) = (0,1)<\/b>。<b>集合里已经有 (0,1)<\/b>，add 什么都不变。这就是归一化的作用：反向边 [1,0] 不会被算成第二条。", "stats": {"已读 links": 2, "集合大小": 1, "重复被吞": 1, "自环跳过": 0}, "views": {"net": {"type": "graph", "nodes": [{"id": 0, "label": "0"}, {"id": 1, "label": "1"}, {"id": 2, "label": "2"}, {"id": 3, "label": "3"}, {"id": 4, "label": "4"}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 0, "b": 1, "cls": "hi", "label": "当前"}], "hi": [0, 1], "marks": {}, "directed": false, "height": 240}, "links": {"type": "array", "items": ["0-1", "1-0", "1-2", "2-2", "3-1", "1-3", "4-2"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {}}, "edges": {"type": "list", "items": ["(0,1)"], "hi": [0], "marks": {"0": "ok"}, "vertical": false}, "calc": {"type": "text", "html": "完全图边数 n(n-1)/2 = 5·4/2 = <b>10<\/b><br>已有不同有效边 len(existing_edges) = <b>1<\/b><br>（还在扫 links，答案还没算）"}}}, {"line": 50, "say": "links[2] = <b>[1,2]<\/b>：先归一化成 <b>(min, max) = (1,2)<\/b>。集合里还没有它，放进去，集合大小变成 <b>2<\/b>。", "stats": {"已读 links": 3, "集合大小": 2, "重复被吞": 1, "自环跳过": 0}, "views": {"net": {"type": "graph", "nodes": [{"id": 0, "label": "0"}, {"id": 1, "label": "1"}, {"id": 2, "label": "2"}, {"id": 3, "label": "3"}, {"id": 4, "label": "4"}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 1, "b": 2, "cls": "hi", "label": "当前"}], "hi": [1, 2], "marks": {}, "directed": false, "height": 240}, "links": {"type": "array", "items": ["0-1", "1-0", "1-2", "2-2", "3-1", "1-3", "4-2"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {}}, "edges": {"type": "list", "items": ["(0,1)", "(1,2)"], "hi": [1], "marks": {"0": "ok", "1": "ok"}, "vertical": false}, "calc": {"type": "text", "html": "完全图边数 n(n-1)/2 = 5·4/2 = <b>10<\/b><br>已有不同有效边 len(existing_edges) = <b>2<\/b><br>（还在扫 links，答案还没算）"}}}, {"line": 46, "say": "links[3] = <b>[2,2]<\/b> 是<b>自环<\/b>：它没有连接两台不同的机器，完全图里也没有这种边。算进集合会让答案少 1，所以 <b>continue<\/b> 跳过。", "stats": {"已读 links": 4, "集合大小": 2, "重复被吞": 1, "自环跳过": 1}, "views": {"net": {"type": "graph", "nodes": [{"id": 0, "label": "0"}, {"id": 1, "label": "1"}, {"id": 2, "label": "2"}, {"id": 3, "label": "3"}, {"id": 4, "label": "4"}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 1, "b": 2, "cls": "ok"}], "hi": [2], "marks": {}, "directed": false, "height": 240}, "links": {"type": "array", "items": ["0-1", "1-0", "1-2", "2-2", "3-1", "1-3", "4-2"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "cur"}, "ptrs": {}}, "edges": {"type": "list", "items": ["(0,1)", "(1,2)"], "hi": [], "marks": {"0": "ok", "1": "ok"}, "vertical": false}, "calc": {"type": "text", "html": "完全图边数 n(n-1)/2 = 5·4/2 = <b>10<\/b><br>已有不同有效边 len(existing_edges) = <b>2<\/b><br>（还在扫 links，答案还没算）"}}}, {"line": 50, "say": "links[4] = <b>[3,1]<\/b>：先归一化成 <b>(min, max) = (1,3)<\/b>。集合里还没有它，放进去，集合大小变成 <b>3<\/b>。", "stats": {"已读 links": 5, "集合大小": 3, "重复被吞": 1, "自环跳过": 1}, "views": {"net": {"type": "graph", "nodes": [{"id": 0, "label": "0"}, {"id": 1, "label": "1"}, {"id": 2, "label": "2"}, {"id": 3, "label": "3"}, {"id": 4, "label": "4"}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 1, "b": 2, "cls": "ok"}, {"a": 1, "b": 3, "cls": "hi", "label": "当前"}], "hi": [1, 3], "marks": {}, "directed": false, "height": 240}, "links": {"type": "array", "items": ["0-1", "1-0", "1-2", "2-2", "3-1", "1-3", "4-2"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "cur"}, "ptrs": {}}, "edges": {"type": "list", "items": ["(0,1)", "(1,2)", "(1,3)"], "hi": [2], "marks": {"0": "ok", "1": "ok", "2": "ok"}, "vertical": false}, "calc": {"type": "text", "html": "完全图边数 n(n-1)/2 = 5·4/2 = <b>10<\/b><br>已有不同有效边 len(existing_edges) = <b>3<\/b><br>（还在扫 links，答案还没算）"}}}, {"line": 50, "say": "links[5] = <b>[1,3]<\/b>：先归一化成 <b>(min, max) = (1,3)<\/b>。<b>集合里已经有 (1,3)<\/b>，add 什么都不变。这就是归一化的作用：反向边 [1,3] 不会被算成第二条。", "stats": {"已读 links": 6, "集合大小": 3, "重复被吞": 2, "自环跳过": 1}, "views": {"net": {"type": "graph", "nodes": [{"id": 0, "label": "0"}, {"id": 1, "label": "1"}, {"id": 2, "label": "2"}, {"id": 3, "label": "3"}, {"id": 4, "label": "4"}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 1, "b": 2, "cls": "ok"}, {"a": 1, "b": 3, "cls": "ok"}, {"a": 1, "b": 3, "cls": "hi", "label": "当前"}], "hi": [1, 3], "marks": {}, "directed": false, "height": 240}, "links": {"type": "array", "items": ["0-1", "1-0", "1-2", "2-2", "3-1", "1-3", "4-2"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "cur"}, "ptrs": {}}, "edges": {"type": "list", "items": ["(0,1)", "(1,2)", "(1,3)"], "hi": [2], "marks": {"0": "ok", "1": "ok", "2": "ok"}, "vertical": false}, "calc": {"type": "text", "html": "完全图边数 n(n-1)/2 = 5·4/2 = <b>10<\/b><br>已有不同有效边 len(existing_edges) = <b>3<\/b><br>（还在扫 links，答案还没算）"}}}, {"line": 50, "say": "links[6] = <b>[4,2]<\/b>：先归一化成 <b>(min, max) = (2,4)<\/b>。集合里还没有它，放进去，集合大小变成 <b>4<\/b>。", "stats": {"已读 links": 7, "集合大小": 4, "重复被吞": 2, "自环跳过": 1}, "views": {"net": {"type": "graph", "nodes": [{"id": 0, "label": "0"}, {"id": 1, "label": "1"}, {"id": 2, "label": "2"}, {"id": 3, "label": "3"}, {"id": 4, "label": "4"}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 1, "b": 2, "cls": "ok"}, {"a": 1, "b": 3, "cls": "ok"}, {"a": 2, "b": 4, "cls": "hi", "label": "当前"}], "hi": [2, 4], "marks": {}, "directed": false, "height": 240}, "links": {"type": "array", "items": ["0-1", "1-0", "1-2", "2-2", "3-1", "1-3", "4-2"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "done", "6": "cur"}, "ptrs": {}}, "edges": {"type": "list", "items": ["(0,1)", "(1,2)", "(1,3)", "(2,4)"], "hi": [3], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok"}, "vertical": false}, "calc": {"type": "text", "html": "完全图边数 n(n-1)/2 = 5·4/2 = <b>10<\/b><br>已有不同有效边 len(existing_edges) = <b>4<\/b><br>（还在扫 links，答案还没算）"}}}, {"line": 52, "say": "links 扫完。ttl=1 意味着任意两台机器都得<b>直连<\/b>，目标是完全图：每一对都要一条边，共 n(n-1)/2 = <b>10<\/b> 条。不用建邻接表、不用矩阵，一个公式。", "stats": {"已读 links": 7, "集合大小": 4, "重复被吞": 2, "自环跳过": 1}, "views": {"net": {"type": "graph", "nodes": [{"id": 0, "label": "0"}, {"id": 1, "label": "1"}, {"id": 2, "label": "2"}, {"id": 3, "label": "3"}, {"id": 4, "label": "4"}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 1, "b": 2, "cls": "ok"}, {"a": 1, "b": 3, "cls": "ok"}, {"a": 2, "b": 4, "cls": "ok"}], "hi": [], "marks": {}, "directed": false, "height": 240}, "links": {"type": "array", "items": ["0-1", "1-0", "1-2", "2-2", "3-1", "1-3", "4-2"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "done", "6": "done"}, "ptrs": {}}, "edges": {"type": "list", "items": ["(0,1)", "(1,2)", "(1,3)", "(2,4)"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok"}, "vertical": false}, "calc": {"type": "text", "html": "完全图边数 n(n-1)/2 = 5·4/2 = <b>10<\/b><br>已有不同有效边 len(existing_edges) = <b>4<\/b><br>（还在扫 links，答案还没算）"}}}, {"line": 53, "say": "返回 <b>6<\/b>：红色虚线就是要补的 (0,2)、(0,3)、(0,4)、(1,4)、(2,3)、(3,4)。为什么恰好这么多：每一对缺边的机器只能靠一条连它俩的新边补上（下界），全补上就是完全图（上界）。每条 link 一次 set 操作，期望 <b>O(M)<\/b> 时间，集合只存不同的有效边，空间 <b>O(U)<\/b>。", "stats": {"已读 links": 7, "集合大小": 4, "重复被吞": 2, "自环跳过": 1}, "views": {"net": {"type": "graph", "nodes": [{"id": 0, "label": "0"}, {"id": 1, "label": "1"}, {"id": 2, "label": "2"}, {"id": 3, "label": "3"}, {"id": 4, "label": "4"}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 1, "b": 2, "cls": "ok"}, {"a": 1, "b": 3, "cls": "ok"}, {"a": 2, "b": 4, "cls": "ok"}, {"a": 0, "b": 2, "cls": "bad"}, {"a": 0, "b": 3, "cls": "bad"}, {"a": 0, "b": 4, "cls": "bad"}, {"a": 1, "b": 4, "cls": "bad"}, {"a": 2, "b": 3, "cls": "bad"}, {"a": 3, "b": 4, "cls": "bad"}], "hi": [], "marks": {}, "directed": false, "height": 240}, "links": {"type": "array", "items": ["0-1", "1-0", "1-2", "2-2", "3-1", "1-3", "4-2"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "done", "6": "done"}, "ptrs": {}}, "edges": {"type": "list", "items": ["(0,1)", "(1,2)", "(1,3)", "(2,4)"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok"}, "vertical": false}, "calc": {"type": "text", "html": "完全图边数 = <b>10<\/b><br>已有不同有效边 = <b>4<\/b><br>答案 = 10 − 4 = <b>6<\/b>"}}}]}, {"name": "Follow-up：不限 ttl，并查集数块", "intro": "n = 6，links = [[0,1],[2,3],[1,3],[0,2],[4,4],[5,3]]：有一样大的合并、同根的多余边、自环、需要交换的合并和路径减半。", "panels": [{"id": "net", "type": "graph", "title": "已读的 links（绿 = 合并成功，灰 = 多余）", "note": "红色是当前这条边；红色虚线是两端同根的多余边。"}, {"id": "forest", "type": "tree", "title": "并查集森林 parent（蓝色是根）", "note": "上面是父亲；黄色是刚挂上去或刚跳到的节点，红框是正在比较的两个点。"}, {"id": "tab", "type": "kv", "title": "parent / component_size 数组", "note": "只有根的 component_size 有意义。"}, {"id": "links", "type": "array", "title": "links（黄色是正在读的）"}], "frames": [{"line": 73, "say": "一开始每台机器自己一块：parent[i] = i，component_size 全是 1，<b>component_count = 6<\/b>。目标从「缺哪几对」变成了「有几个连通块」。", "stats": {"连通块数": 6, "find 次数": 0, "路径减半": 0, "成功合并": 0}, "views": {"net": {"type": "graph", "nodes": [{"id": 0, "label": "0"}, {"id": 1, "label": "1"}, {"id": 2, "label": "2"}, {"id": 3, "label": "3"}, {"id": 4, "label": "4"}, {"id": 5, "label": "5"}], "edges": [], "hi": [], "marks": {}, "directed": false, "height": 230}, "forest": {"type": "tree", "nodes": [{"id": 0, "label": "0", "parent": null}, {"id": 1, "label": "1", "parent": null}, {"id": 2, "label": "2", "parent": null}, {"id": 3, "label": "3", "parent": null}, {"id": 4, "label": "4", "parent": null}, {"id": 5, "label": "5", "parent": null}], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "done"}}, "tab": {"type": "kv", "rows": [["0", "0", "1"], ["1", "1", "1"], ["2", "2", "1"], ["3", "3", "1"], ["4", "4", "1"], ["5", "5", "1"]], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "done"}, "cols": ["机器 i", "parent[i]", "component_size[i]"]}, "links": {"type": "array", "items": ["0-1", "2-3", "1-3", "0-2", "4-4", "5-3"], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 74, "say": "links[0] = <b>[0,1]<\/b>：只有<b>跨块<\/b>的边才能让块数减一，所以先找两端的根。", "stats": {"连通块数": 6, "find 次数": 0, "路径减半": 0, "成功合并": 0}, "views": {"net": {"type": "graph", "nodes": [{"id": 0, "label": "0"}, {"id": 1, "label": "1"}, {"id": 2, "label": "2"}, {"id": 3, "label": "3"}, {"id": 4, "label": "4"}, {"id": 5, "label": "5"}], "edges": [{"a": 0, "b": 1, "cls": "hi"}], "hi": [0, 1], "marks": {}, "directed": false, "height": 230}, "forest": {"type": "tree", "nodes": [{"id": 0, "label": "0", "parent": null}, {"id": 1, "label": "1", "parent": null}, {"id": 2, "label": "2", "parent": null}, {"id": 3, "label": "3", "parent": null}, {"id": 4, "label": "4", "parent": null}, {"id": 5, "label": "5", "parent": null}], "hi": [0, 1], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "done"}}, "tab": {"type": "kv", "rows": [["0", "0", "1"], ["1", "1", "1"], ["2", "2", "1"], ["3", "3", "1"], ["4", "4", "1"], ["5", "5", "1"]], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "done"}, "cols": ["机器 i", "parent[i]", "component_size[i]"]}, "links": {"type": "array", "items": ["0-1", "2-3", "1-3", "0-2", "4-4", "5-3"], "hi": [], "marks": {"0": "cur"}, "ptrs": {}}}}, {"line": 79, "say": "0 的根是 <b>0<\/b>，1 的根是 <b>1<\/b>：根不同，这条边<b>连着两个不同的块<\/b>，要合并。", "stats": {"连通块数": 6, "find 次数": 2, "路径减半": 0, "成功合并": 0}, "views": {"net": {"type": "graph", "nodes": [{"id": 0, "label": "0"}, {"id": 1, "label": "1"}, {"id": 2, "label": "2"}, {"id": 3, "label": "3"}, {"id": 4, "label": "4"}, {"id": 5, "label": "5"}], "edges": [{"a": 0, "b": 1, "cls": "hi"}], "hi": [0, 1], "marks": {}, "directed": false, "height": 230}, "forest": {"type": "tree", "nodes": [{"id": 0, "label": "0", "parent": null}, {"id": 1, "label": "1", "parent": null}, {"id": 2, "label": "2", "parent": null}, {"id": 3, "label": "3", "parent": null}, {"id": 4, "label": "4", "parent": null}, {"id": 5, "label": "5", "parent": null}], "hi": [0, 1], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "done"}}, "tab": {"type": "kv", "rows": [["0", "0", "1"], ["1", "1", "1"], ["2", "2", "1"], ["3", "3", "1"], ["4", "4", "1"], ["5", "5", "1"]], "hi": ["0", "1"], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "done"}, "cols": ["机器 i", "parent[i]", "component_size[i]"]}, "links": {"type": "array", "items": ["0-1", "2-3", "1-3", "0-2", "4-4", "5-3"], "hi": [], "marks": {"0": "cur"}, "ptrs": {}}}}, {"line": 84, "say": "两块一样大（1 和 1），不交换，1 挂到 0 下。块大小变成 2，<b>component_count = 5<\/b>。按大小合并让树高不超过 log N，配合路径减半，每次摊还 O(α(N))。", "stats": {"连通块数": 5, "find 次数": 2, "路径减半": 0, "成功合并": 1}, "views": {"net": {"type": "graph", "nodes": [{"id": 0, "label": "0"}, {"id": 1, "label": "1"}, {"id": 2, "label": "2"}, {"id": 3, "label": "3"}, {"id": 4, "label": "4"}, {"id": 5, "label": "5"}], "edges": [{"a": 0, "b": 1, "cls": "ok"}], "hi": [], "marks": {}, "directed": false, "height": 230}, "forest": {"type": "tree", "nodes": [{"id": 0, "label": "0", "parent": null}, {"id": 1, "label": "1", "parent": 0}, {"id": 2, "label": "2", "parent": null}, {"id": 3, "label": "3", "parent": null}, {"id": 4, "label": "4", "parent": null}, {"id": 5, "label": "5", "parent": null}], "hi": [0, 1], "marks": {"0": "done", "2": "done", "3": "done", "4": "done", "5": "done", "1": "cur"}}, "tab": {"type": "kv", "rows": [["0", "0", "2"], ["1", "0", "（不是根，不再看）"], ["2", "2", "1"], ["3", "3", "1"], ["4", "4", "1"], ["5", "5", "1"]], "hi": ["0", "1"], "marks": {"0": "done", "2": "done", "3": "done", "4": "done", "5": "done"}, "cols": ["机器 i", "parent[i]", "component_size[i]"]}, "links": {"type": "array", "items": ["0-1", "2-3", "1-3", "0-2", "4-4", "5-3"], "hi": [], "marks": {"0": "cur"}, "ptrs": {}}}}, {"line": 74, "say": "links[1] = <b>[2,3]<\/b>：只有<b>跨块<\/b>的边才能让块数减一，所以先找两端的根。", "stats": {"连通块数": 5, "find 次数": 2, "路径减半": 0, "成功合并": 1}, "views": {"net": {"type": "graph", "nodes": [{"id": 0, "label": "0"}, {"id": 1, "label": "1"}, {"id": 2, "label": "2"}, {"id": 3, "label": "3"}, {"id": 4, "label": "4"}, {"id": 5, "label": "5"}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 2, "b": 3, "cls": "hi"}], "hi": [2, 3], "marks": {}, "directed": false, "height": 230}, "forest": {"type": "tree", "nodes": [{"id": 0, "label": "0", "parent": null}, {"id": 1, "label": "1", "parent": 0}, {"id": 2, "label": "2", "parent": null}, {"id": 3, "label": "3", "parent": null}, {"id": 4, "label": "4", "parent": null}, {"id": 5, "label": "5", "parent": null}], "hi": [2, 3], "marks": {"0": "done", "2": "done", "3": "done", "4": "done", "5": "done"}}, "tab": {"type": "kv", "rows": [["0", "0", "2"], ["1", "0", "（不是根，不再看）"], ["2", "2", "1"], ["3", "3", "1"], ["4", "4", "1"], ["5", "5", "1"]], "hi": [], "marks": {"0": "done", "2": "done", "3": "done", "4": "done", "5": "done"}, "cols": ["机器 i", "parent[i]", "component_size[i]"]}, "links": {"type": "array", "items": ["0-1", "2-3", "1-3", "0-2", "4-4", "5-3"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {}}}}, {"line": 79, "say": "2 的根是 <b>2<\/b>，3 的根是 <b>3<\/b>：根不同，这条边<b>连着两个不同的块<\/b>，要合并。", "stats": {"连通块数": 5, "find 次数": 4, "路径减半": 0, "成功合并": 1}, "views": {"net": {"type": "graph", "nodes": [{"id": 0, "label": "0"}, {"id": 1, "label": "1"}, {"id": 2, "label": "2"}, {"id": 3, "label": "3"}, {"id": 4, "label": "4"}, {"id": 5, "label": "5"}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 2, "b": 3, "cls": "hi"}], "hi": [2, 3], "marks": {}, "directed": false, "height": 230}, "forest": {"type": "tree", "nodes": [{"id": 0, "label": "0", "parent": null}, {"id": 1, "label": "1", "parent": 0}, {"id": 2, "label": "2", "parent": null}, {"id": 3, "label": "3", "parent": null}, {"id": 4, "label": "4", "parent": null}, {"id": 5, "label": "5", "parent": null}], "hi": [2, 3], "marks": {"0": "done", "2": "done", "3": "done", "4": "done", "5": "done"}}, "tab": {"type": "kv", "rows": [["0", "0", "2"], ["1", "0", "（不是根，不再看）"], ["2", "2", "1"], ["3", "3", "1"], ["4", "4", "1"], ["5", "5", "1"]], "hi": ["2", "3"], "marks": {"0": "done", "2": "done", "3": "done", "4": "done", "5": "done"}, "cols": ["机器 i", "parent[i]", "component_size[i]"]}, "links": {"type": "array", "items": ["0-1", "2-3", "1-3", "0-2", "4-4", "5-3"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {}}}}, {"line": 84, "say": "两块一样大（1 和 1），不交换，3 挂到 2 下。块大小变成 2，<b>component_count = 4<\/b>。按大小合并让树高不超过 log N，配合路径减半，每次摊还 O(α(N))。", "stats": {"连通块数": 4, "find 次数": 4, "路径减半": 0, "成功合并": 2}, "views": {"net": {"type": "graph", "nodes": [{"id": 0, "label": "0"}, {"id": 1, "label": "1"}, {"id": 2, "label": "2"}, {"id": 3, "label": "3"}, {"id": 4, "label": "4"}, {"id": 5, "label": "5"}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 2, "b": 3, "cls": "ok"}], "hi": [], "marks": {}, "directed": false, "height": 230}, "forest": {"type": "tree", "nodes": [{"id": 0, "label": "0", "parent": null}, {"id": 1, "label": "1", "parent": 0}, {"id": 2, "label": "2", "parent": null}, {"id": 3, "label": "3", "parent": 2}, {"id": 4, "label": "4", "parent": null}, {"id": 5, "label": "5", "parent": null}], "hi": [2, 3], "marks": {"0": "done", "2": "done", "4": "done", "5": "done", "3": "cur"}}, "tab": {"type": "kv", "rows": [["0", "0", "2"], ["1", "0", "（不是根，不再看）"], ["2", "2", "2"], ["3", "2", "（不是根，不再看）"], ["4", "4", "1"], ["5", "5", "1"]], "hi": ["2", "3"], "marks": {"0": "done", "2": "done", "4": "done", "5": "done"}, "cols": ["机器 i", "parent[i]", "component_size[i]"]}, "links": {"type": "array", "items": ["0-1", "2-3", "1-3", "0-2", "4-4", "5-3"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {}}}}, {"line": 74, "say": "links[2] = <b>[1,3]<\/b>：只有<b>跨块<\/b>的边才能让块数减一，所以先找两端的根。", "stats": {"连通块数": 4, "find 次数": 4, "路径减半": 0, "成功合并": 2}, "views": {"net": {"type": "graph", "nodes": [{"id": 0, "label": "0"}, {"id": 1, "label": "1"}, {"id": 2, "label": "2"}, {"id": 3, "label": "3"}, {"id": 4, "label": "4"}, {"id": 5, "label": "5"}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 2, "b": 3, "cls": "ok"}, {"a": 1, "b": 3, "cls": "hi"}], "hi": [1, 3], "marks": {}, "directed": false, "height": 230}, "forest": {"type": "tree", "nodes": [{"id": 0, "label": "0", "parent": null}, {"id": 1, "label": "1", "parent": 0}, {"id": 2, "label": "2", "parent": null}, {"id": 3, "label": "3", "parent": 2}, {"id": 4, "label": "4", "parent": null}, {"id": 5, "label": "5", "parent": null}], "hi": [1, 3], "marks": {"0": "done", "2": "done", "4": "done", "5": "done"}}, "tab": {"type": "kv", "rows": [["0", "0", "2"], ["1", "0", "（不是根，不再看）"], ["2", "2", "2"], ["3", "2", "（不是根，不再看）"], ["4", "4", "1"], ["5", "5", "1"]], "hi": [], "marks": {"0": "done", "2": "done", "4": "done", "5": "done"}, "cols": ["机器 i", "parent[i]", "component_size[i]"]}, "links": {"type": "array", "items": ["0-1", "2-3", "1-3", "0-2", "4-4", "5-3"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {}}}}, {"line": 59, "say": "_find_root：1 的父亲是 0，爷爷也是 0（父亲就是根），挂上去不变，跳到 <b>0<\/b>。", "stats": {"连通块数": 4, "find 次数": 5, "路径减半": 1, "成功合并": 2}, "views": {"forest": {"type": "tree", "nodes": [{"id": 0, "label": "0", "parent": null}, {"id": 1, "label": "1", "parent": 0}, {"id": 2, "label": "2", "parent": null}, {"id": 3, "label": "3", "parent": 2}, {"id": 4, "label": "4", "parent": null}, {"id": 5, "label": "5", "parent": null}], "hi": [1, 0], "marks": {"0": "cur", "2": "done", "4": "done", "5": "done"}}, "net": {"type": "graph", "nodes": [{"id": 0, "label": "0"}, {"id": 1, "label": "1"}, {"id": 2, "label": "2"}, {"id": 3, "label": "3"}, {"id": 4, "label": "4"}, {"id": 5, "label": "5"}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 2, "b": 3, "cls": "ok"}, {"a": 1, "b": 3, "cls": "hi"}], "hi": [1, 3], "marks": {}, "directed": false, "height": 230}, "tab": {"type": "kv", "rows": [["0", "0", "2"], ["1", "0", "（不是根，不再看）"], ["2", "2", "2"], ["3", "2", "（不是根，不再看）"], ["4", "4", "1"], ["5", "5", "1"]], "hi": [], "marks": {"0": "done", "2": "done", "4": "done", "5": "done"}, "cols": ["机器 i", "parent[i]", "component_size[i]"]}, "links": {"type": "array", "items": ["0-1", "2-3", "1-3", "0-2", "4-4", "5-3"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {}}}}, {"line": 59, "say": "_find_root：3 的父亲是 2，爷爷也是 2（父亲就是根），挂上去不变，跳到 <b>2<\/b>。", "stats": {"连通块数": 4, "find 次数": 6, "路径减半": 2, "成功合并": 2}, "views": {"forest": {"type": "tree", "nodes": [{"id": 0, "label": "0", "parent": null}, {"id": 1, "label": "1", "parent": 0}, {"id": 2, "label": "2", "parent": null}, {"id": 3, "label": "3", "parent": 2}, {"id": 4, "label": "4", "parent": null}, {"id": 5, "label": "5", "parent": null}], "hi": [3, 2], "marks": {"0": "done", "2": "cur", "4": "done", "5": "done"}}, "net": {"type": "graph", "nodes": [{"id": 0, "label": "0"}, {"id": 1, "label": "1"}, {"id": 2, "label": "2"}, {"id": 3, "label": "3"}, {"id": 4, "label": "4"}, {"id": 5, "label": "5"}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 2, "b": 3, "cls": "ok"}, {"a": 1, "b": 3, "cls": "hi"}], "hi": [1, 3], "marks": {}, "directed": false, "height": 230}, "tab": {"type": "kv", "rows": [["0", "0", "2"], ["1", "0", "（不是根，不再看）"], ["2", "2", "2"], ["3", "2", "（不是根，不再看）"], ["4", "4", "1"], ["5", "5", "1"]], "hi": [], "marks": {"0": "done", "2": "done", "4": "done", "5": "done"}, "cols": ["机器 i", "parent[i]", "component_size[i]"]}, "links": {"type": "array", "items": ["0-1", "2-3", "1-3", "0-2", "4-4", "5-3"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {}}}}, {"line": 79, "say": "1 的根是 <b>0<\/b>，3 的根是 <b>2<\/b>：根不同，这条边<b>连着两个不同的块<\/b>，要合并。", "stats": {"连通块数": 4, "find 次数": 6, "路径减半": 2, "成功合并": 2}, "views": {"net": {"type": "graph", "nodes": [{"id": 0, "label": "0"}, {"id": 1, "label": "1"}, {"id": 2, "label": "2"}, {"id": 3, "label": "3"}, {"id": 4, "label": "4"}, {"id": 5, "label": "5"}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 2, "b": 3, "cls": "ok"}, {"a": 1, "b": 3, "cls": "hi"}], "hi": [1, 3], "marks": {}, "directed": false, "height": 230}, "forest": {"type": "tree", "nodes": [{"id": 0, "label": "0", "parent": null}, {"id": 1, "label": "1", "parent": 0}, {"id": 2, "label": "2", "parent": null}, {"id": 3, "label": "3", "parent": 2}, {"id": 4, "label": "4", "parent": null}, {"id": 5, "label": "5", "parent": null}], "hi": [0, 2], "marks": {"0": "done", "2": "done", "4": "done", "5": "done"}}, "tab": {"type": "kv", "rows": [["0", "0", "2"], ["1", "0", "（不是根，不再看）"], ["2", "2", "2"], ["3", "2", "（不是根，不再看）"], ["4", "4", "1"], ["5", "5", "1"]], "hi": ["0", "2"], "marks": {"0": "done", "2": "done", "4": "done", "5": "done"}, "cols": ["机器 i", "parent[i]", "component_size[i]"]}, "links": {"type": "array", "items": ["0-1", "2-3", "1-3", "0-2", "4-4", "5-3"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {}}}}, {"line": 84, "say": "两块一样大（2 和 2），不交换，2 挂到 0 下。块大小变成 4，<b>component_count = 3<\/b>。按大小合并让树高不超过 log N，配合路径减半，每次摊还 O(α(N))。", "stats": {"连通块数": 3, "find 次数": 6, "路径减半": 2, "成功合并": 3}, "views": {"net": {"type": "graph", "nodes": [{"id": 0, "label": "0"}, {"id": 1, "label": "1"}, {"id": 2, "label": "2"}, {"id": 3, "label": "3"}, {"id": 4, "label": "4"}, {"id": 5, "label": "5"}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 2, "b": 3, "cls": "ok"}, {"a": 1, "b": 3, "cls": "ok"}], "hi": [], "marks": {}, "directed": false, "height": 230}, "forest": {"type": "tree", "nodes": [{"id": 0, "label": "0", "parent": null}, {"id": 1, "label": "1", "parent": 0}, {"id": 2, "label": "2", "parent": 0}, {"id": 3, "label": "3", "parent": 2}, {"id": 4, "label": "4", "parent": null}, {"id": 5, "label": "5", "parent": null}], "hi": [0, 2], "marks": {"0": "done", "4": "done", "5": "done", "2": "cur"}}, "tab": {"type": "kv", "rows": [["0", "0", "4"], ["1", "0", "（不是根，不再看）"], ["2", "0", "（不是根，不再看）"], ["3", "2", "（不是根，不再看）"], ["4", "4", "1"], ["5", "5", "1"]], "hi": ["0", "2"], "marks": {"0": "done", "4": "done", "5": "done"}, "cols": ["机器 i", "parent[i]", "component_size[i]"]}, "links": {"type": "array", "items": ["0-1", "2-3", "1-3", "0-2", "4-4", "5-3"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {}}}}, {"line": 74, "say": "links[3] = <b>[0,2]<\/b>：只有<b>跨块<\/b>的边才能让块数减一，所以先找两端的根。", "stats": {"连通块数": 3, "find 次数": 6, "路径减半": 2, "成功合并": 3}, "views": {"net": {"type": "graph", "nodes": [{"id": 0, "label": "0"}, {"id": 1, "label": "1"}, {"id": 2, "label": "2"}, {"id": 3, "label": "3"}, {"id": 4, "label": "4"}, {"id": 5, "label": "5"}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 2, "b": 3, "cls": "ok"}, {"a": 1, "b": 3, "cls": "ok"}, {"a": 0, "b": 2, "cls": "hi"}], "hi": [0, 2], "marks": {}, "directed": false, "height": 230}, "forest": {"type": "tree", "nodes": [{"id": 0, "label": "0", "parent": null}, {"id": 1, "label": "1", "parent": 0}, {"id": 2, "label": "2", "parent": 0}, {"id": 3, "label": "3", "parent": 2}, {"id": 4, "label": "4", "parent": null}, {"id": 5, "label": "5", "parent": null}], "hi": [0, 2], "marks": {"0": "done", "4": "done", "5": "done"}}, "tab": {"type": "kv", "rows": [["0", "0", "4"], ["1", "0", "（不是根，不再看）"], ["2", "0", "（不是根，不再看）"], ["3", "2", "（不是根，不再看）"], ["4", "4", "1"], ["5", "5", "1"]], "hi": [], "marks": {"0": "done", "4": "done", "5": "done"}, "cols": ["机器 i", "parent[i]", "component_size[i]"]}, "links": {"type": "array", "items": ["0-1", "2-3", "1-3", "0-2", "4-4", "5-3"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "cur"}, "ptrs": {}}}}, {"line": 59, "say": "_find_root：2 的父亲是 0，爷爷也是 0（父亲就是根），挂上去不变，跳到 <b>0<\/b>。", "stats": {"连通块数": 3, "find 次数": 8, "路径减半": 3, "成功合并": 3}, "views": {"forest": {"type": "tree", "nodes": [{"id": 0, "label": "0", "parent": null}, {"id": 1, "label": "1", "parent": 0}, {"id": 2, "label": "2", "parent": 0}, {"id": 3, "label": "3", "parent": 2}, {"id": 4, "label": "4", "parent": null}, {"id": 5, "label": "5", "parent": null}], "hi": [2, 0], "marks": {"0": "cur", "4": "done", "5": "done"}}, "net": {"type": "graph", "nodes": [{"id": 0, "label": "0"}, {"id": 1, "label": "1"}, {"id": 2, "label": "2"}, {"id": 3, "label": "3"}, {"id": 4, "label": "4"}, {"id": 5, "label": "5"}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 2, "b": 3, "cls": "ok"}, {"a": 1, "b": 3, "cls": "ok"}, {"a": 0, "b": 2, "cls": "hi"}], "hi": [0, 2], "marks": {}, "directed": false, "height": 230}, "tab": {"type": "kv", "rows": [["0", "0", "4"], ["1", "0", "（不是根，不再看）"], ["2", "0", "（不是根，不再看）"], ["3", "2", "（不是根，不再看）"], ["4", "4", "1"], ["5", "5", "1"]], "hi": [], "marks": {"0": "done", "4": "done", "5": "done"}, "cols": ["机器 i", "parent[i]", "component_size[i]"]}, "links": {"type": "array", "items": ["0-1", "2-3", "1-3", "0-2", "4-4", "5-3"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "cur"}, "ptrs": {}}}}, {"line": 79, "say": "0 的根是 0，2 的根也是 <b>0<\/b>：两端<b>早就在同一块<\/b>里，这条边是多余的，不能让块数再减一。跳过。", "stats": {"连通块数": 3, "find 次数": 8, "路径减半": 3, "成功合并": 3}, "views": {"net": {"type": "graph", "nodes": [{"id": 0, "label": "0"}, {"id": 1, "label": "1"}, {"id": 2, "label": "2"}, {"id": 3, "label": "3"}, {"id": 4, "label": "4"}, {"id": 5, "label": "5"}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 2, "b": 3, "cls": "ok"}, {"a": 1, "b": 3, "cls": "ok"}, {"a": 0, "b": 2, "cls": "dim"}, {"a": 0, "b": 2, "cls": "bad"}], "hi": [0, 2], "marks": {}, "directed": false, "height": 230}, "forest": {"type": "tree", "nodes": [{"id": 0, "label": "0", "parent": null}, {"id": 1, "label": "1", "parent": 0}, {"id": 2, "label": "2", "parent": 0}, {"id": 3, "label": "3", "parent": 2}, {"id": 4, "label": "4", "parent": null}, {"id": 5, "label": "5", "parent": null}], "hi": [0, 2], "marks": {"0": "cur", "4": "done", "5": "done"}}, "tab": {"type": "kv", "rows": [["0", "0", "4"], ["1", "0", "（不是根，不再看）"], ["2", "0", "（不是根，不再看）"], ["3", "2", "（不是根，不再看）"], ["4", "4", "1"], ["5", "5", "1"]], "hi": ["0"], "marks": {"0": "done", "4": "done", "5": "done"}, "cols": ["机器 i", "parent[i]", "component_size[i]"]}, "links": {"type": "array", "items": ["0-1", "2-3", "1-3", "0-2", "4-4", "5-3"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "cur"}, "ptrs": {}}}}, {"line": 74, "say": "links[4] = <b>[4,4]<\/b> 是自环，自己连自己不改变任何连通关系，跳过。", "stats": {"连通块数": 3, "find 次数": 8, "路径减半": 3, "成功合并": 3}, "views": {"net": {"type": "graph", "nodes": [{"id": 0, "label": "0"}, {"id": 1, "label": "1"}, {"id": 2, "label": "2"}, {"id": 3, "label": "3"}, {"id": 4, "label": "4"}, {"id": 5, "label": "5"}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 2, "b": 3, "cls": "ok"}, {"a": 1, "b": 3, "cls": "ok"}, {"a": 0, "b": 2, "cls": "dim"}], "hi": [], "marks": {}, "directed": false, "height": 230}, "forest": {"type": "tree", "nodes": [{"id": 0, "label": "0", "parent": null}, {"id": 1, "label": "1", "parent": 0}, {"id": 2, "label": "2", "parent": 0}, {"id": 3, "label": "3", "parent": 2}, {"id": 4, "label": "4", "parent": null}, {"id": 5, "label": "5", "parent": null}], "hi": [], "marks": {"0": "done", "4": "cur", "5": "done"}}, "tab": {"type": "kv", "rows": [["0", "0", "4"], ["1", "0", "（不是根，不再看）"], ["2", "0", "（不是根，不再看）"], ["3", "2", "（不是根，不再看）"], ["4", "4", "1"], ["5", "5", "1"]], "hi": [], "marks": {"0": "done", "4": "done", "5": "done"}, "cols": ["机器 i", "parent[i]", "component_size[i]"]}, "links": {"type": "array", "items": ["0-1", "2-3", "1-3", "0-2", "4-4", "5-3"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "cur"}, "ptrs": {}}}}, {"line": 74, "say": "links[5] = <b>[5,3]<\/b>：只有<b>跨块<\/b>的边才能让块数减一，所以先找两端的根。", "stats": {"连通块数": 3, "find 次数": 8, "路径减半": 3, "成功合并": 3}, "views": {"net": {"type": "graph", "nodes": [{"id": 0, "label": "0"}, {"id": 1, "label": "1"}, {"id": 2, "label": "2"}, {"id": 3, "label": "3"}, {"id": 4, "label": "4"}, {"id": 5, "label": "5"}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 2, "b": 3, "cls": "ok"}, {"a": 1, "b": 3, "cls": "ok"}, {"a": 0, "b": 2, "cls": "dim"}, {"a": 5, "b": 3, "cls": "hi"}], "hi": [5, 3], "marks": {}, "directed": false, "height": 230}, "forest": {"type": "tree", "nodes": [{"id": 0, "label": "0", "parent": null}, {"id": 1, "label": "1", "parent": 0}, {"id": 2, "label": "2", "parent": 0}, {"id": 3, "label": "3", "parent": 2}, {"id": 4, "label": "4", "parent": null}, {"id": 5, "label": "5", "parent": null}], "hi": [5, 3], "marks": {"0": "done", "4": "done", "5": "done"}}, "tab": {"type": "kv", "rows": [["0", "0", "4"], ["1", "0", "（不是根，不再看）"], ["2", "0", "（不是根，不再看）"], ["3", "2", "（不是根，不再看）"], ["4", "4", "1"], ["5", "5", "1"]], "hi": [], "marks": {"0": "done", "4": "done", "5": "done"}, "cols": ["机器 i", "parent[i]", "component_size[i]"]}, "links": {"type": "array", "items": ["0-1", "2-3", "1-3", "0-2", "4-4", "5-3"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "cur"}, "ptrs": {}}}}, {"line": 59, "say": "_find_root 路径减半：3 的父亲是 2、爷爷是 <b>0<\/b>，把 parent[3] 直接改成 0，再跳到 0。<b>路径砍了一半<\/b>，下次再找 3 就少走一步。", "stats": {"连通块数": 3, "find 次数": 10, "路径减半": 4, "成功合并": 3}, "views": {"forest": {"type": "tree", "nodes": [{"id": 0, "label": "0", "parent": null}, {"id": 1, "label": "1", "parent": 0}, {"id": 2, "label": "2", "parent": 0}, {"id": 3, "label": "3", "parent": 0}, {"id": 4, "label": "4", "parent": null}, {"id": 5, "label": "5", "parent": null}], "hi": [3, 0], "marks": {"0": "cur", "4": "done", "5": "done"}}, "net": {"type": "graph", "nodes": [{"id": 0, "label": "0"}, {"id": 1, "label": "1"}, {"id": 2, "label": "2"}, {"id": 3, "label": "3"}, {"id": 4, "label": "4"}, {"id": 5, "label": "5"}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 2, "b": 3, "cls": "ok"}, {"a": 1, "b": 3, "cls": "ok"}, {"a": 0, "b": 2, "cls": "dim"}, {"a": 5, "b": 3, "cls": "hi"}], "hi": [5, 3], "marks": {}, "directed": false, "height": 230}, "tab": {"type": "kv", "rows": [["0", "0", "4"], ["1", "0", "（不是根，不再看）"], ["2", "0", "（不是根，不再看）"], ["3", "2", "（不是根，不再看）"], ["4", "4", "1"], ["5", "5", "1"]], "hi": [], "marks": {"0": "done", "4": "done", "5": "done"}, "cols": ["机器 i", "parent[i]", "component_size[i]"]}, "links": {"type": "array", "items": ["0-1", "2-3", "1-3", "0-2", "4-4", "5-3"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "cur"}, "ptrs": {}}}}, {"line": 79, "say": "5 的根是 <b>5<\/b>，3 的根是 <b>0<\/b>：根不同，这条边<b>连着两个不同的块<\/b>，要合并。", "stats": {"连通块数": 3, "find 次数": 10, "路径减半": 4, "成功合并": 3}, "views": {"net": {"type": "graph", "nodes": [{"id": 0, "label": "0"}, {"id": 1, "label": "1"}, {"id": 2, "label": "2"}, {"id": 3, "label": "3"}, {"id": 4, "label": "4"}, {"id": 5, "label": "5"}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 2, "b": 3, "cls": "ok"}, {"a": 1, "b": 3, "cls": "ok"}, {"a": 0, "b": 2, "cls": "dim"}, {"a": 5, "b": 3, "cls": "hi"}], "hi": [5, 3], "marks": {}, "directed": false, "height": 230}, "forest": {"type": "tree", "nodes": [{"id": 0, "label": "0", "parent": null}, {"id": 1, "label": "1", "parent": 0}, {"id": 2, "label": "2", "parent": 0}, {"id": 3, "label": "3", "parent": 0}, {"id": 4, "label": "4", "parent": null}, {"id": 5, "label": "5", "parent": null}], "hi": [5, 0], "marks": {"0": "done", "4": "done", "5": "done"}}, "tab": {"type": "kv", "rows": [["0", "0", "4"], ["1", "0", "（不是根，不再看）"], ["2", "0", "（不是根，不再看）"], ["3", "0", "（不是根，不再看）"], ["4", "4", "1"], ["5", "5", "1"]], "hi": ["5", "0"], "marks": {"0": "done", "4": "done", "5": "done"}, "cols": ["机器 i", "parent[i]", "component_size[i]"]}, "links": {"type": "array", "items": ["0-1", "2-3", "1-3", "0-2", "4-4", "5-3"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "cur"}, "ptrs": {}}}}, {"line": 83, "say": "component_size[5] = 1 &lt; component_size[0] = 4：first_root 那块更小，<b>交换<\/b>，保证总是小块挂到大块下，否则树会被喂成一条长链。", "stats": {"连通块数": 3, "find 次数": 10, "路径减半": 4, "成功合并": 3}, "views": {"forest": {"type": "tree", "nodes": [{"id": 0, "label": "0", "parent": null}, {"id": 1, "label": "1", "parent": 0}, {"id": 2, "label": "2", "parent": 0}, {"id": 3, "label": "3", "parent": 0}, {"id": 4, "label": "4", "parent": null}, {"id": 5, "label": "5", "parent": null}], "hi": [5, 0], "marks": {"0": "done", "4": "done", "5": "done"}}, "tab": {"type": "kv", "rows": [["0", "0", "4"], ["1", "0", "（不是根，不再看）"], ["2", "0", "（不是根，不再看）"], ["3", "0", "（不是根，不再看）"], ["4", "4", "1"], ["5", "5", "1"]], "hi": ["5", "0"], "marks": {"0": "done", "4": "done", "5": "done"}, "cols": ["机器 i", "parent[i]", "component_size[i]"]}, "links": {"type": "array", "items": ["0-1", "2-3", "1-3", "0-2", "4-4", "5-3"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "cur"}, "ptrs": {}}, "net": {"type": "graph", "nodes": [{"id": 0, "label": "0"}, {"id": 1, "label": "1"}, {"id": 2, "label": "2"}, {"id": 3, "label": "3"}, {"id": 4, "label": "4"}, {"id": 5, "label": "5"}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 2, "b": 3, "cls": "ok"}, {"a": 1, "b": 3, "cls": "ok"}, {"a": 0, "b": 2, "cls": "dim"}, {"a": 5, "b": 3, "cls": "hi"}], "hi": [5, 3], "marks": {}, "directed": false, "height": 230}}}, {"line": 84, "say": "大小 4 &gt; 1，小块的根 5 挂到大块的根 0 下（上一行保证了 first_root 那块不小于 second_root 那块）。块大小变成 5，<b>component_count = 2<\/b>。按大小合并让树高不超过 log N，配合路径减半，每次摊还 O(α(N))。", "stats": {"连通块数": 2, "find 次数": 10, "路径减半": 4, "成功合并": 4}, "views": {"net": {"type": "graph", "nodes": [{"id": 0, "label": "0"}, {"id": 1, "label": "1"}, {"id": 2, "label": "2"}, {"id": 3, "label": "3"}, {"id": 4, "label": "4"}, {"id": 5, "label": "5"}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 2, "b": 3, "cls": "ok"}, {"a": 1, "b": 3, "cls": "ok"}, {"a": 5, "b": 3, "cls": "ok"}, {"a": 0, "b": 2, "cls": "dim"}], "hi": [], "marks": {}, "directed": false, "height": 230}, "forest": {"type": "tree", "nodes": [{"id": 0, "label": "0", "parent": null}, {"id": 1, "label": "1", "parent": 0}, {"id": 2, "label": "2", "parent": 0}, {"id": 3, "label": "3", "parent": 0}, {"id": 4, "label": "4", "parent": null}, {"id": 5, "label": "5", "parent": 0}], "hi": [0, 5], "marks": {"0": "done", "4": "done", "5": "cur"}}, "tab": {"type": "kv", "rows": [["0", "0", "5"], ["1", "0", "（不是根，不再看）"], ["2", "0", "（不是根，不再看）"], ["3", "0", "（不是根，不再看）"], ["4", "4", "1"], ["5", "0", "（不是根，不再看）"]], "hi": ["0", "5"], "marks": {"0": "done", "4": "done"}, "cols": ["机器 i", "parent[i]", "component_size[i]"]}, "links": {"type": "array", "items": ["0-1", "2-3", "1-3", "0-2", "4-4", "5-3"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "cur"}, "ptrs": {}}}}, {"line": 89, "say": "剩 <b>2<\/b> 块，返回 max(0, 2 − 1) = <b>1<\/b>。为什么是块数减一：一条新边最多把两块并成一块（下界 C−1）；每块挑一个代表依次连起来正好 C−1 条（上界）。初始化 O(N)，每条边两次 find 摊还 O(α(N))，总 <b>O(N + M·α(N))<\/b>；只有两个长度 N 的数组，find 是循环不是递归，空间 <b>O(N)<\/b>。", "stats": {"连通块数": 2, "find 次数": 10, "路径减半": 4, "成功合并": 4}, "views": {"net": {"type": "graph", "nodes": [{"id": 0, "label": "0"}, {"id": 1, "label": "1"}, {"id": 2, "label": "2"}, {"id": 3, "label": "3"}, {"id": 4, "label": "4"}, {"id": 5, "label": "5"}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 2, "b": 3, "cls": "ok"}, {"a": 1, "b": 3, "cls": "ok"}, {"a": 5, "b": 3, "cls": "ok"}, {"a": 0, "b": 2, "cls": "dim"}], "hi": [], "marks": {}, "directed": false, "height": 230}, "forest": {"type": "tree", "nodes": [{"id": 0, "label": "0", "parent": null}, {"id": 1, "label": "1", "parent": 0}, {"id": 2, "label": "2", "parent": 0}, {"id": 3, "label": "3", "parent": 0}, {"id": 4, "label": "4", "parent": null}, {"id": 5, "label": "5", "parent": 0}], "hi": [], "marks": {"0": "done", "4": "done"}}, "tab": {"type": "kv", "rows": [["0", "0", "5"], ["1", "0", "（不是根，不再看）"], ["2", "0", "（不是根，不再看）"], ["3", "0", "（不是根，不再看）"], ["4", "4", "1"], ["5", "0", "（不是根，不再看）"]], "hi": [], "marks": {"0": "done", "4": "done"}, "cols": ["机器 i", "parent[i]", "component_size[i]"]}, "links": {"type": "array", "items": ["0-1", "2-3", "1-3", "0-2", "4-4", "5-3"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "done"}, "ptrs": {}}}}]}], "why": {"title": "为什么 ttl=1 只计数不建图，为什么不限 ttl 要数连通块", "nav": "为什么这样做", "intro": ["关键一句：<b>题目只问「要加几条」，不问「加哪几条」<\/b>。ttl=1 时最终图必须是完全图，缺几条就要加几条，所以答案 = 完全图边数 − 已有不同边数，一个减法；建邻接表、开矩阵逐对检查都是在做没人要的枚举。", "不限 ttl 时完全变了：已有边数推不出答案（同样 3 条边，可能连成一棵树，也可能是三角形加一个孤点），必须知道「有几块」。"], "boxes": [{"win": true, "tag": "主解：边集合计数", "title": "每条 link 一次 set 操作", "items": ["归一化 (min, max)：(0,1) 和 (1,0) 是同一条无向边，必须先变成同一个代表，set 才能去重。", "跳过自环：完全图里没有自环，算进去会让答案少 1。", "下界 = 上界：每一对缺边只能靠一条新边补；全补上正好是完全图。", "期望 O(M) 时间、O(U) 空间，和机器数 N 无关（n(n−1)/2 是公式）。"]}, {"win": false, "tag": "最自然的替代：邻接矩阵", "title": "开 N×N 布尔表逐对数缺边", "items": ["O(N² + M) 时间、O(N²) 空间。", "N = 10^5、只有 10 条边时要 10^10 格，建都建不出来；集合只存 10 条。", "唯一优势：能把缺的边逐条列出来。但那时答案本身就有 O(N²) 条，题目没要。", "题解 main 里用邻接集合穷举 0..5 台机器的所有图对拍，就是这个思路。"]}, {"win": true, "tag": "Follow-up：并查集数块", "title": "只关心连通性，边可以流进来", "items": ["根相同 → 多余边，跳过；根不同 → 合并，块数 −1。", "按大小合并 + 路径减半：树高 ≤ log N，摊还 O(α(N))。", "答案 C−1：一条新边最多减少一块；每块一个代表串起来正好 C−1 条。", "不同于 LC 1319：这里只加不拆，永远有解，不会返回 −1。"]}, {"win": false, "tag": "替代：DFS / BFS 数块", "title": "时间一样，但要先建邻接表", "items": ["O(N + M) 时间，但邻接表要 O(N + M) 空间。", "优势：顺手拿到每块有哪些机器、块内路径。", "边是流式来的就不行：每来一条边要重新遍历；并查集每条边 O(α)。"]}]}, "scale": {"title": "规模一变，谁先扛不住", "intro": ["左边两个滑块调机器数 N 和边数 M。条长是按最坏情况估的基本操作数，每组按最大的那条画满。"], "params": [{"id": "N", "label": "机器数 N", "min": 1, "max": 7, "val": 5, "log": true}, {"id": "M", "label": "边数 M", "min": 0, "max": 7, "val": 3, "log": true}], "groups": [{"title": "ttl=1：算要补几条（时间）", "unit": " 次", "rows": [["集合计数 O(M)", "M", "g"], ["邻接矩阵 O(N²+M)", "N*N+M", "c"]]}, {"title": "ttl=1：内存", "unit": " 格", "rows": [["集合 O(U)（U ≤ M）", "M", "g"], ["邻接矩阵 O(N²)", "N*N", "c"]]}, {"title": "不限 ttl：时间 / 内存", "unit": "", "rows": [["并查集时间 O(N+M·α)", "N+M*4", "g"], ["DFS/BFS 时间 O(N+M)", "N+M", "g"], ["并查集内存 O(N)", "2*N", "g"], ["DFS/BFS 邻接表 O(N+M)", "N+2*M", ""]]}], "note": "α(N) 在任何实际规模下不超过 4，按 4 估。集合计数的 U 是不同有效边数，最坏等于 M。邻接表每条无向边存两次。"}, "ops": {"title": "每个操作到底花多少", "intro": ["机器是点，link 是无向边。ttl=1 只碰边，不碰点；不限 ttl 只碰点的根。"], "cols": ["操作", "代码", "做了什么", "代价", "动画里在哪"], "code_col": 1, "cost_col": 3, "rows": [["跳过自环", "if first_machine == second_machine", "自己连自己不算边", "O(1)", "场景 1 [2,2]、场景 2 [4,4]"], ["归一化", "min(...) / max(...)", "无向边统一成 (小, 大)", "O(1)", "场景 1 [1,0] 变成 (0,1)"], ["放进集合", "existing_edges.add(...)", "已经有就不变（去重）", "期望 O(1)", "场景 1 集合变长或不变"], ["完全图边数", "n * (n - 1) // 2", "每一对机器一条边", "O(1)，一个公式", "场景 1 最后两帧"], ["找根（路径减半）", "parent[machine] = parent[parent[machine]]", "挂到爷爷上再跳过去", "摊还 O(α(N))", "场景 2 森林里节点往上跳"], ["按大小合并", "parent[second_root] = first_root", "小块的根挂到大块的根下，块数 −1", "O(1)", "场景 2 两棵树合成一棵"], ["数答案", "max(0, component_count - 1)", "C 块需要 C−1 条；n=0 时不能是 −1", "O(1)", "场景 2 最后一帧"]]}, "cmp_note": "N 是机器数，M 是输入边数，U 是不同的有效边数，α 是反阿克曼函数（≤ 4）。面试先问清「无向、有重复边和自环吗」，ttl=1 说出「只计数不建图」；不限 ttl 先给并查集，再说「要每块的成员或路径就换 DFS/BFS，边流式来就并查集」。", "extra": [{"id": "proof", "title": "为什么答案一定对（不变量）", "nav": "为什么一定对", "html": "<p><b>ttl=1：集合计数<\/b><\/p><ol><li><b>不变量<\/b>：扫完前 i 条 links 后，existing_edges 恰好是这 i 条里出现过的不同无向边（不含自环），每条只存一份 (小, 大)。<\/li><li><b>保持<\/b>：自环直接跳过；其它边归一化后 add，已经在集合里就不变，不在就加一份。<\/li><li><b>结束<\/b>：ttl=1 时 a 到 b 只能走直连边，所以最终必须是完全图。每对缺边的机器只能靠一条连它俩的新边补（下界），补完就是完全图（上界），答案 = n(n−1)/2 − len(existing_edges)。<\/li><\/ol><p><b>不限 ttl：并查集<\/b><\/p><ol><li><b>不变量<\/b>：component_count = 森林里根的个数 = 已读 links 构成的图的连通块数；每个根的 component_size 是它那棵树的节点数。<\/li><li><b>保持<\/b>：根相同的边不改变连通关系，跳过；根不同时把小根挂到大根下，两块并成一块，根数 −1，大小相加。<\/li><li><b>结束<\/b>：一条新边最多把两块并成一块，所以至少 C−1 条；每块挑一个代表依次相连，正好 C−1 条就连通。n=0 时 C=0，用 max(0, …) 兜底。<\/li><\/ol>"}, {"id": "pitfalls", "title": "易错现场", "nav": "易错", "html": "<ol><li><b>不归一化<\/b>：直接存 (a, b)，[0,1] 和 [1,0] 算成两条，样例返回 3，正确是 4。<\/li><li><b>不跳过自环<\/b>：[2,2] 被当成一条已有边，样例返回 3，正确是 4。<\/li><li><b>union 不判同根就减块数<\/b>：n=3、links=[[0,1],[1,0]]，第二条又减一次，返回 0，正确是 1（机器 2 还孤零零的）。场景 2 里 [0,2] 就是这种同根边。<\/li><li><b>照搬 LC 1319 的「边数 &lt; n−1 返回 −1」<\/b>：n=5、links=[[0,1]] 会返回 −1，正确是 3。这题能加新线，永远有解。<\/li><li><b>ttl=2 的「中心方案」当成最优<\/b>：挑一台当中心连所有机器是可行解，但 5 台连成环时本来就满足 2 跳，答案是 0；题解注释明说它只是上界。<\/li><\/ol>"}], "uml": [{"title": "主流程：两问两种骨架", "src": "flowchart TD\n  A[n, links] --> B{ttl = 1?}\n  B -- 是 --> C[逐条 link]\n  C --> C1{自环?}\n  C1 -- 是 --> C\n  C1 -- 否 --> C2[归一化成 min, max 放进 set]\n  C2 --> C\n  C --> C3[n n-1 / 2 减 len set]\n  B -- 不限 --> D[parent = 自己, size = 1, count = n]\n  D --> D1[逐条 link]\n  D1 --> D2{自环或同根?}\n  D2 -- 是 --> D1\n  D2 -- 否 --> D3[小根挂到大根, count - 1]\n  D3 --> D1\n  D1 --> D4[max 0, count - 1]"}, {"title": "类图：函数和它们的状态", "src": "classDiagram\n  class TtlNetworkModule {\n    +min_new_ttl1(n, links) int\n    +min_new_unlimited(n, links) int\n    -_find_root(parent, machine) int\n  }\n  class EdgeSet {\n    +existing_edges set of pair\n    +只存 小, 大\n  }\n  class UnionFindState {\n    +parent list\n    +component_size list\n    +component_count int\n  }\n  TtlNetworkModule ..> EdgeSet : ttl = 1\n  TtlNetworkModule ..> UnionFindState : 不限 ttl\n  UnionFindState ..> TtlNetworkModule : _find_root 路径减半"}, {"title": "时序图：处理一条跨块的边", "src": "sequenceDiagram\n  participant U as min_new_unlimited\n  participant F as _find_root\n  U->>F: _find_root parent, first_machine\n  F-->>U: first_root\n  U->>F: _find_root parent, second_machine\n  F-->>U: second_root\n  alt 根相同\n    U->>U: continue 多余边\n  else 根不同\n    U->>U: 小块根挂到大块根下\n    U->>U: size 相加, count - 1\n  end"}], "understand": {"plain": ["有 <b>n 台机器<\/b>（编号 0..n−1）和已有的无向连接 <b>links<\/b>；消息沿连接走，最多走 <b>ttl 跳<\/b>。", "问：最少再加几条连接，才能让<b>任意两台<\/b>都能把消息送到。主问 ttl = 1（必须两两直连）；follow-up 不限 ttl（连通就行）。", "links 里可能有重复（[0,1] 和 [1,0] 是同一条）和自环（[2,2]），都不算新的连接。"], "examples": [{"name": "样例（题面没给数，sol 补的例子）", "input": {"n": {"type": "array", "items": ["4"], "hi": [], "marks": {}, "ptrs": {}}, "links": {"type": "array", "items": ["[0,1]", "[1,0]", "[1,2]", "[2,2]"], "hi": [], "marks": {"1": "dim", "3": "dim"}, "ptrs": {}}, "已有连接画成图": {"type": "graph", "nodes": [{"id": 0, "label": "0", "sub": "机器", "x": 0.15, "y": 0.2}, {"id": 1, "label": "1", "sub": "机器", "x": 0.85, "y": 0.2}, {"id": 2, "label": "2", "sub": "机器", "x": 0.85, "y": 0.85}, {"id": 3, "label": "3", "sub": "机器", "x": 0.15, "y": 0.85}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 1, "b": 2, "cls": "ok"}], "hi": [], "marks": {}, "directed": false, "height": 230}}, "output": {"ttl = 1 要加几条": {"type": "array", "items": ["4"], "hi": [], "marks": {"0": "ok"}, "ptrs": {}}, "不限 ttl 要加几条": {"type": "array", "items": ["1"], "hi": [], "marks": {"0": "ok"}, "ptrs": {}}, "ttl = 1 要补的线（红虚线）": {"type": "graph", "nodes": [{"id": 0, "label": "0", "sub": "机器", "x": 0.15, "y": 0.2}, {"id": 1, "label": "1", "sub": "机器", "x": 0.85, "y": 0.2}, {"id": 2, "label": "2", "sub": "机器", "x": 0.85, "y": 0.85}, {"id": 3, "label": "3", "sub": "机器", "x": 0.15, "y": 0.85}], "edges": [{"a": 0, "b": 1, "cls": "ok"}, {"a": 1, "b": 2, "cls": "ok"}, {"a": 0, "b": 2, "cls": "bad", "label": "新加"}, {"a": 0, "b": 3, "cls": "bad", "label": "新加"}, {"a": 1, "b": 3, "cls": "bad", "label": "新加"}, {"a": 2, "b": 3, "cls": "bad", "label": "新加"}], "hi": [], "marks": {}, "directed": false, "height": 230}}, "why": "真连接只有 0-1、1-2。ttl = 1：6 对里缺 4 对 -> <b>4<\/b>；不限 ttl：{0,1,2} 和 {3} 两组 -> <b>1<\/b>。"}], "rules": [{"rule": "连接是无向的，重复的只算一次。", "eg": "min_new_ttl1(2, [[0,1],[1,0],[0,1]]) -> 0。"}, {"rule": "自环不算连接。", "eg": "min_new_ttl1(3, [[0,0]]) -> 3（还是缺 3 对）。"}, {"rule": "ttl = 1 时，连成一条链也不够，必须两两直连。", "eg": "n = 4，links = [[0,1],[1,2],[2,3]]：ttl = 1 -> 3，不限 ttl -> 0。"}, {"rule": "一条边都没有时：ttl = 1 补满完全图，不限 ttl 补成一棵树。", "eg": "n = 5，links = []：ttl = 1 -> 10，不限 ttl -> 4。"}], "idea": {"signals": ["「最多 ttl = 1 跳」：a 到 b 只能走直连 -> 目标图是<b>完全图<\/b>，变成纯计数题，不用建图。", "「[0,1] 和 [1,0]、[2,2]」：输入有重复和自环 -> 要把边归一成 (小, 大) 放进<b>集合<\/b>去重。", "「不限 ttl，只要连通」：只关心谁和谁在一组 -> <b>连通块<\/b>，用并查集（或 DFS）数块（LC 1319）。"], "derive": ["手算第一步是把 links 整理成真连接：去掉反向重复、去掉自环 -> 代码里的 (min, max) + set。", "ttl = 1 时我们数的是「6 对里缺几对」-> n(n−1)/2 − 集合大小。", "不限 ttl 时我们数的是「有几组连在一起」-> 每条边把两组合成一组，组数 −1 -> 并查集，最后答案是组数 − 1。"], "why": ["<b>ttl = 1 下界<\/b>：每一对缺边的机器都必须加一条连它们自己的边，一条新边只补一对，所以至少要「缺的对数」条。", "<b>ttl = 1 上界<\/b>：把缺的全补上就是完全图，正好这么多条。上下界相等。", "<b>不限 ttl<\/b>：C 组之间每加一条边最多把组数减 1，所以至少 C − 1 条；把各组代表串起来正好 C − 1 条。", "更细的论证和 trace 见下文「ttl = 1 为什么就是完全图减已有边」和 follow-up 一节。"], "not": ["「完全图边数 − links 条数」不去重：样例得 6 − 4 = <b>2<\/b>（实跑），正确是 4，反向重复和自环被当成了真连接。", "「不限 ttl：n − 1 − 边数」：n = 4，links = [[0,1],[1,2],[2,0]] 得 <b>0<\/b>，正确是 1（实跑），环上的边不减少组数。"]}, "ask": ["连接是无向的吗？（是）", "有重复边、自环吗？（有，重复只算一次，自环忽略）", "ttl 跳数怎么数？ttl = 1 是不是必须直连？（是，面经是转述，要确认「跳」的定义）", "只能在现有机器之间加边，不能加中转机器吧？（对）"], "card": "<p><b>题目<\/b>：n 台机器、已有无向连接 links，消息最多走 ttl 跳。最少再加几条连接让任意两台互通？<\/p><p><b>样例<\/b>：n = 4，links = [[0,1],[1,0],[1,2],[2,2]] -> ttl = 1 要 <b>4<\/b> 条；不限 ttl 要 <b>1<\/b> 条。<\/p><p>左边先像人一样手算一遍，不看代码。<\/p>"}, "code": "# ===== 题目理解 =====\n# 有 n 台机器，只能在这些机器之间添加无向连接。\n# ttl=1 时，任意两台机器必须直连，求最少新增边数。\n# 没有 ttl 限制时，只需让所有机器连通，求最少新增边数。\n# 假设：n >= 0，机器编号为 0 到 n-1，links 每项有两个合法编号；\n# 重复边和反向边算同一条，自环忽略；n=0 或 1 时答案都是 0。\n# ===== 样例答案 =====\n# 题面没有具体数值样例，这里补充示例：\n# 输入 n=4, links=[[0, 1], [1, 0], [1, 2], [2, 2]]。\n# ttl=1 -> 输出 4：完全图有 6 条边，已有 2 条不同的有效边。\n# 无 ttl -> 输出 1：{0, 1, 2} 和 {3} 两个连通块需要一条边连接。\n# ===== 核心思路（分步骤）=====\n# 1. ttl=1 要求完全图，一共有 n*(n-1)//2 条无向边。\n# 2. 忽略自环，把边的两个端点按从小到大排列，存入集合去重。\n# 3. 完全图边数减去集合大小，就是必须补上的边数；不用建立邻接表。\n# 4. 无 ttl 时，用并查集维护连通块。初始每台机器各为一个块。\n# 5. 每条边的两端若属于不同块，就按块大小合并，块数减一。\n# 6. C 个块至少需要 C-1 条新边；依次连接各块代表就能达到此下界。\n# ===== 代码结构 =====\n# - min_new_ttl1(n, links)：统计不同有效边，返回完全图缺少的边数。\n# - _find_root(parent, machine)：迭代寻找并压缩并查集路径。\n# - min_new_unlimited(n, links)：合并已有连接，返回连通块数减一。\n# - main：初始化样例，测试空图、重复边、自环、完全图和暴力对拍。\n# ===== 复杂度 =====\n# N 为机器数，M 为输入边数，U 为不同有效边数，alpha 为反阿克曼函数。\n# 主解 ttl=1：期望时间 O(M)，因为扫描所有边并进行集合操作；\n# 空间 O(U)，因为集合只保存不同的有效边，空集合占常数空间。\n# 无 ttl：时间 O(N + M*alpha(N))，因为初始化数组并按大小合并、压缩路径；\n# 空间 O(N)，因为只存父节点和块大小数组，查找是迭代的。\n# 对比：邻接矩阵枚举缺边需要 O(N^2+M)，主解只计数，适合机器多、边少。\n# ===== 解法对比 =====\n# - 邻接矩阵：时间 O(N^2+M)，空间 O(N^2) | 优势：直观且能列出缺边；\n#   劣势：大图成本高 | 什么时候选它：小图、需要枚举所有缺边。\n# - 集合计数（ttl=1）：期望时间 O(M)，空间 O(U) | 优势：不建图；\n#   劣势：集合仍需存不同边 | 什么时候选它：只求新增边数。\n# - DFS/BFS（无 ttl）：时间 O(N+M)，空间 O(N+M) | 优势：能取各块节点；\n#   劣势：需要邻接表 | 什么时候选它：已有图，或还要遍历各块。\n# - 并查集（无 ttl）：时间 O(N+M*alpha(N))，空间 O(N) | 优势：适合流式边；\n#   劣势：不能直接得到块内路径 | 什么时候选它：只关心连通性。\n\n\ndef min_new_ttl1(n: int, links: list[list[int]]) -> int:\n    existing_edges = set()  # 不同有效无向边 unique valid undirected edges\n    for first_machine, second_machine in links:\n        # first_machine / second_machine：连接两端的机器 endpoint machines\n        if first_machine == second_machine:\n            continue\n        smaller_machine = min(first_machine, second_machine)  # 小端点 smaller endpoint\n        larger_machine = max(first_machine, second_machine)  # 大端点 larger endpoint\n        existing_edges.add((smaller_machine, larger_machine))\n\n    complete_edge_count = n * (n - 1) // 2  # 完全图边数 complete graph edge count\n    return complete_edge_count - len(existing_edges)\n\n\ndef _find_root(parent: list[int], machine: int) -> int:\n    # parent：父节点数组 parent array；machine：当前机器 current machine\n    while parent[machine] != machine:\n        parent[machine] = parent[parent[machine]]\n        machine = parent[machine]\n    return machine\n\n\n# ===== Follow-up 1：没有 ttl，只要连通 =====\n# 复杂度：时间 O(N+M*alpha(N))，因为初始化和带路径压缩的按大小合并；\n# 空间 O(N)，因为保存两个长度为 N 的数组，不存边或递归栈。\n# 相比主解，需要统计连通块，不能仅根据已有边数推算答案。\ndef min_new_unlimited(n: int, links: list[list[int]]) -> int:\n    # 🔴 改动1：用并查集代替边集合，因为目标改成维护连通块。\n    parent = list(range(n))  # 父节点数组 parent array\n    component_size = [1] * n  # 各根的块大小 component sizes at roots\n    component_count = n  # 当前连通块数 current component count\n    for first_machine, second_machine in links:\n        if first_machine == second_machine:\n            continue\n        # 🔴 改动2：查找两端的根，因为只有跨块的边才能减少连通块。\n        first_root = _find_root(parent, first_machine)  # 第一端的根 first root\n        second_root = _find_root(parent, second_machine)  # 第二端的根 second root\n        if first_root == second_root:\n            continue\n        # 🔴 改动3：小块挂到大块下，避免并查集退化成长链。\n        if component_size[first_root] < component_size[second_root]:\n            first_root, second_root = second_root, first_root\n        parent[second_root] = first_root\n        component_size[first_root] += component_size[second_root]\n        component_count -= 1\n\n    # 🔴 改动4：返回连通块数减一；空网络也不需要新增连接。\n    return max(0, component_count - 1)\n\n\n# ===== Follow-up 2：ttl=2 或更一般的限制（按题面不写代码）=====\n# ttl=2 时，选择一台已有机器作为中心，把它和所有其他机器相连即可。\n# 这是可行的补边上界，不保证最优：已有环等结构可能根本不需要补边。\n# 精确求一般图的最少补边需要额外讨论规模，不能照搬完全图公式。\n# 小规模可枚举缺边子集，再用每个起点的 BFS 检查直径是否不超过 ttl。\n# 复杂度：设 K 为缺边数，时间 O(2^K*N*(N+M+K))，因为枚举后逐点 BFS；\n# 空间 O(N+M+K)，因为需要存候选图和 BFS 队列，逐个候选处理。\n# 大规模先澄清能否接受启发式；中心方案可行，但不能声称最少。\n# ===== 常见追问（按题面不额外写代码）=====\n# 1. N 大、边少：ttl=1 不建图，集合扫描期望 O(M) 时间、O(U) 空间。\n# 2. 流式边：保留并查集状态，每条边做 union，实时读取 component_count。\n#    初始化 O(N)，单次合并摊还 O(alpha(N))，总空间 O(N)。\n# 3. 输出具体新边：各连通块取一个代表，依次连接相邻代表，共 C-1 条。\n#    并查集完成后扫描机器取根，时间 O(N*alpha(N))，额外空间 O(C)。\n\n\nif __name__ == '__main__':\n    # 初始化输入 init input\n    machine_count = 4  # 机器数 machine count\n    sample_links = [[0, 1], [1, 0], [1, 2], [2, 2]]  # 样例边 sample links\n    assert min_new_ttl1(machine_count, sample_links) == 4\n    assert min_new_unlimited(machine_count, sample_links) == 1\n\n    # 测试用例 test cases：空输入、单节点、无边、重复边、自环、已连通。\n    assert min_new_ttl1(0, []) == 0\n    assert min_new_unlimited(0, []) == 0\n    assert min_new_ttl1(1, [[0, 0]]) == 0\n    assert min_new_unlimited(1, [[0, 0]]) == 0\n    assert min_new_ttl1(5, []) == 10\n    assert min_new_unlimited(5, []) == 4\n    assert min_new_ttl1(2, [[0, 1], [1, 0], [0, 1]]) == 0\n    assert min_new_unlimited(2, [[0, 1], [1, 0], [0, 1]]) == 0\n    assert min_new_ttl1(4, [[0, 1], [1, 2], [2, 3]]) == 3\n    assert min_new_unlimited(4, [[0, 1], [1, 2], [2, 3]]) == 0\n\n    # 穷举小图并用邻接矩阵、独立 DFS 对拍 exhaustive small graph checks。\n    from itertools import combinations\n\n    for machine_count in range(6):\n        possible_edges = list(combinations(range(machine_count), 2))  # 候选边 possible edges\n        for edge_mask in range(1 << len(possible_edges)):\n            # edge_mask：当前图的边选择位掩码 edge selection bitmask\n            test_links = []  # 当前测试边 current test links\n            adjacency = [set() for _ in range(machine_count)]  # 邻接集合 adjacency sets\n            for edge_index, (first_machine, second_machine) in enumerate(possible_edges):\n                if edge_mask & (1 << edge_index):\n                    test_links.append([first_machine, second_machine])\n                    test_links.append([second_machine, first_machine])\n                    adjacency[first_machine].add(second_machine)\n                    adjacency[second_machine].add(first_machine)\n            for machine in range(machine_count):\n                test_links.append([machine, machine])\n\n            missing_count = sum(\n                second_machine not in adjacency[first_machine]\n                for first_machine, second_machine in possible_edges\n            )  # 暴力缺边数 brute force missing edge count\n            visited = set()  # 已访问机器 visited machines\n            expected_components = 0  # DFS 连通块数 DFS component count\n            for machine in range(machine_count):\n                if machine in visited:\n                    continue\n                expected_components += 1\n                stack = [machine]  # DFS 栈 DFS stack\n                visited.add(machine)\n                while stack:\n                    current_machine = stack.pop()  # 当前机器 current machine\n                    for neighbor in adjacency[current_machine]:\n                        if neighbor not in visited:\n                            visited.add(neighbor)\n                            stack.append(neighbor)\n            assert min_new_ttl1(machine_count, test_links) == missing_count\n            assert min_new_unlimited(machine_count, test_links) == max(0, expected_components - 1)\n    print('ok')\n"};
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const SRC = D.code, LINES = SRC.split('\n');
+const HLL = pyHL(SRC);
+const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { RED.add(i); if (/^\s*#/.test(l) && i + 1 < LINES.length && LINES[i + 1].trim()) RED.add(i + 1); } });
+
+/* ---------- 静态部分 ---------- */
+$('lead').innerHTML = D.lead;
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+$('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
+$('whyT').textContent = D.why.title;
+$('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('whyB').innerHTML = D.why.boxes.map(b => '<div class="box ' + (b.win ? 'win' : 'lose') + '"><span class="tag">' + esc(b.tag) + '</span><h3>' + b.title + '</h3><ol>' + b.items.map(x => '<li>' + x + '</li>').join('') + '</ol></div>').join('');
+
+/* 规模滑块：rows 的 expr 是参数的 JS 表达式 */
+const S = D.scale;
+$('scT').textContent = S.title;
+$('scI').innerHTML = (S.intro || []).map(p => '<p>' + p + '</p>').join('');
+const fmt = n => n >= 1e12 ? (n / 1e12).toFixed(1) + ' 万亿' : n >= 1e8 ? (n / 1e8).toFixed(1) + ' 亿' : n >= 1e4 ? (n / 1e4).toFixed(1) + ' 万' : (Math.round(n * 10) / 10).toString();
+$('scS').innerHTML = S.params.map(p => '<div class="sl"><label for="sp_' + p.id + '">' + esc(p.label) + '</label><input id="sp_' + p.id + '" type="range" min="' + p.min + '" max="' + p.max + '" step="' + (p.step || (p.log ? 0.1 : 1)) + '" value="' + p.val + '"><span class="big" id="spv_' + p.id + '"></span></div>').join('');
+const exprs = S.groups.map(g => g.rows.map(r => new Function(...S.params.map(p => p.id), 'const lg=x=>Math.max(1,Math.log2(Math.max(1,x)));return (' + r[1] + ');')));
+function scaleDraw() {
+  const vals = S.params.map(p => { const raw = +$('sp_' + p.id).value; let v = p.log ? Math.round(10 ** raw) : raw; if (p.min_of) v = Math.min(v, vals_tmp[p.min_of] ?? v); vals_tmp[p.id] = v; return v; });
+  S.params.forEach((p, i) => $('spv_' + p.id).textContent = fmt(vals[i]));
+  $('scB').innerHTML = S.groups.map((g, gi) => {
+    const v = g.rows.map((r, ri) => Math.max(0, exprs[gi][ri](...vals))); const mx = Math.max(...v, 1e-9);
+    return '<div class="bars"><h3>' + esc(g.title) + '</h3>' + g.rows.map((r, ri) => '<div class="row"><span>' + esc(r[0]) + '</span><div class="bar ' + (r[2] || '') + '" style="width:' + Math.max(1.5, v[ri] / mx * 100) + '%"></div><span class="v">' + fmt(v[ri]) + esc(g.unit || '') + '</span></div>').join('') + '</div>';
+  }).join('');
+}
+const vals_tmp = {};
+S.params.forEach(p => $('sp_' + p.id).oninput = scaleDraw); scaleDraw();
+$('scN').textContent = S.note || '';
+
+$('opT').textContent = D.ops.title;
+$('opI').innerHTML = (D.ops.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('opH').innerHTML = '<tr>' + D.ops.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>';
+$('opR').innerHTML = D.ops.rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + c + '</b>' : D.ops.code_col === i ? '<code>' + esc(c) + '</code>' : D.ops.cost_col === i ? '<span class="big">' + c + '</span>' : c) + '</td>').join('') + '</tr>').join('');
+
+/* 解法对比：解析代码里的「===== 解法对比 =====」注释 */
+{
+  const a = LINES.findIndex(l => /^# =+ 解法对比/.test(l)); const out = [];
+  if (a >= 0) {
+    let cur = null;
+    for (let i = a + 1; i < LINES.length && LINES[i].startsWith('#') && !/^# =+/.test(LINES[i]); i++) {
+      const l = LINES[i].replace(/^#\s?/, '');
+      if (/^- /.test(l)) { cur = l.slice(2); out.push(cur); } else if (cur !== null) out[out.length - 1] += ' ' + l.trim();
+    }
+  }
+  const KW = /(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/g;
+  const rows = out.map(t => {
+    const ci = t.search(/[：:]/); const name = ci >= 0 ? t.slice(0, ci) : t; const body = ci >= 0 ? t.slice(ci + 1) : '';
+    const fk = body.search(/(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/);
+    const head = (fk >= 0 ? body.slice(0, fk) : body).replace(/[|；;。，,\s]+$/, '');
+    const parts = {}; let m; const re = new RegExp(KW.source, 'g'); const idx = [];
+    while ((m = re.exec(body))) idx.push([m.index, m[1], m.index + m[0].length]);
+    idx.forEach(([i, k, j], n) => { const v = body.slice(j, n + 1 < idx.length ? idx[n + 1][0] : body.length).replace(/[|；;。，,\s]+$/, '').trim(); const key = k === '优势' ? 'a' : k === '劣势' ? 'd' : 'w'; parts[key] = parts[key] ? parts[key] + '；' + v : v; });
+    const spm = head.match(/(额外|辅助)?空间/); const sp = spm ? spm.index : -1;   // 「额外空间」整个算空间列的标签，别把「额外」留在时间列
+    let tm = (sp >= 0 ? head.slice(0, sp) : head).replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim();
+    let spc = sp >= 0 ? head.slice(sp + spm[0].length).replace(/^[\s：:]+/, '').trim() : '';
+    const both = head.match(/时间\s*[\/、和]\s*空间(?:均为|都是|均)?\s*(O\([^)]*\))/);   // 「初始化时间/空间 O(S)，抽样 O(1)」：两列共用 O(S)
+    if (both) { tm = head.replace(both[0], " " + both[1]).replace(/\s+/g, " ").replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim(); spc = both[1]; }
+    if (!parts.w && parts.d) { let k = parts.d.search(/\s*\|\s*/); if (k < 0) k = parts.d.search(/[；;，,]\s*(?=适合|适用|选用)/); if (k >= 0) { parts.w = parts.d.slice(k).replace(/^[\s|；;，,]+/, ''); parts.d = parts.d.slice(0, k).trim(); } }
+    if (!parts.w && parts.a) { const k = parts.a.search(/[；;]\s*(?=适合|适用)/); if (k >= 0) { parts.w = parts.a.slice(k + 1).trim(); parts.a = parts.a.slice(0, k).trim(); } }
+    parts.w = (parts.w || '').replace(/^(适合|适用|选用)(?:于|在)?[：:]?\s*/, '')   // 「适用于…」要连「于」一起去掉.replace(/[|。\s]+$/, '');
+    return [name, tm, spc, parts.a || '', parts.d || '', parts.w || ''];
+  });
+  $('cmpR').innerHTML = rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + esc(c) + '</b>' : i < 3 ? '<span class="big">' + esc(c) + '</span>' : esc(c)) + '</td>').join('') + '</tr>').join('');
+  $('cmpN').innerHTML = D.cmp_note || '';
+}
+
+$('extra').innerHTML = (D.extra || []).map((x, i) => '<section class="band" id="' + x.id + '"' + (i % 2 ? '' : ' style="background:var(--skyp)"') + '><div class="wrap"><h2>' + esc(x.title) + '</h2><div class="extra">' + x.html + '</div></div></section>').join('');
+$('umlB').innerHTML = D.uml.map((u, i) => '<div><h3>' + esc(u.title) + '</h3><div class="mermaid" id="m' + i + '">' + esc(u.src) + '</div></div>').join('');
+$('full').innerHTML = HLL.map((h, i) => RED.has(i) ? '<span class="red">' + h + '\n</span>' : h + '\n').join('');
+const copyTo = (id, text, label) => { $(id).onclick = async () => { try { await navigator.clipboard.writeText(text); $(id).textContent = '已复制'; setTimeout(() => $(id).textContent = label, 1500); } catch (e) { $(id).textContent = '复制失败，请手动选中'; } }; };
+copyTo('copy', SRC, '复制代码'); copyTo('copymd', '```python\n' + SRC + '\n```\n', '复制 Markdown');
+
+/* ---------- 代码面板：显示当前行所在的顶层函数/类 ---------- */
+const blocks = [];
+for (let i = 0; i < LINES.length; i++) {
+  if (/^(def |class |async def |@)/.test(LINES[i]) && !(i > 0 && /^@/.test(LINES[i - 1]))) {
+    let j = i + 1; while (j < LINES.length && (LINES[j] === '' || /^\s/.test(LINES[j]) || /^@/.test(LINES[j - 1]) && /^(def|class)/.test(LINES[j]))) j++;
+    while (j > i + 1 && LINES[j - 1] === '') j--;
+    blocks.push([i, j]);
+  }
+}
+let shown = null;
+function showCode(line) {
+  const idx = line - 1; let b = blocks.find(([s, e]) => idx >= s && idx < e);
+  if (!b) b = [Math.max(0, idx - 12), Math.min(LINES.length, idx + 13)];
+  const key = b.join(',');
+  if (shown !== key) {
+    shown = key;
+    $('code').innerHTML = LINES.slice(b[0], b[1]).map((l, k) => {
+      const n = b[0] + k; const body = HLL[n];
+      return '<span class="ln' + (RED.has(n) ? ' red' : '') + '" data-n="' + (n + 1) + '">' + (body || ' ') + '</span>';
+    }).join('');
+    const hd = LINES.slice(b[0], b[1]).find(l => /^(?:async )?(?:def|class) /.test(l)) || ''; const m = hd.match(/^(?:async )?(?:def|class) (\w+)/); $('fn').textContent = m ? (hd.startsWith('class') ? 'class ' : 'def ') + m[1] + '  ·  第 ' + (b[0] + 1) + '–' + b[1] + ' 行' : '第 ' + (b[0] + 1) + '–' + b[1] + ' 行';
+  }
+  document.querySelectorAll('.codep .ln').forEach(el => el.classList.toggle('hl', +el.dataset.n === line));
+  const hl = document.querySelector('.codep .ln.hl'); if (hl) { const pre = $('code'); pre.scrollTop = Math.max(0, hl.offsetTop - pre.clientHeight / 2); }
+}
+
+/* ---------- 视图渲染器 ---------- */
+const cls = (v, k) => (v.marks && v.marks[k]) || '';
+const hasHi = (v, k) => (v.hi || []).some(h => String(h) === String(k));
+const R = {
+  array(v) {
+    const ptr = {}; for (const [n, i] of Object.entries(v.ptrs || {})) { if (Array.isArray(i)) (ptr[n] = ptr[n] || []).push(...i); else if (i !== null && i !== undefined) (ptr[i] = ptr[i] || []).push(n); }
+    return '<div class="arr">' + v.items.map((x, i) => '<div class="c ' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '"><span class="i">' + esc(v.labels ? v.labels[i] : i) + '</span><div class="v">' + esc(x) + '</div><span class="p">' + esc((ptr[i] || []).join(' ')) + '</span></div>').join('') + (v.items.length ? '' : '<span class="note">空</span>') + '</div>';
+  },
+  grid(v) {
+    const rl = v.rowlab, cl = v.collab;
+    return '<div class="scroll"><table class="grid">' + (cl ? '<tr>' + (rl ? '<th></th>' : '') + cl.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + v.cells.map((row, r) => '<tr>' + (rl ? '<th>' + esc(rl[r]) + '</th>' : '') + row.map((x, c) => '<td><div class="' + cls(v, r + ',' + c) + (hasHi(v, r + ',' + c) ? ' hi' : '') + '">' + esc(x) + '</div></td>').join('') + '</tr>').join('') + '</table></div>';
+  },
+  list(v) {
+    return '<div class="lst' + (v.vertical ? ' vert' : '') + '">' + (v.items.length ? v.items.map((x, i) => '<span class="' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '">' + esc(x) + '</span>').join('') : '<span class="dim">空</span>') + '</div>';
+  },
+  kv(v) {
+    return '<div class="scroll"><table class="kv">' + (v.cols ? '<tr>' + v.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + (v.rows.length ? v.rows.map(r => '<tr class="' + cls(v, r[0]) + (hasHi(v, r[0]) ? ' cur' : '') + '">' + r.map(c => '<td>' + esc(c) + '</td>').join('') + '</tr>').join('') : '<tr><td class="note">空</td></tr>') + '</table></div>';
+  },
+  intervals(v) {
+    const lo = v.lo, hi = v.hi_x, span = Math.max(1e-9, hi - lo), x = t => (t - lo) / span * 100;
+    const rows = {}; v.bars.forEach(b => (rows[b.row ?? b.label] = rows[b.row ?? b.label] || []).push(b));
+    return '<div class="ivs">' + Object.entries(rows).map(([r, bs]) => '<div class="row"><span>' + esc(r) + '</span><div class="lane">' + bs.map(b => '<div class="b ' + (b.cls || '') + '" style="left:' + x(b.s) + '%;width:' + Math.max(1, x(b.e) - x(b.s)) + '%" title="' + esc(b.s + '–' + b.e) + '">' + esc(b.text ?? (b.s + '–' + b.e)) + '</div>').join('') + (v.cursor !== undefined && v.cursor !== null ? '<div class="cursor" style="left:' + x(v.cursor) + '%"></div>' : '') + '</div></div>').join('') + '<div class="axis"><span>' + esc(lo) + '</span><span>' + esc(hi) + '</span></div></div>';
+  },
+  text(v) { return '<div class="txt">' + v.html + '</div>'; },
+  heap(v) { return svgTree(v.items.map((it, i) => ({id: i, label: Array.isArray(it) ? it[0] : it, sub: Array.isArray(it) ? it[1] : '', parent: i ? (i - 1) >> 1 : null})), v, true); },
+  tree(v) { return svgTree(v.nodes, v, false); },
+  graph(v) {
+    const W = 460, H = v.height || 300, n = v.nodes.length, P = {};
+    v.nodes.forEach((nd, i) => { const a = 2 * Math.PI * i / Math.max(1, n) - Math.PI / 2; P[nd.id] = [(nd.x ?? (.5 + .4 * Math.cos(a))) * (W - 70) + 35, (nd.y ?? (.5 + .4 * Math.sin(a))) * (H - 70) + 35]; });
+    let s = '<defs><marker id="ar" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--mute)"/></marker><marker id="arh" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--coral)"/></marker></defs>';
+    for (const e of v.edges) {
+      const [a, b] = [P[e.a], P[e.b]]; if (!a || !b) continue; const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1, r = 22;
+      const x1 = a[0] + dx / L * r, y1 = a[1] + dy / L * r, x2 = b[0] - dx / L * r, y2 = b[1] - dy / L * r;
+      const col = e.cls === 'hi' || e.cls === 'cur' ? 'var(--coral)' : e.cls === 'ok' ? 'var(--good)' : e.cls === 'dim' ? 'var(--line)' : e.cls === 'bad' ? 'var(--coral)' : 'var(--mute)';
+      s += '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" stroke="' + col + '" stroke-width="' + (e.cls && e.cls !== 'dim' ? 4 : 2) + '"' + (e.cls === 'bad' ? ' stroke-dasharray="6 5"' : '') + (v.directed ? ' marker-end="url(#' + (e.cls === 'hi' || e.cls === 'cur' ? 'arh' : 'ar') + ')"' : '') + '/>';
+      if (e.label !== undefined && e.label !== '') s += '<text x="' + ((x1 + x2) / 2 + 4) + '" y="' + ((y1 + y2) / 2 - 4) + '" font-size="12" fill="var(--ink)">' + esc(e.label) + '</text>';
+    }
+    for (const nd of v.nodes) s += node(P[nd.id][0], P[nd.id][1], nd.label ?? nd.id, nd.sub, cls(v, nd.id), hasHi(v, nd.id), 22);
+    return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="图">' + s + '</svg>';
+  },
+};
+function node(x, y, label, sub, c, h, r) {
+  const fill = {cur: 'var(--sun)', ok: 'var(--good)', bad: 'var(--coral)', done: 'var(--sky)', sel: '#a78bfa', dim: 'var(--card)'}[c] || 'var(--card)';
+  const ink = c === 'done' || c === 'ok' || c === 'bad' ? '#fff' : c === 'cur' || c === 'sel' ? '#14142b' : 'var(--ink)';
+  let s = '<circle cx="' + x + '" cy="' + y + '" r="' + r + '" fill="' + fill + '" stroke="' + (h ? 'var(--coral)' : 'var(--line)') + '" stroke-width="' + (h ? 5 : 2) + '"' + (c === 'dim' ? ' opacity=".45"' : '') + '/>';
+  s += '<text x="' + x + '" y="' + (y + (sub !== undefined && sub !== '' ? -2 : 5)) + '" text-anchor="middle" font-size="' + (String(label).length > 4 ? 11 : 15) + '" font-weight="600" fill="' + ink + '">' + esc(String(label).slice(0, 9)) + '</text>';
+  if (sub !== undefined && sub !== '') s += '<text x="' + x + '" y="' + (y + 13) + '" text-anchor="middle" font-size="10" fill="' + ink + '">' + esc(String(sub).slice(0, 10)) + '</text>';
+  return s;
+}
+function svgTree(nodes, v, isHeap) {
+  if (!nodes.length) return '<p class="note">空</p>';
+  const kids = {}, byId = {}; let root = null;
+  nodes.forEach(n => { byId[n.id] = n; if (n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))) root = root ?? n.id; else (kids[n.parent] = kids[n.parent] || []).push(n.id); });
+  const roots = nodes.filter(n => n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))).map(n => n.id);
+  const pos = {}; let leaf = 0, maxd = 0;
+  const lay = (id, d) => { maxd = Math.max(maxd, d); const ks = kids[id] || []; if (!ks.length) { pos[id] = [leaf++, d]; return; } ks.forEach(k => lay(k, d + 1)); pos[id] = [(pos[ks[0]][0] + pos[ks[ks.length - 1]][0]) / 2, d]; };
+  roots.forEach(r => lay(r, 0));
+  const W = 460, rowH = 74, H = (maxd + 1) * rowH + 30, r = 24, X = i => (i + .5) / Math.max(1, leaf) * W, Y = d => 40 + d * rowH;
+  let s = '';
+  nodes.forEach(n => { if (pos[n.parent] && pos[n.id]) s += '<line x1="' + X(pos[n.parent][0]) + '" y1="' + Y(pos[n.parent][1]) + '" x2="' + X(pos[n.id][0]) + '" y2="' + Y(pos[n.id][1]) + '" stroke="var(--line)" stroke-width="3"/>'; });
+  nodes.forEach(n => { const [i, d] = pos[n.id]; s += node(X(i), Y(d), n.label ?? n.id, n.sub, cls(v, n.id), hasHi(v, n.id), r); if (isHeap) s += '<text x="' + (X(i) + r + 2) + '" y="' + (Y(d) - r + 4) + '" font-size="10" fill="var(--mute)">[' + n.id + ']</text>'; });
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="树">' + s + '</svg>';
+}
+
+/* ---------- 先把题目读懂：白话 + 样例输入输出图 + 易读错的规则 + 先问清 ---------- */
+const U = D.understand;
+const drawViews = vs => Object.entries(vs || {}).map(([lab, v]) => '<div class="lab">' + esc(lab) + '</div><div class="vw">' + (typeof v === 'string' ? '<p>' + v + '</p>' : R[v.type](v)) + '</div>').join('');
+if (U) {
+  let h = '<h2>先把题目读懂</h2>' + (U.plain || []).map(p => '<p>' + p + '</p>').join('');
+  (U.examples || []).forEach(ex => {
+    h += '<h3>' + esc(ex.name || '样例') + '</h3><div class="io"><div class="side"><h4>输入</h4>' + drawViews(ex.input) + '</div><div class="arrow" aria-hidden="true">→</div><div class="side"><h4>输出</h4>' + drawViews(ex.output) + '</div></div>' + (ex.why ? '<div class="why">' + ex.why + '</div>' : '');
+  });
+  const I = U.idea || {}; const ol = xs => '<ol>' + xs.map(x => '<li>' + x + '</li>').join('') + '</ol>';
+  if (I.signals || I.derive) h += '<h3>怎么想到这个算法</h3>' + (I.signals ? '<p><b>题目里的信号：</b></p>' + ol(I.signals) : '') + (I.derive ? '<p><b>从手算一步步推到算法：</b></p>' + ol(I.derive) : '');
+  if (I.why) h += '<h3>为什么这个算法能解这道题</h3>' + ol(I.why);
+  if (I.not) h += '<h3>直觉做法为什么不行</h3>' + ol(I.not);
+  if (U.rules && U.rules.length) h += '<h3>容易读错的规则</h3><table class="rules">' + U.rules.map(r => '<tr><td>' + r.rule + '</td><td>' + (r.eg || '') + '</td></tr>').join('') + '</table>';
+  if (U.ask && U.ask.length) h += '<h3>开写前先问清</h3><ol>' + U.ask.map(a => '<li>' + a + '</li>').join('') + '</ol>';
+  h += '<p class="note">下面第一个动画「' + esc((D.scenes.find(s => s.kind === 'read') || {}).name || '读题') + '」不跑代码，像人一样把样例手算一遍；后面的动画才跑真实代码。</p>';
+  $('und').innerHTML = h; $('und').hidden = false;
+  $('card').innerHTML = U.card || ((U.plain || []).map(p => '<p>' + p + '</p>').join(''));
+}
+
+/* ---------- 动画 ---------- */
+let SC = 0, step = -1, timer = null;
+$('scenes').innerHTML = D.scenes.length > 1 ? D.scenes.map((s, i) => '<button data-i="' + i + '" aria-pressed="' + (i === 0) + '">' + esc(s.name) + '</button>').join('') : '';
+$('scenes').onclick = e => { const b = e.target.closest('button'); if (!b) return; stop(); SC = +b.dataset.i; step = -1; document.querySelectorAll('#scenes button').forEach(x => x.setAttribute('aria-pressed', x === b)); build(); render(); };
+function build() {
+  const sc = D.scenes[SC];
+  $('views').className = 'views' + (sc.panels.length > 1 && sc.panels.every(p => !p.wide) && sc.panels.length % 2 === 0 ? ' two-col' : '');
+  $('views').innerHTML = sc.panels.map(p => '<div class="panel' + (p.wide ? ' wide' : '') + '"><h3>' + esc(p.title) + '</h3><div class="vw" id="v_' + p.id + '"></div>' + (p.note ? '<div class="note">' + esc(p.note) + '</div>' : '') + '</div>').join('');
+  shown = null;
+}
+function render() {
+  const sc = D.scenes[SC], F = sc.frames, st = step < 0 ? sc.start || F[0] : F[step];
+  for (const p of sc.panels) { const v = st.views[p.id]; $('v_' + p.id).innerHTML = v ? R[v.type || p.type](v) : '<p class="note">（这一步没用到）</p>'; }
+  const rd = sc.kind === 'read';
+  $('code').hidden = rd; $('card').hidden = !rd; $('codeT').textContent = rd ? '题目卡（读题，不跑代码）' : '正在执行哪一行';
+  if (rd) { $('fn').textContent = '照题意手算样例'; shown = null; } else showCode(st.line);
+  $('say').innerHTML = step < 0 ? (sc.intro || '点「下一步」开始。') : st.say;
+  $('stats').innerHTML = Object.entries(st.stats || {}).map(([k, v]) => '<span>' + esc(k) + ' <b>' + esc(v) + '</b></span>').join('');
+  $('bar').style.width = ((step + 1) / F.length * 100) + '%';
+}
+const go = d => { step = Math.max(-1, Math.min(D.scenes[SC].frames.length - 1, step + d)); render(); if (step === D.scenes[SC].frames.length - 1) stop(); };
+const stop = () => { clearInterval(timer); timer = null; $('play').textContent = '自动播放'; };
+$('next').onclick = () => go(1); $('prev').onclick = () => go(-1);
+$('reset').onclick = () => { stop(); step = -1; render(); };
+$('play').onclick = () => { if (timer) return stop(); if (step === D.scenes[SC].frames.length - 1) step = -1; $('play').textContent = '暂停'; timer = setInterval(() => go(1), +$('speed').value); };
+$('speed').onchange = () => { if (timer) { stop(); $('play').click(); } };
+document.addEventListener('keydown', e => { if (e.target.closest('input,select')) return; if (e.key === 'ArrowRight') go(1); if (e.key === 'ArrowLeft') go(-1); });
+build(); render();
+window.__viz = {scenes: D.scenes.length, frames: D.scenes.map(s => s.frames.length), go, pick: i => $('scenes').querySelectorAll('button')[i]?.click()};
+
+try { mermaid.initialize({startOnLoad: false, theme: matchMedia('(prefers-color-scheme: dark)').matches || document.documentElement.dataset.theme === 'dark' ? 'dark' : 'default'}); mermaid.run({nodes: document.querySelectorAll('.mermaid')}); } catch (e) {}
+}
+</script>
+</body>
+</html>

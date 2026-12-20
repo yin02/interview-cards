@@ -1,0 +1,532 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 25 题 · 按权重随机选下标</title>
+<meta name="claude:search" content="一个讲解 Random Pick with Weight（LC 528）的交互动画页：前缀和把权重摊成一条 1..total 的格子线，均匀抽 target 后用红蓝边界二分（left = -1、right = N、while left + 1 != right）找第一个前缀和 ≥ target 的下标；再看权重会变时 Fenwick tree 的 update 和树上倍增抽样。对比逐次扫描、展开下标、前缀和二分、树状数组、alias method，有规模滑块、操作代价表、UML 和完整代码。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=ZCOOL+KuaiLe&family=Noto+Sans+SC:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0e1020);--ink:light-dark(#14142b,#f1f1fa);--mute:light-dark(#5b5b78,#a9a9c4);
+--sky:light-dark(#2b6fff,#4d86ff);--skyp:light-dark(#e8efff,#161c3a);--coral:light-dark(#ff4f6d,#ff6b85);--sun:#ffc93c;
+--card:light-dark(#f6f7fb,#171a30);--line:light-dark(#dcdff0,#2a2e4c);--good:light-dark(#0f9d6b,#34d399);--code:light-dark(#0f1226,#0a0c1a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Noto Sans SC",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"ZCOOL KuaiLe","Noto Sans SC",sans-serif;font-weight:400;line-height:1.1;margin:0 0 .4em}
+h1{font-size:clamp(32px,5vw,50px)}h2{font-size:clamp(26px,3.4vw,38px)}h3{font-size:22px}
+p{margin:.3em 0 .8em;max-width:70ch}
+.band{padding-block:clamp(28px,4vw,60px);padding-inline:max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.hero{background:var(--sky);color:#fff}
+.hero p{color:#eaf0ff;font-size:17px}
+.hero b{color:var(--sun)}
+pre,.scroll{overflow-x:auto}
+code,pre{font-family:"JetBrains Mono",ui-monospace,monospace}
+nav.scroll{display:flex;gap:8px;flex-wrap:nowrap;margin-top:14px}
+nav.scroll a{flex:none;color:#fff;background:rgba(255,255,255,.16);padding:8px 14px;border-radius:999px;text-decoration:none;font-size:14px}
+/* stage */
+.stage{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.25fr) minmax(0,1.15fr);gap:14px;margin-top:18px}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.codep{grid-column:1/-1}}
+@media(max-width:640px){.stage{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.panel h3{font-size:19px;margin-bottom:8px}
+.tree div{display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:8px;font-size:14px;transition:background .25s}
+.tree .sz{margin-left:auto;font:600 13px "JetBrains Mono",monospace;padding:1px 7px;border-radius:999px;background:var(--card)}
+.tree .cur{background:var(--sun);color:#14142b}
+.tree .inheap .sz{background:var(--sky);color:#fff}
+.tree .gone{opacity:.45;text-decoration:line-through}
+.tree .queued{outline:2px dashed var(--sky)}
+.q{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;min-height:30px}
+.q span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:2px 8px}
+.qlab{font-size:13px;color:var(--mute);margin-top:10px}
+svg text{font-family:"JetBrains Mono",monospace}
+#heap{width:100%;height:300px;display:block}
+.incoming{display:flex;align-items:center;gap:10px;min-height:46px;font-size:15px}
+.chip{font:600 14px "JetBrains Mono",monospace;padding:6px 12px;border-radius:12px;background:var(--coral);color:#fff}
+.chip.ok{background:var(--good)}.chip.no{background:var(--mute)}
+.codep pre{margin:0;background:var(--code);color:#dfe3ff;border-radius:12px;padding:10px 0;font-size:12.5px;line-height:1.55;max-height:430px}
+.codep .ln{display:block;padding:0 12px;white-space:pre}
+.codep .ln.hl{background:rgba(255,201,60,.28);box-shadow:inset 4px 0 0 var(--sun)}
+.codep .cm{color:#8f97c9}
+.say{grid-column:1/-1;display:grid;grid-template-columns:auto minmax(0,1fr);gap:14px;align-items:center}
+.bubble{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px 18px;font-size:17px;position:relative;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.bubble:before{content:"";position:absolute;left:-12px;top:22px;border:8px solid transparent;border-right:12px solid var(--bg)}
+.ctl{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button,select{font:600 16px "Noto Sans SC",sans-serif;min-height:44px;padding:0 18px;border-radius:12px;border:0;background:#fff;color:#14142b;cursor:pointer}
+button.main{background:var(--sun)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--sun);outline-offset:2px}
+.stats{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}
+.stats span{background:rgba(255,255,255,.16);padding:6px 12px;border-radius:10px;font-size:14px}
+.stats b{font:600 16px "JetBrains Mono",monospace;color:var(--sun)}
+.prog{flex:1 1 160px;height:8px;background:rgba(255,255,255,.25);border-radius:9px;overflow:hidden}
+.prog i{display:block;height:100%;background:var(--sun);width:0}
+/* sections */
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}
+@media(max-width:760px){.two{grid-template-columns:minmax(0,1fr)}}
+.box{background:var(--card);border-radius:18px;padding:18px}
+.box.win{box-shadow:inset 0 0 0 3px var(--good)}
+.box.lose{box-shadow:inset 0 0 0 3px var(--coral)}
+.tag{display:inline-block;font-size:13px;font-weight:800;padding:2px 10px;border-radius:999px;color:#fff;background:var(--good);margin-bottom:8px}
+.box.lose .tag{background:var(--coral)}
+ol,ul{padding-left:1.3em;margin:.3em 0}li{margin:.25em 0}
+.bars .row{display:grid;grid-template-columns:7.5em minmax(0,1fr) 9em;gap:10px;align-items:center;margin:8px 0;font-size:15px}
+.bars .bar{height:22px;border-radius:7px;background:var(--sky);transition:width .3s}
+.bars .bar.c{background:var(--coral)}.bars .bar.g{background:var(--good)}
+.bars .v{font:13px "JetBrains Mono",monospace;color:var(--mute);text-align:right}
+.sl{display:grid;grid-template-columns:7.5em minmax(0,1fr) 6em;gap:10px;align-items:center;margin:10px 0}
+input[type=range]{width:100%;accent-color:var(--sky);height:32px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:800}
+td code{font-size:13px;background:var(--card);padding:1px 6px;border-radius:6px}
+.big{font:600 15px "JetBrains Mono",monospace;color:var(--sky)}
+.mermaid{background:var(--card);border-radius:18px;padding:14px;overflow-x:auto}
+.full pre{background:var(--code);color:#dfe3ff;border-radius:14px;padding:16px;font-size:13px;line-height:1.55;max-height:640px}
+.copy{float:right;margin-bottom:8px}
+.note{font-size:13px;color:var(--mute)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:800}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* Python 高亮配色（深色代码底，两种主题都用同一套） */
+pre .kw{color:#c792ea}pre .bi{color:#82aaff}pre .fn{color:#ffcb6b;font-weight:600}pre .ca{color:#89ddff}
+pre .st{color:#c3e88d}pre .nu{color:#f78c6c}pre .dc{color:#f07178}pre .cm{color:#8f97c9;font-style:italic}
+pre .red{display:block;background:rgba(255,80,80,.16);box-shadow:inset 3px 0 #ff5a5a}
+code,pre{font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0}
+.copyrow{display:flex;gap:8px;margin:0 0 10px}
+
+/* ---- 通用视图 ---- */
+.stage{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr)}}
+.views{display:grid;gap:14px;align-content:start}
+.views.two-col{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+@media(max-width:640px){.views.two-col{grid-template-columns:minmax(0,1fr)}}
+.panel.wide{grid-column:1/-1}
+.panel .note{margin-top:6px}
+.vw svg{width:100%;display:block}
+.arr{display:flex;flex-wrap:wrap;gap:6px 4px}
+.arr .c{display:flex;flex-direction:column;align-items:center;min-width:42px}
+.arr .v{min-width:42px;min-height:40px;padding:0 8px;display:grid;place-items:center;border-radius:10px;background:var(--card);border:2px solid var(--line);font:600 15px "JetBrains Mono",monospace;transition:background .2s}
+.arr .i{font:11px "JetBrains Mono",monospace;color:var(--mute)}
+.arr .p{font:600 11px "Noto Sans SC",sans-serif;color:var(--coral);min-height:15px;text-align:center;line-height:1.2}
+.grid{border-collapse:separate;border-spacing:4px;width:auto}
+.grid td,.grid th{padding:0;border:0;text-align:center;font:600 14px "JetBrains Mono",monospace}
+.grid td>div{min-width:38px;height:38px;padding:0 4px;display:grid;place-items:center;border-radius:9px;background:var(--card);border:2px solid var(--line);transition:background .2s}
+.grid th{font:11px "JetBrains Mono",monospace;color:var(--mute);font-weight:400;padding:0 4px}
+.kv{width:100%;font-size:14px}
+.kv td,.kv th{padding:6px 8px}
+.kv td:first-child{font:600 13px "JetBrains Mono",monospace}
+.kv tr.cur td{background:var(--sun);color:#14142b}
+.kv tr.ok td{background:color-mix(in srgb,var(--good) 22%,transparent)}
+.kv tr.bad td{background:color-mix(in srgb,var(--coral) 22%,transparent)}
+.kv tr.dim td{opacity:.45}
+.lst{display:flex;flex-wrap:wrap;gap:6px;min-height:30px}
+.lst span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:3px 9px;border:2px solid transparent}
+.lst.vert{flex-direction:column;align-items:stretch}
+.ivs .row{display:grid;grid-template-columns:6.5em minmax(0,1fr);gap:8px;align-items:center;margin:5px 0;font-size:13px}
+.ivs .lane{position:relative;height:24px;background:var(--card);border-radius:7px}
+.ivs .b{position:absolute;top:2px;bottom:2px;border-radius:6px;background:var(--sky);color:#fff;font:600 11px "JetBrains Mono",monospace;display:grid;place-items:center;overflow:hidden;white-space:nowrap}
+.ivs .cursor{position:absolute;top:-4px;bottom:-4px;width:3px;background:var(--coral);border-radius:2px}
+.ivs .axis{display:flex;justify-content:space-between;font:11px "JetBrains Mono",monospace;color:var(--mute);margin-left:calc(6.5em + 8px)}
+.txt{font-size:15px}
+/* 标记颜色 */
+.cur{--mk:var(--sun)}.ok{--mk:var(--good)}.bad{--mk:var(--coral)}.done{--mk:var(--sky)}.sel{--mk:#a78bfa}
+.arr .cur .v,.arr .ok .v,.arr .bad .v,.arr .done .v,.arr .sel .v,.grid td>div.cur,.grid td>div.ok,.grid td>div.bad,.grid td>div.done,.grid td>div.sel,.lst span.cur,.lst span.ok,.lst span.bad,.lst span.done,.lst span.sel{background:var(--mk);border-color:var(--mk);color:#14142b}
+.arr .done .v,.grid td>div.done,.lst span.done,.ivs .b.done{color:#fff}
+.arr .hi .v,.grid td>div.hi,.lst span.hi{border-color:var(--coral);box-shadow:0 0 0 3px color-mix(in srgb,var(--coral) 35%,transparent)}
+.arr .dim,.grid td>div.dim,.lst span.dim{opacity:.4}
+.ivs .b.ok{background:var(--good)}.ivs .b.bad{background:var(--coral)}.ivs .b.cur{background:var(--sun);color:#14142b}.ivs .b.dim{opacity:.35}.ivs .b.sel{background:#a78bfa}
+.scenes{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.scenes button{background:rgba(255,255,255,.16);color:#fff}
+.scenes button[aria-pressed=true]{background:#fff;color:#14142b}
+.fnname{font:600 12px "JetBrains Mono",monospace;color:var(--mute);margin:-4px 0 6px}
+.extra{max-width:900px}
+.codep pre{position:relative}
+.und{background:var(--bg);color:var(--ink);border-radius:22px;padding:18px 20px;margin:16px 0 18px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.und h2{margin:0 0 8px;font-size:22px}.und h3{margin:16px 0 8px;font-size:17px}
+.und p,.und li{color:var(--ink);font-size:15.5px;line-height:1.7}.und p{margin:4px 0}
+.und .io{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:12px;align-items:center;margin:8px 0}
+.und .io .side{background:var(--card);border-radius:14px;padding:10px 12px;min-width:0}
+.und .io .side h4{margin:0 0 6px;font-size:13px;color:var(--mute);letter-spacing:.04em}
+.und .io .arrow{font-size:28px;font-weight:700;color:var(--sky)}
+.und .io .lab{font-size:12.5px;color:var(--mute);margin:6px 0 2px}
+.und .why{background:color-mix(in srgb,var(--sun) 22%,transparent);border-radius:12px;padding:8px 12px;margin:6px 0 4px}
+.und table.rules{width:100%;border-collapse:collapse;font-size:14.5px}.und table.rules td{border-top:1px solid var(--line);padding:7px 6px;vertical-align:top}
+.und table.rules td:first-child{width:46%;font-weight:600}
+@media(max-width:640px){.und .io{grid-template-columns:minmax(0,1fr)}.und .io .arrow{transform:rotate(90deg);justify-self:center}.und table.rules td{display:block;width:auto!important}}
+.codep .card{background:var(--bg);color:var(--ink);border-radius:12px;padding:12px 14px;font-size:14px;line-height:1.7;max-height:430px;overflow:auto}
+.codep .card p{margin:4px 0;color:var(--ink)}
+.und b,.codep .card b{color:var(--ink);background:color-mix(in srgb,var(--sun) 45%,transparent);padding:0 3px;border-radius:4px}
+td code{overflow-wrap:anywhere;word-break:break-all}
+.kv tr.sel td{background:color-mix(in srgb,#a78bfa 30%,transparent)}
+.kv tr.done td{background:color-mix(in srgb,var(--sky) 25%,transparent)}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<section class="band hero" id="top">
+<div class="wrap">
+<h1 id="h1">第 25 题 · 按权重随机选下标</h1>
+<p id="lead"></p>
+<div class="und" id="und" hidden></div>
+<nav class="scroll" id="nav"></nav>
+<div class="scenes" id="scenes"></div>
+<div class="stage" id="stage">
+  <div class="views" id="views"></div>
+  <div class="panel codep">
+    <h3 id="codeT">正在执行哪一行</h3>
+    <div class="fnname" id="fn"></div>
+    <pre id="code"></pre>
+    <div class="card" id="card" hidden></div>
+  </div>
+  <div class="say">
+    <svg width="74" height="84" viewBox="0 0 74 84" aria-hidden="true">
+      <ellipse cx="37" cy="80" rx="22" ry="4" fill="rgba(0,0,0,.18)"/>
+      <path d="M14 70 Q37 46 60 70 Z" fill="#ff4f6d"/>
+      <circle cx="37" cy="36" r="24" fill="#ffe1cf"/>
+      <path d="M13 34 Q14 10 37 9 Q61 10 61 34 Q52 22 37 24 Q22 22 13 34Z" fill="#2a2350"/>
+      <path d="M24 8 L30 0 L37 7 L44 0 L50 8 Z" fill="#ffc93c"/>
+      <circle cx="28" cy="38" r="4.5" fill="#2a2350"/><circle cx="46" cy="38" r="4.5" fill="#2a2350"/>
+      <circle cx="29.5" cy="36.5" r="1.6" fill="#fff"/><circle cx="47.5" cy="36.5" r="1.6" fill="#fff"/>
+      <ellipse cx="22" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/><ellipse cx="52" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/>
+      <path d="M32 48 Q37 52 42 48" stroke="#2a2350" stroke-width="2" fill="none" stroke-linecap="round"/>
+    </svg>
+    <div class="bubble" id="say">点「下一步」开始。</div>
+  </div>
+  <div class="ctl">
+    <button id="prev">上一步</button>
+    <button id="next" class="main">下一步</button>
+    <button id="play">自动播放</button>
+    <select id="speed" aria-label="播放速度"><option value="1700">慢</option><option value="1050" selected>中</option><option value="550">快</option></select>
+    <button id="reset">重来</button>
+    <div class="prog" aria-hidden="true"><i id="bar"></i></div>
+    <div class="stats" id="stats"></div>
+  </div>
+</div>
+</div>
+</section>
+
+<section class="band" id="why">
+<div class="wrap">
+<h2 id="whyT"></h2>
+<div id="whyI"></div>
+<div class="two" id="whyB"></div>
+</div>
+</section>
+
+<section class="band" id="scale">
+<div class="wrap">
+<h2 id="scT"></h2>
+<div id="scI"></div>
+<div id="scS"></div>
+<div id="scB"></div>
+<p class="note" id="scN"></p>
+</div>
+</section>
+
+<section class="band" id="ops" style="background:var(--skyp)">
+<div class="wrap">
+<h2 id="opT"></h2>
+<div id="opI"></div>
+<table class="stack"><thead id="opH"></thead><tbody id="opR"></tbody></table>
+</div>
+</section>
+
+<section class="band" id="cmp">
+<div class="wrap">
+<h2>各解法的优势和劣势</h2>
+<p>下表直接取自题解文件里的「解法对比」注释，和代码同一处维护。</p>
+<table class="stack">
+<thead><tr><th>做法</th><th>时间</th><th>空间</th><th>优势</th><th>劣势</th><th>什么时候选</th></tr></thead>
+<tbody id="cmpR"></tbody>
+</table>
+<p class="note" id="cmpN"></p>
+</div>
+</section>
+
+<div id="extra"></div>
+
+<section class="band" id="uml" style="background:var(--card)">
+<div class="wrap">
+<h2>UML 与流程图</h2>
+<div class="two" id="umlB"></div>
+</div>
+</section>
+
+<section class="band full" id="code-all">
+<div class="wrap">
+<h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
+<div class="copyrow"><button class="copy" id="copy">复制代码</button><button class="copy" id="copymd">复制 Markdown</button></div>
+<pre id="full"></pre>
+</div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<script>
+{
+/* 12-14 用户要求「我要高亮的」：Python 语法高亮。整段源码一次切 token（三引号字符串可跨行），再按行拆，
+   这样逐行渲染的代码框和完整代码共用同一套。返回每行一段 HTML。🔴 所在行整行加红底。 */
+function pyHL(src) {
+  const KW = 'False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case';
+  const BI = 'abs all any bool dict enumerate filter float frozenset getattr hasattr heapq int isinstance len list map max min next object print range repr reversed round self set sorted str sum super tuple type zip deque defaultdict Counter bisect_left bisect_right heappush heappop heapify heappushpop heapreplace cls';
+  const kw = new Set(KW.split(' ')), bi = new Set(BI.split(' '));
+  const re = /(#[^\n]*)|([rRbBuUfF]{0,2}(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'))|(@[\w.]+)|\b(\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)\b|([A-Za-z_]\w*)/g;
+  const out = []; let last = 0, m, prevWord = '';
+  const push = (cls, t) => out.push([cls, t]);
+  while ((m = re.exec(src))) {
+    if (m.index > last) push('', src.slice(last, m.index));
+    if (m[1]) push('cm', m[1]);
+    else if (m[2]) push('st', m[2]);
+    else if (m[3]) push('dc', m[3]);
+    else if (m[4]) push('nu', m[4]);
+    else {
+      const w = m[5];
+      if (prevWord === 'def' || prevWord === 'class') push('fn', w);
+      else if (kw.has(w)) push('kw', w);
+      else if (bi.has(w)) push('bi', w);
+      else if (src[re.lastIndex] === '(') push('ca', w);
+      else push('', w);
+      prevWord = w;
+      last = re.lastIndex; continue;
+    }
+    prevWord = '';
+    last = re.lastIndex;
+  }
+  if (last < src.length) push('', src.slice(last));
+  const e = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const lines = [''];
+  for (const [cls, t] of out) {
+    t.split('\n').forEach((piece, i) => {
+      if (i > 0) lines.push('');
+      if (piece) lines[lines.length - 1] += cls ? '<span class="' + cls + '">' + e(piece) + '</span>' : e(piece);
+    });
+  }
+  return lines;
+}
+
+const D = {"sol": "p_random_pick", "title": "第 25 题 · 按权重随机选下标", "search": "一个讲解 Random Pick with Weight（LC 528）的交互动画页：前缀和把权重摊成一条 1..total 的格子线，均匀抽 target 后用红蓝边界二分（left = -1、right = N、while left + 1 != right）找第一个前缀和 ≥ target 的下标；再看权重会变时 Fenwick tree 的 update 和树上倍增抽样。对比逐次扫描、展开下标、前缀和二分、树状数组、alias method，有规模滑块、操作代价表、UML 和完整代码。", "lead": "骨架一句话：<b>前缀和把「按权重抽」变成「在 [1, total] 里均匀抽一个整数」，再用红蓝边界二分找它落在哪一段<\/b>。权重会变时把前缀和数组换成 Fenwick tree，在树上倍增找同一条边界。下面的动画跑的是 Codex 写的真实代码，每一步都是执行时记录下来的（随机数固定成 5、1、10、7，可复现）。", "scenes": [{"name": "读题：手算样例 1", "kind": "read", "intro": "先不看代码，把权重当成抽奖券，像人一样把样例 1 手算一遍。点「下一步」开始。", "panels": [{"id": "tickets", "type": "array", "title": "抽奖券 1..4（紫 = 归下标 0，蓝 = 归下标 1，绿 = 这次抽到的）", "wide": true, "note": "格子上面的小字：这张券归哪个下标。"}, {"id": "tally", "type": "kv", "title": "每个下标拿了几张券、被返回几次", "wide": true}], "frames": [{"line": 0, "say": "先看题目给了什么：w = <b>[1, 3]<\/b>。下标 0 的权重是 1，下标 1 的权重是 3。每次调用 pickIndex，随机返回一个<b>下标<\/b>，要求<b>被返回的概率 = 权重 / 总权重<\/b>。", "stats": {}, "views": {"tickets": {"type": "array", "items": ["1", "2", "3", "4"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "dim", "3": "dim"}, "ptrs": {}, "labels": ["", "", "", ""]}, "tally": {"type": "kv", "rows": [["下标 0", "1", "券 1", "", ""], ["下标 1", "3", "券 2、3、4", "", ""]], "hi": [], "marks": {}, "cols": ["下标", "权重", "拿到的券", "券逐张试过后，返回它的次数", "概率"]}}}, {"line": 0, "say": "总权重 1 + 3 = <b>4<\/b>。把权重想成<b>抽奖券<\/b>：一共印 4 张券，编号 1 到 4，每张被抽中的机会一样大。", "stats": {"总权重": 4}, "views": {"tickets": {"type": "array", "items": ["1", "2", "3", "4"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "dim", "3": "dim"}, "ptrs": {}, "labels": ["", "", "", ""]}, "tally": {"type": "kv", "rows": [["下标 0", "1", "券 1", "", ""], ["下标 1", "3", "券 2、3、4", "", ""]], "hi": [], "marks": {}, "cols": ["下标", "权重", "拿到的券", "券逐张试过后，返回它的次数", "概率"]}}}, {"line": 0, "say": "发券：下标 0 权重 1，拿<b>第 1 张<\/b>（紫）。", "stats": {"总权重": 4}, "views": {"tickets": {"type": "array", "items": ["1", "2", "3", "4"], "hi": [], "marks": {"0": "sel", "1": "dim", "2": "dim", "3": "dim"}, "ptrs": {}, "labels": ["下标 0", "", "", ""]}, "tally": {"type": "kv", "rows": [["下标 0", "1", "券 1", "", ""], ["下标 1", "3", "券 2、3、4", "", ""]], "hi": [], "marks": {}, "cols": ["下标", "权重", "拿到的券", "券逐张试过后，返回它的次数", "概率"]}}}, {"line": 0, "say": "下标 1 权重 3，接着拿<b>第 2、3、4 张<\/b>（蓝）。券是连着发的，谁的权重大谁拿得多。", "stats": {"总权重": 4}, "views": {"tickets": {"type": "array", "items": ["1", "2", "3", "4"], "hi": [], "marks": {"0": "sel", "1": "done", "2": "done", "3": "done"}, "ptrs": {}, "labels": ["下标 0", "下标 1", "下标 1", "下标 1"]}, "tally": {"type": "kv", "rows": [["下标 0", "1", "券 1", "", ""], ["下标 1", "3", "券 2、3、4", "", ""]], "hi": [], "marks": {}, "cols": ["下标", "权重", "拿到的券", "券逐张试过后，返回它的次数", "概率"]}}}, {"line": 0, "say": "现在随机抽一张券。抽到<b>券 1<\/b>：它归下标 0 -> 返回 <b>0<\/b>。", "stats": {"抽到的券": 1, "返回": 0}, "views": {"tickets": {"type": "array", "items": ["1", "2", "3", "4"], "hi": [0], "marks": {"0": "ok", "1": "done", "2": "done", "3": "done"}, "ptrs": {}, "labels": ["下标 0", "下标 1", "下标 1", "下标 1"]}, "tally": {"type": "kv", "rows": [["下标 0", "1", "券 1", "1", ""], ["下标 1", "3", "券 2、3、4", "0", ""]], "hi": [], "marks": {}, "cols": ["下标", "权重", "拿到的券", "券逐张试过后，返回它的次数", "概率"]}}}, {"line": 0, "say": "抽到<b>券 2<\/b>：归下标 1 -> 返回 <b>1<\/b>。", "stats": {"抽到的券": 2, "返回": 1}, "views": {"tickets": {"type": "array", "items": ["1", "2", "3", "4"], "hi": [1], "marks": {"0": "sel", "1": "ok", "2": "done", "3": "done"}, "ptrs": {}, "labels": ["下标 0", "下标 1", "下标 1", "下标 1"]}, "tally": {"type": "kv", "rows": [["下标 0", "1", "券 1", "1", ""], ["下标 1", "3", "券 2、3、4", "1", ""]], "hi": [], "marks": {}, "cols": ["下标", "权重", "拿到的券", "券逐张试过后，返回它的次数", "概率"]}}}, {"line": 0, "say": "抽到<b>券 3<\/b>：还是下标 1 -> 返回 <b>1<\/b>。", "stats": {"抽到的券": 3, "返回": 1}, "views": {"tickets": {"type": "array", "items": ["1", "2", "3", "4"], "hi": [2], "marks": {"0": "sel", "1": "done", "2": "ok", "3": "done"}, "ptrs": {}, "labels": ["下标 0", "下标 1", "下标 1", "下标 1"]}, "tally": {"type": "kv", "rows": [["下标 0", "1", "券 1", "1", ""], ["下标 1", "3", "券 2、3、4", "2", ""]], "hi": [], "marks": {}, "cols": ["下标", "权重", "拿到的券", "券逐张试过后，返回它的次数", "概率"]}}}, {"line": 0, "say": "抽到<b>券 4<\/b>：下标 1 -> 返回 <b>1<\/b>。4 张券全试过了：返回 0 的只有 1 张，返回 1 的有 3 张。", "stats": {"抽到的券": 4, "返回": 1}, "views": {"tickets": {"type": "array", "items": ["1", "2", "3", "4"], "hi": [3], "marks": {"0": "sel", "1": "done", "2": "done", "3": "ok"}, "ptrs": {}, "labels": ["下标 0", "下标 1", "下标 1", "下标 1"]}, "tally": {"type": "kv", "rows": [["下标 0", "1", "券 1", "1", ""], ["下标 1", "3", "券 2、3、4", "3", ""]], "hi": [], "marks": {}, "cols": ["下标", "权重", "拿到的券", "券逐张试过后，返回它的次数", "概率"]}}}, {"line": 0, "say": "每张券机会一样，所以返回 0 的概率 = 1/4 = <b>25%<\/b>，返回 1 的概率 = 3/4 = <b>75%<\/b>。正好等于 权重 / 总权重。这就是样例 1 的答案。", "stats": {"答案": "25% / 75%"}, "views": {"tickets": {"type": "array", "items": ["1", "2", "3", "4"], "hi": [], "marks": {"0": "sel", "1": "done", "2": "done", "3": "done"}, "ptrs": {}, "labels": ["下标 0", "下标 1", "下标 1", "下标 1"]}, "tally": {"type": "kv", "rows": [["下标 0", "1", "券 1", "1", "25%"], ["下标 1", "3", "券 2、3、4", "3", "75%"]], "hi": [], "marks": {}, "cols": ["下标", "权重", "拿到的券", "券逐张试过后，返回它的次数", "概率"]}}}, {"line": 0, "say": "容易读错：不是「两个下标各 50%」；也不是返回权重本身。w = [5] 时 5 张券全归下标 0，每次都返回 <b>0<\/b>（不是 5）。每次抽完券放回去，下一次还能抽到同一张。", "stats": {"答案": "25% / 75%"}, "views": {"tickets": {"type": "array", "items": ["1", "2", "3", "4"], "hi": [], "marks": {"0": "sel", "1": "done", "2": "done", "3": "done"}, "ptrs": {}, "labels": ["下标 0", "下标 1", "下标 1", "下标 1"]}, "tally": {"type": "kv", "rows": [["下标 0", "1", "券 1", "1", "25%"], ["下标 1", "3", "券 2、3、4", "3", "75%"]], "hi": [], "marks": {}, "cols": ["下标", "权重", "拿到的券", "券逐张试过后，返回它的次数", "概率"]}}}, {"line": 0, "say": "手算的套路：每个下标的最后一张券号 = 权重的<b>累加和<\/b>（下标 0 到 1 为止，下标 1 到 4 为止）。抽到券 t，就找「第一个累加和 >= t」的下标。后面的动画看代码怎么用前缀和 + 二分把这件事做快。", "stats": {"累加和": "[1, 4]"}, "views": {"tickets": {"type": "array", "items": ["1", "2", "3", "4"], "hi": [], "marks": {"0": "sel", "1": "done", "2": "done", "3": "done"}, "ptrs": {}, "labels": ["下标 0 到此为止 (1)", "", "", "下标 1 到此为止 (4)"]}, "tally": {"type": "kv", "rows": [["下标 0", "1", "券 1", "1", "25%"], ["下标 1", "3", "券 2、3、4", "3", "75%"]], "hi": [], "marks": {}, "cols": ["下标", "权重", "拿到的券", "券逐张试过后，返回它的次数", "概率"]}}}]}, {"name": "主解：前缀和 + 红蓝二分", "intro": "w = [1, 3, 2, 4]，total = 10。先建前缀和，再用 target = 5、1、10、7 各抽一次。", "panels": [{"id": "arr", "type": "array", "title": "self.prefix_sums（两端是假想格 -1 和 N）", "note": "蓝 = prefix < target（left 及左边），红 = prefix ≥ target（right 及右边），白 = 还没确认，红框 = mid，绿 = 答案。"}, {"id": "line", "type": "intervals", "title": "把权重摊成格子线：下标 i 占 w[i] 个整数", "note": "红线是 target。紫色 = 还没确认的段，蓝 / 红同左边，绿 = target 落进的那段。"}, {"id": "out", "type": "array", "title": "每次 pickIndex 的返回值（上面标着 target）", "wide": true}], "frames": [{"line": 47, "say": "权重 w[0] = 1，total 累加到 <b>1<\/b>，追加进前缀和。prefix_sums[i] 就是下标 i 那段格子的<b>右端点<\/b>：下标 i 占 (prefix[i−1], prefix[i]] 这 w[i] 个整数。", "stats": {"pickIndex 次数": 0, "本次二分步数": 0, "total": 1}, "views": {"arr": {"type": "array", "items": ["1"], "hi": [0], "marks": {"0": "cur"}, "ptrs": {}}, "line": {"type": "intervals", "bars": [{"s": 0, "e": 1, "row": "格子 1..1", "text": "i0 {1}", "cls": "sel"}], "lo": 0, "hi_x": 1, "cursor": null}, "out": {"type": "array", "items": [], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 47, "say": "权重 w[1] = 3，total 累加到 <b>4<\/b>，追加进前缀和。", "stats": {"pickIndex 次数": 0, "本次二分步数": 0, "total": 4}, "views": {"arr": {"type": "array", "items": ["1", "4"], "hi": [1], "marks": {"1": "cur"}, "ptrs": {}}, "line": {"type": "intervals", "bars": [{"s": 0, "e": 1, "row": "格子 1..4", "text": "i0 {1}", "cls": "sel"}, {"s": 1, "e": 4, "row": "格子 1..4", "text": "i1 {2..4}", "cls": "sel"}], "lo": 0, "hi_x": 4, "cursor": null}, "out": {"type": "array", "items": [], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 47, "say": "权重 w[2] = 2，total 累加到 <b>6<\/b>，追加进前缀和。", "stats": {"pickIndex 次数": 0, "本次二分步数": 0, "total": 6}, "views": {"arr": {"type": "array", "items": ["1", "4", "6"], "hi": [2], "marks": {"2": "cur"}, "ptrs": {}}, "line": {"type": "intervals", "bars": [{"s": 0, "e": 1, "row": "格子 1..6", "text": "i0 {1}", "cls": "sel"}, {"s": 1, "e": 4, "row": "格子 1..6", "text": "i1 {2..4}", "cls": "sel"}, {"s": 4, "e": 6, "row": "格子 1..6", "text": "i2 {5,6}", "cls": "sel"}], "lo": 0, "hi_x": 6, "cursor": null}, "out": {"type": "array", "items": [], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 47, "say": "权重 w[3] = 4，total 累加到 <b>10<\/b>，追加进前缀和。 建表扫一遍 <b>O(N)<\/b>，之后每次抽样都复用它。", "stats": {"pickIndex 次数": 0, "本次二分步数": 0, "total": 10}, "views": {"arr": {"type": "array", "items": ["1", "4", "6", "10"], "hi": [3], "marks": {"3": "cur"}, "ptrs": {}}, "line": {"type": "intervals", "bars": [{"s": 0, "e": 1, "row": "格子 1..10", "text": "i0 {1}", "cls": "sel"}, {"s": 1, "e": 4, "row": "格子 1..10", "text": "i1 {2..4}", "cls": "sel"}, {"s": 4, "e": 6, "row": "格子 1..10", "text": "i2 {5,6}", "cls": "sel"}, {"s": 6, "e": 10, "row": "格子 1..10", "text": "i3 {7..10}", "cls": "sel"}], "lo": 0, "hi_x": 10, "cursor": null}, "out": {"type": "array", "items": [], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 52, "say": "第 1 次 pickIndex：randint(1, 10) 抽到 <b>target = 5<\/b>（这里固定成确定序列，可复现）。要找<b>第一个 prefix ≥ target<\/b> 的下标。红蓝染色：蓝 = prefix &lt; target（整段在 target 左边，不是答案），红 = prefix ≥ target。前缀和单调，所以一定是左边全蓝、右边全红。left = −1、right = N = 4 都在数组外，表示「还一个都没确认」。", "stats": {"pickIndex 次数": 1, "本次二分步数": 0, "total": 10, "target": 5}, "views": {"arr": {"type": "array", "items": ["蓝", "1", "4", "6", "10", "红"], "hi": [], "marks": {"0": "done", "5": "bad"}, "ptrs": {"left": 0, "right": 5}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "line": {"type": "intervals", "bars": [{"s": 0, "e": 1, "row": "格子 1..10", "text": "i0 {1}", "cls": "sel"}, {"s": 1, "e": 4, "row": "格子 1..10", "text": "i1 {2..4}", "cls": "sel"}, {"s": 4, "e": 6, "row": "格子 1..10", "text": "i2 {5,6}", "cls": "sel"}, {"s": 6, "e": 10, "row": "格子 1..10", "text": "i3 {7..10}", "cls": "sel"}], "lo": 0, "hi_x": 10, "cursor": 4.5}, "out": {"type": "array", "items": [], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 55, "say": "mid = (-1 + 4) // 2 = <b>1<\/b>，prefix[1] = 4 &lt; 5 → <b>蓝<\/b>：下标 1 那段整段在 target 左边，left = mid。 不变量：left 及左边全蓝、right 及右边全红，每步只把 mid 染上它真实的颜色。", "stats": {"pickIndex 次数": 1, "本次二分步数": 1, "total": 10, "target": 5}, "views": {"arr": {"type": "array", "items": ["蓝", "1", "4", "6", "10", "红"], "hi": [2], "marks": {"0": "done", "1": "done", "2": "done", "5": "bad"}, "ptrs": {"left": 2, "right": 5, "mid": 2}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "line": {"type": "intervals", "bars": [{"s": 0, "e": 1, "row": "格子 1..10", "text": "i0 {1}", "cls": "done"}, {"s": 1, "e": 4, "row": "格子 1..10", "text": "i1 {2..4}", "cls": "done"}, {"s": 4, "e": 6, "row": "格子 1..10", "text": "i2 {5,6}", "cls": "sel"}, {"s": 6, "e": 10, "row": "格子 1..10", "text": "i3 {7..10}", "cls": "sel"}], "lo": 0, "hi_x": 10, "cursor": 4.5}, "out": {"type": "array", "items": [], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 55, "say": "mid = (1 + 4) // 2 = <b>2<\/b>，prefix[2] = 6 ≥ 5 → <b>红<\/b>：答案在 mid 或更左，right = mid。", "stats": {"pickIndex 次数": 1, "本次二分步数": 2, "total": 10, "target": 5}, "views": {"arr": {"type": "array", "items": ["蓝", "1", "4", "6", "10", "红"], "hi": [3], "marks": {"0": "done", "1": "done", "2": "done", "3": "bad", "4": "bad", "5": "bad"}, "ptrs": {"left": 2, "right": 3, "mid": 3}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "line": {"type": "intervals", "bars": [{"s": 0, "e": 1, "row": "格子 1..10", "text": "i0 {1}", "cls": "done"}, {"s": 1, "e": 4, "row": "格子 1..10", "text": "i1 {2..4}", "cls": "done"}, {"s": 4, "e": 6, "row": "格子 1..10", "text": "i2 {5,6}", "cls": "bad"}, {"s": 6, "e": 10, "row": "格子 1..10", "text": "i3 {7..10}", "cls": "bad"}], "lo": 0, "hi_x": 10, "cursor": 4.5}, "out": {"type": "array", "items": [], "hi": [], "marks": {}, "ptrs": {}}}}, {"line": 59, "say": "left + 1 == right，中间没有未染色的格子了，停。返回 <b>right = 2<\/b>：target 5 落在下标 2 的格子 {5..6} 里。 不会越界：target ≤ total = 最后一个前缀和，所以最后一格一定是红的，right 必然落到真实下标上；红蓝写法里也不存在「没找到」。", "stats": {"pickIndex 次数": 1, "本次二分步数": 2, "total": 10, "target": 5}, "views": {"arr": {"type": "array", "items": ["蓝", "1", "4", "6", "10", "红"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "ok", "4": "bad", "5": "bad"}, "ptrs": {"left": 2, "right": 3}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "line": {"type": "intervals", "bars": [{"s": 0, "e": 1, "row": "格子 1..10", "text": "i0 {1}", "cls": "done"}, {"s": 1, "e": 4, "row": "格子 1..10", "text": "i1 {2..4}", "cls": "done"}, {"s": 4, "e": 6, "row": "格子 1..10", "text": "i2 {5,6}", "cls": "ok"}, {"s": 6, "e": 10, "row": "格子 1..10", "text": "i3 {7..10}", "cls": "bad"}], "lo": 0, "hi_x": 10, "cursor": 4.5}, "out": {"type": "array", "items": ["2"], "hi": [0], "marks": {"0": "ok"}, "ptrs": {}, "labels": ["t=5"]}}}, {"line": 52, "say": "第 2 次 pickIndex：randint(1, 10) 抽到 <b>target = 1<\/b>（这里固定成确定序列，可复现）。left = −1、right = 4，全部未确认。", "stats": {"pickIndex 次数": 2, "本次二分步数": 0, "total": 10, "target": 1}, "views": {"arr": {"type": "array", "items": ["蓝", "1", "4", "6", "10", "红"], "hi": [], "marks": {"0": "done", "5": "bad"}, "ptrs": {"left": 0, "right": 5}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "line": {"type": "intervals", "bars": [{"s": 0, "e": 1, "row": "格子 1..10", "text": "i0 {1}", "cls": "sel"}, {"s": 1, "e": 4, "row": "格子 1..10", "text": "i1 {2..4}", "cls": "sel"}, {"s": 4, "e": 6, "row": "格子 1..10", "text": "i2 {5,6}", "cls": "sel"}, {"s": 6, "e": 10, "row": "格子 1..10", "text": "i3 {7..10}", "cls": "sel"}], "lo": 0, "hi_x": 10, "cursor": 0.5}, "out": {"type": "array", "items": ["2"], "hi": [0], "marks": {"0": "ok"}, "ptrs": {}, "labels": ["t=5"]}}}, {"line": 55, "say": "mid = (-1 + 4) // 2 = <b>1<\/b>，prefix[1] = 4 ≥ 1 → <b>红<\/b>：答案在 mid 或更左，right = mid。", "stats": {"pickIndex 次数": 2, "本次二分步数": 1, "total": 10, "target": 1}, "views": {"arr": {"type": "array", "items": ["蓝", "1", "4", "6", "10", "红"], "hi": [2], "marks": {"0": "done", "2": "bad", "3": "bad", "4": "bad", "5": "bad"}, "ptrs": {"left": 0, "right": 2, "mid": 2}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "line": {"type": "intervals", "bars": [{"s": 0, "e": 1, "row": "格子 1..10", "text": "i0 {1}", "cls": "sel"}, {"s": 1, "e": 4, "row": "格子 1..10", "text": "i1 {2..4}", "cls": "bad"}, {"s": 4, "e": 6, "row": "格子 1..10", "text": "i2 {5,6}", "cls": "bad"}, {"s": 6, "e": 10, "row": "格子 1..10", "text": "i3 {7..10}", "cls": "bad"}], "lo": 0, "hi_x": 10, "cursor": 0.5}, "out": {"type": "array", "items": ["2"], "hi": [0], "marks": {"0": "ok"}, "ptrs": {}, "labels": ["t=5"]}}}, {"line": 55, "say": "mid = (-1 + 1) // 2 = <b>0<\/b>，prefix[0] = 1 ≥ 1 → <b>红<\/b>：答案在 mid 或更左，right = mid。", "stats": {"pickIndex 次数": 2, "本次二分步数": 2, "total": 10, "target": 1}, "views": {"arr": {"type": "array", "items": ["蓝", "1", "4", "6", "10", "红"], "hi": [1], "marks": {"0": "done", "1": "bad", "2": "bad", "3": "bad", "4": "bad", "5": "bad"}, "ptrs": {"left": 0, "right": 1, "mid": 1}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "line": {"type": "intervals", "bars": [{"s": 0, "e": 1, "row": "格子 1..10", "text": "i0 {1}", "cls": "bad"}, {"s": 1, "e": 4, "row": "格子 1..10", "text": "i1 {2..4}", "cls": "bad"}, {"s": 4, "e": 6, "row": "格子 1..10", "text": "i2 {5,6}", "cls": "bad"}, {"s": 6, "e": 10, "row": "格子 1..10", "text": "i3 {7..10}", "cls": "bad"}], "lo": 0, "hi_x": 10, "cursor": 0.5}, "out": {"type": "array", "items": ["2"], "hi": [0], "marks": {"0": "ok"}, "ptrs": {}, "labels": ["t=5"]}}}, {"line": 59, "say": "left + 1 == right，中间没有未染色的格子了，停。返回 <b>right = 0<\/b>：target 1 落在下标 0 的格子 {1..1} 里。", "stats": {"pickIndex 次数": 2, "本次二分步数": 2, "total": 10, "target": 1}, "views": {"arr": {"type": "array", "items": ["蓝", "1", "4", "6", "10", "红"], "hi": [], "marks": {"0": "done", "1": "ok", "2": "bad", "3": "bad", "4": "bad", "5": "bad"}, "ptrs": {"left": 0, "right": 1}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "line": {"type": "intervals", "bars": [{"s": 0, "e": 1, "row": "格子 1..10", "text": "i0 {1}", "cls": "ok"}, {"s": 1, "e": 4, "row": "格子 1..10", "text": "i1 {2..4}", "cls": "bad"}, {"s": 4, "e": 6, "row": "格子 1..10", "text": "i2 {5,6}", "cls": "bad"}, {"s": 6, "e": 10, "row": "格子 1..10", "text": "i3 {7..10}", "cls": "bad"}], "lo": 0, "hi_x": 10, "cursor": 0.5}, "out": {"type": "array", "items": ["2", "0"], "hi": [1], "marks": {"1": "ok"}, "ptrs": {}, "labels": ["t=5", "t=1"]}}}, {"line": 52, "say": "第 3 次 pickIndex：randint(1, 10) 抽到 <b>target = 10<\/b>（这里固定成确定序列，可复现）。left = −1、right = 4，全部未确认。", "stats": {"pickIndex 次数": 3, "本次二分步数": 0, "total": 10, "target": 10}, "views": {"arr": {"type": "array", "items": ["蓝", "1", "4", "6", "10", "红"], "hi": [], "marks": {"0": "done", "5": "bad"}, "ptrs": {"left": 0, "right": 5}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "line": {"type": "intervals", "bars": [{"s": 0, "e": 1, "row": "格子 1..10", "text": "i0 {1}", "cls": "sel"}, {"s": 1, "e": 4, "row": "格子 1..10", "text": "i1 {2..4}", "cls": "sel"}, {"s": 4, "e": 6, "row": "格子 1..10", "text": "i2 {5,6}", "cls": "sel"}, {"s": 6, "e": 10, "row": "格子 1..10", "text": "i3 {7..10}", "cls": "sel"}], "lo": 0, "hi_x": 10, "cursor": 9.5}, "out": {"type": "array", "items": ["2", "0"], "hi": [1], "marks": {"1": "ok"}, "ptrs": {}, "labels": ["t=5", "t=1"]}}}, {"line": 55, "say": "mid = (-1 + 4) // 2 = <b>1<\/b>，prefix[1] = 4 &lt; 10 → <b>蓝<\/b>：下标 1 那段整段在 target 左边，left = mid。", "stats": {"pickIndex 次数": 3, "本次二分步数": 1, "total": 10, "target": 10}, "views": {"arr": {"type": "array", "items": ["蓝", "1", "4", "6", "10", "红"], "hi": [2], "marks": {"0": "done", "1": "done", "2": "done", "5": "bad"}, "ptrs": {"left": 2, "right": 5, "mid": 2}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "line": {"type": "intervals", "bars": [{"s": 0, "e": 1, "row": "格子 1..10", "text": "i0 {1}", "cls": "done"}, {"s": 1, "e": 4, "row": "格子 1..10", "text": "i1 {2..4}", "cls": "done"}, {"s": 4, "e": 6, "row": "格子 1..10", "text": "i2 {5,6}", "cls": "sel"}, {"s": 6, "e": 10, "row": "格子 1..10", "text": "i3 {7..10}", "cls": "sel"}], "lo": 0, "hi_x": 10, "cursor": 9.5}, "out": {"type": "array", "items": ["2", "0"], "hi": [1], "marks": {"1": "ok"}, "ptrs": {}, "labels": ["t=5", "t=1"]}}}, {"line": 55, "say": "mid = (1 + 4) // 2 = <b>2<\/b>，prefix[2] = 6 &lt; 10 → <b>蓝<\/b>：下标 2 那段整段在 target 左边，left = mid。", "stats": {"pickIndex 次数": 3, "本次二分步数": 2, "total": 10, "target": 10}, "views": {"arr": {"type": "array", "items": ["蓝", "1", "4", "6", "10", "红"], "hi": [3], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "5": "bad"}, "ptrs": {"left": 3, "right": 5, "mid": 3}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "line": {"type": "intervals", "bars": [{"s": 0, "e": 1, "row": "格子 1..10", "text": "i0 {1}", "cls": "done"}, {"s": 1, "e": 4, "row": "格子 1..10", "text": "i1 {2..4}", "cls": "done"}, {"s": 4, "e": 6, "row": "格子 1..10", "text": "i2 {5,6}", "cls": "done"}, {"s": 6, "e": 10, "row": "格子 1..10", "text": "i3 {7..10}", "cls": "sel"}], "lo": 0, "hi_x": 10, "cursor": 9.5}, "out": {"type": "array", "items": ["2", "0"], "hi": [1], "marks": {"1": "ok"}, "ptrs": {}, "labels": ["t=5", "t=1"]}}}, {"line": 55, "say": "mid = (2 + 4) // 2 = <b>3<\/b>，prefix[3] = 10 ≥ 10 → <b>红<\/b>：答案在 mid 或更左，right = mid。", "stats": {"pickIndex 次数": 3, "本次二分步数": 3, "total": 10, "target": 10}, "views": {"arr": {"type": "array", "items": ["蓝", "1", "4", "6", "10", "红"], "hi": [4], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "bad", "5": "bad"}, "ptrs": {"left": 3, "right": 4, "mid": 4}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "line": {"type": "intervals", "bars": [{"s": 0, "e": 1, "row": "格子 1..10", "text": "i0 {1}", "cls": "done"}, {"s": 1, "e": 4, "row": "格子 1..10", "text": "i1 {2..4}", "cls": "done"}, {"s": 4, "e": 6, "row": "格子 1..10", "text": "i2 {5,6}", "cls": "done"}, {"s": 6, "e": 10, "row": "格子 1..10", "text": "i3 {7..10}", "cls": "bad"}], "lo": 0, "hi_x": 10, "cursor": 9.5}, "out": {"type": "array", "items": ["2", "0"], "hi": [1], "marks": {"1": "ok"}, "ptrs": {}, "labels": ["t=5", "t=1"]}}}, {"line": 59, "say": "left + 1 == right，中间没有未染色的格子了，停。返回 <b>right = 3<\/b>：target 10 落在下标 3 的格子 {7..10} 里。", "stats": {"pickIndex 次数": 3, "本次二分步数": 3, "total": 10, "target": 10}, "views": {"arr": {"type": "array", "items": ["蓝", "1", "4", "6", "10", "红"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "ok", "5": "bad"}, "ptrs": {"left": 3, "right": 4}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "line": {"type": "intervals", "bars": [{"s": 0, "e": 1, "row": "格子 1..10", "text": "i0 {1}", "cls": "done"}, {"s": 1, "e": 4, "row": "格子 1..10", "text": "i1 {2..4}", "cls": "done"}, {"s": 4, "e": 6, "row": "格子 1..10", "text": "i2 {5,6}", "cls": "done"}, {"s": 6, "e": 10, "row": "格子 1..10", "text": "i3 {7..10}", "cls": "ok"}], "lo": 0, "hi_x": 10, "cursor": 9.5}, "out": {"type": "array", "items": ["2", "0", "3"], "hi": [2], "marks": {"2": "ok"}, "ptrs": {}, "labels": ["t=5", "t=1", "t=10"]}}}, {"line": 52, "say": "第 4 次 pickIndex：randint(1, 10) 抽到 <b>target = 7<\/b>（这里固定成确定序列，可复现）。left = −1、right = 4，全部未确认。", "stats": {"pickIndex 次数": 4, "本次二分步数": 0, "total": 10, "target": 7}, "views": {"arr": {"type": "array", "items": ["蓝", "1", "4", "6", "10", "红"], "hi": [], "marks": {"0": "done", "5": "bad"}, "ptrs": {"left": 0, "right": 5}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "line": {"type": "intervals", "bars": [{"s": 0, "e": 1, "row": "格子 1..10", "text": "i0 {1}", "cls": "sel"}, {"s": 1, "e": 4, "row": "格子 1..10", "text": "i1 {2..4}", "cls": "sel"}, {"s": 4, "e": 6, "row": "格子 1..10", "text": "i2 {5,6}", "cls": "sel"}, {"s": 6, "e": 10, "row": "格子 1..10", "text": "i3 {7..10}", "cls": "sel"}], "lo": 0, "hi_x": 10, "cursor": 6.5}, "out": {"type": "array", "items": ["2", "0", "3"], "hi": [2], "marks": {"2": "ok"}, "ptrs": {}, "labels": ["t=5", "t=1", "t=10"]}}}, {"line": 55, "say": "mid = (-1 + 4) // 2 = <b>1<\/b>，prefix[1] = 4 &lt; 7 → <b>蓝<\/b>：下标 1 那段整段在 target 左边，left = mid。", "stats": {"pickIndex 次数": 4, "本次二分步数": 1, "total": 10, "target": 7}, "views": {"arr": {"type": "array", "items": ["蓝", "1", "4", "6", "10", "红"], "hi": [2], "marks": {"0": "done", "1": "done", "2": "done", "5": "bad"}, "ptrs": {"left": 2, "right": 5, "mid": 2}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "line": {"type": "intervals", "bars": [{"s": 0, "e": 1, "row": "格子 1..10", "text": "i0 {1}", "cls": "done"}, {"s": 1, "e": 4, "row": "格子 1..10", "text": "i1 {2..4}", "cls": "done"}, {"s": 4, "e": 6, "row": "格子 1..10", "text": "i2 {5,6}", "cls": "sel"}, {"s": 6, "e": 10, "row": "格子 1..10", "text": "i3 {7..10}", "cls": "sel"}], "lo": 0, "hi_x": 10, "cursor": 6.5}, "out": {"type": "array", "items": ["2", "0", "3"], "hi": [2], "marks": {"2": "ok"}, "ptrs": {}, "labels": ["t=5", "t=1", "t=10"]}}}, {"line": 55, "say": "mid = (1 + 4) // 2 = <b>2<\/b>，prefix[2] = 6 &lt; 7 → <b>蓝<\/b>：下标 2 那段整段在 target 左边，left = mid。", "stats": {"pickIndex 次数": 4, "本次二分步数": 2, "total": 10, "target": 7}, "views": {"arr": {"type": "array", "items": ["蓝", "1", "4", "6", "10", "红"], "hi": [3], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "5": "bad"}, "ptrs": {"left": 3, "right": 5, "mid": 3}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "line": {"type": "intervals", "bars": [{"s": 0, "e": 1, "row": "格子 1..10", "text": "i0 {1}", "cls": "done"}, {"s": 1, "e": 4, "row": "格子 1..10", "text": "i1 {2..4}", "cls": "done"}, {"s": 4, "e": 6, "row": "格子 1..10", "text": "i2 {5,6}", "cls": "done"}, {"s": 6, "e": 10, "row": "格子 1..10", "text": "i3 {7..10}", "cls": "sel"}], "lo": 0, "hi_x": 10, "cursor": 6.5}, "out": {"type": "array", "items": ["2", "0", "3"], "hi": [2], "marks": {"2": "ok"}, "ptrs": {}, "labels": ["t=5", "t=1", "t=10"]}}}, {"line": 55, "say": "mid = (2 + 4) // 2 = <b>3<\/b>，prefix[3] = 10 ≥ 7 → <b>红<\/b>：答案在 mid 或更左，right = mid。", "stats": {"pickIndex 次数": 4, "本次二分步数": 3, "total": 10, "target": 7}, "views": {"arr": {"type": "array", "items": ["蓝", "1", "4", "6", "10", "红"], "hi": [4], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "bad", "5": "bad"}, "ptrs": {"left": 3, "right": 4, "mid": 4}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "line": {"type": "intervals", "bars": [{"s": 0, "e": 1, "row": "格子 1..10", "text": "i0 {1}", "cls": "done"}, {"s": 1, "e": 4, "row": "格子 1..10", "text": "i1 {2..4}", "cls": "done"}, {"s": 4, "e": 6, "row": "格子 1..10", "text": "i2 {5,6}", "cls": "done"}, {"s": 6, "e": 10, "row": "格子 1..10", "text": "i3 {7..10}", "cls": "bad"}], "lo": 0, "hi_x": 10, "cursor": 6.5}, "out": {"type": "array", "items": ["2", "0", "3"], "hi": [2], "marks": {"2": "ok"}, "ptrs": {}, "labels": ["t=5", "t=1", "t=10"]}}}, {"line": 59, "say": "left + 1 == right，中间没有未染色的格子了，停。返回 <b>right = 3<\/b>：target 7 落在下标 3 的格子 {7..10} 里。 一共看了 3 个 mid，⌈log₂(N+1)⌉ 级别。每次抽样 <b>O(log N)<\/b>、额外空间 O(1)；建表 O(N)、空间 O(N)。", "stats": {"pickIndex 次数": 4, "本次二分步数": 3, "total": 10, "target": 7}, "views": {"arr": {"type": "array", "items": ["蓝", "1", "4", "6", "10", "红"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "ok", "5": "bad"}, "ptrs": {"left": 3, "right": 4}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "line": {"type": "intervals", "bars": [{"s": 0, "e": 1, "row": "格子 1..10", "text": "i0 {1}", "cls": "done"}, {"s": 1, "e": 4, "row": "格子 1..10", "text": "i1 {2..4}", "cls": "done"}, {"s": 4, "e": 6, "row": "格子 1..10", "text": "i2 {5,6}", "cls": "done"}, {"s": 6, "e": 10, "row": "格子 1..10", "text": "i3 {7..10}", "cls": "ok"}], "lo": 0, "hi_x": 10, "cursor": 6.5}, "out": {"type": "array", "items": ["2", "0", "3", "3"], "hi": [3], "marks": {"3": "ok"}, "ptrs": {}, "labels": ["t=5", "t=1", "t=10", "t=7"]}}}]}, {"name": "Follow-up 1：Fenwick tree + 倍增", "intro": "同一组 w = [1, 3, 2, 4]：先逐个 update 建树，再把 w[1] 改成 0，然后用 target = 2、7 各抽一次。", "panels": [{"id": "w", "type": "array", "title": "self.weights", "note": "蓝 = 已确认在蓝区（前缀和 < target），紫 = 正在试的那一块，绿 = 返回的下标。"}, {"id": "tree", "type": "array", "title": "self.tree[1..N]（标签写着每个节点管哪几个权重）", "note": "黄 = 正在被 update 改的节点；倍增时蓝 = 整块跳进蓝区，红 = 块里有红、不跳。"}, {"id": "lift", "type": "kv", "title": "pickIndex 的倍增变量", "wide": true}], "frames": [{"line": 85, "say": "update(0, 1)：差值 difference = <b>+1<\/b>。从树内位置 1 开始，每个节点 t[p] 管一段权重和：t[p] 覆盖 w[p − lowbit(p) .. p−1]。改一个权重，只需要改「覆盖它的」那几个节点。t1（管 w0）+= 1 → 1。下一个是 p + lowbit(p) = 2。", "stats": {"total": 1, "树节点被改": 1, "倍增步数": 0}, "views": {"w": {"type": "array", "items": ["1", "0", "0", "0"], "hi": [], "marks": {}, "ptrs": {}}, "tree": {"type": "array", "items": ["1", "0", "0", "0"], "hi": [0], "marks": {"0": "cur"}, "ptrs": {}, "labels": ["t1=w0", "t2=w0..1", "t3=w2", "t4=w0..3"]}, "lift": {"type": "kv", "rows": [], "hi": [], "marks": {}, "cols": ["变量", "值"]}}}, {"line": 85, "say": "继续往上：t2（管 w0..1）+= 1 → 1。下一个是 p + lowbit(p) = 4。", "stats": {"total": 1, "树节点被改": 2, "倍增步数": 0}, "views": {"w": {"type": "array", "items": ["1", "0", "0", "0"], "hi": [], "marks": {}, "ptrs": {}}, "tree": {"type": "array", "items": ["1", "1", "0", "0"], "hi": [1], "marks": {"1": "cur"}, "ptrs": {}, "labels": ["t1=w0", "t2=w0..1", "t3=w2", "t4=w0..3"]}, "lift": {"type": "kv", "rows": [], "hi": [], "marks": {}, "cols": ["变量", "值"]}}}, {"line": 85, "say": "继续往上：t4（管 w0..3）+= 1 → 1。下一个是 p + lowbit(p) = 8，出界，结束。 每跳一次 lowbit 至少翻倍，最多 log N 跳：<b>update O(log N)<\/b>。对比前缀和数组，改一个权重要改整个后缀 O(N)。", "stats": {"total": 1, "树节点被改": 3, "倍增步数": 0}, "views": {"w": {"type": "array", "items": ["1", "0", "0", "0"], "hi": [], "marks": {}, "ptrs": {}}, "tree": {"type": "array", "items": ["1", "1", "0", "1"], "hi": [3], "marks": {"3": "cur"}, "ptrs": {}, "labels": ["t1=w0", "t2=w0..1", "t3=w2", "t4=w0..3"]}, "lift": {"type": "kv", "rows": [], "hi": [], "marks": {}, "cols": ["变量", "值"]}}}, {"line": 85, "say": "update(1, 3)：差值 difference = <b>+3<\/b>。从树内位置 2 开始，t2（管 w0..1）+= 3 → 4。下一个是 p + lowbit(p) = 4。", "stats": {"total": 4, "树节点被改": 4, "倍增步数": 0}, "views": {"w": {"type": "array", "items": ["1", "3", "0", "0"], "hi": [], "marks": {}, "ptrs": {}}, "tree": {"type": "array", "items": ["1", "4", "0", "1"], "hi": [1], "marks": {"1": "cur"}, "ptrs": {}, "labels": ["t1=w0", "t2=w0..1", "t3=w2", "t4=w0..3"]}, "lift": {"type": "kv", "rows": [], "hi": [], "marks": {}, "cols": ["变量", "值"]}}}, {"line": 85, "say": "继续往上：t4（管 w0..3）+= 3 → 4。下一个是 p + lowbit(p) = 8，出界，结束。", "stats": {"total": 4, "树节点被改": 5, "倍增步数": 0}, "views": {"w": {"type": "array", "items": ["1", "3", "0", "0"], "hi": [], "marks": {}, "ptrs": {}}, "tree": {"type": "array", "items": ["1", "4", "0", "4"], "hi": [3], "marks": {"3": "cur"}, "ptrs": {}, "labels": ["t1=w0", "t2=w0..1", "t3=w2", "t4=w0..3"]}, "lift": {"type": "kv", "rows": [], "hi": [], "marks": {}, "cols": ["变量", "值"]}}}, {"line": 85, "say": "update(2, 2)：差值 difference = <b>+2<\/b>。从树内位置 3 开始，t3（管 w2）+= 2 → 2。下一个是 p + lowbit(p) = 4。", "stats": {"total": 6, "树节点被改": 6, "倍增步数": 0}, "views": {"w": {"type": "array", "items": ["1", "3", "2", "0"], "hi": [], "marks": {}, "ptrs": {}}, "tree": {"type": "array", "items": ["1", "4", "2", "4"], "hi": [2], "marks": {"2": "cur"}, "ptrs": {}, "labels": ["t1=w0", "t2=w0..1", "t3=w2", "t4=w0..3"]}, "lift": {"type": "kv", "rows": [], "hi": [], "marks": {}, "cols": ["变量", "值"]}}}, {"line": 85, "say": "继续往上：t4（管 w0..3）+= 2 → 6。下一个是 p + lowbit(p) = 8，出界，结束。", "stats": {"total": 6, "树节点被改": 7, "倍增步数": 0}, "views": {"w": {"type": "array", "items": ["1", "3", "2", "0"], "hi": [], "marks": {}, "ptrs": {}}, "tree": {"type": "array", "items": ["1", "4", "2", "6"], "hi": [3], "marks": {"3": "cur"}, "ptrs": {}, "labels": ["t1=w0", "t2=w0..1", "t3=w2", "t4=w0..3"]}, "lift": {"type": "kv", "rows": [], "hi": [], "marks": {}, "cols": ["变量", "值"]}}}, {"line": 85, "say": "update(3, 4)：差值 difference = <b>+4<\/b>。从树内位置 4 开始，t4（管 w0..3）+= 4 → 10。下一个是 p + lowbit(p) = 8，出界，结束。", "stats": {"total": 10, "树节点被改": 8, "倍增步数": 0}, "views": {"w": {"type": "array", "items": ["1", "3", "2", "4"], "hi": [], "marks": {}, "ptrs": {}}, "tree": {"type": "array", "items": ["1", "4", "2", "10"], "hi": [3], "marks": {"3": "cur"}, "ptrs": {}, "labels": ["t1=w0", "t2=w0..1", "t3=w2", "t4=w0..3"]}, "lift": {"type": "kv", "rows": [], "hi": [], "marks": {}, "cols": ["变量", "值"]}}}, {"line": 85, "say": "update(1, 0)：差值 difference = <b>-3<\/b>。从树内位置 2 开始，t2（管 w0..1）+= -3 → 1。下一个是 p + lowbit(p) = 4。", "stats": {"total": 7, "树节点被改": 9, "倍增步数": 0}, "views": {"w": {"type": "array", "items": ["1", "0", "2", "4"], "hi": [], "marks": {}, "ptrs": {}}, "tree": {"type": "array", "items": ["1", "1", "2", "10"], "hi": [1], "marks": {"1": "cur"}, "ptrs": {}, "labels": ["t1=w0", "t2=w0..1", "t3=w2", "t4=w0..3"]}, "lift": {"type": "kv", "rows": [], "hi": [], "marks": {}, "cols": ["变量", "值"]}}}, {"line": 85, "say": "继续往上：t4（管 w0..3）+= -3 → 7。下一个是 p + lowbit(p) = 8，出界，结束。", "stats": {"total": 7, "树节点被改": 10, "倍增步数": 0}, "views": {"w": {"type": "array", "items": ["1", "0", "2", "4"], "hi": [], "marks": {}, "ptrs": {}}, "tree": {"type": "array", "items": ["1", "1", "2", "7"], "hi": [3], "marks": {"3": "cur"}, "ptrs": {}, "labels": ["t1=w0", "t2=w0..1", "t3=w2", "t4=w0..3"]}, "lift": {"type": "kv", "rows": [], "hi": [], "marks": {}, "cols": ["变量", "值"]}}}, {"line": 94, "say": "pickIndex：target = <b>2<\/b>（total = 7）。还是红蓝边界：蓝 = 「前缀和 &lt; target 的前缀」，prefix_length 就是蓝区长度（相当于 left + 1）。不用每次二分再查前缀和（那是 O(log² N)），而是<b>在树上倍增<\/b>：步长从最大的 2 的幂往下减半，能整块跳进蓝区就跳。", "stats": {"total": 7, "树节点被改": 10, "倍增步数": 0}, "views": {"w": {"type": "array", "items": ["1", "0", "2", "4"], "hi": [], "marks": {}, "ptrs": {}}, "tree": {"type": "array", "items": ["1", "1", "2", "7"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["t1=w0", "t2=w0..1", "t3=w2", "t4=w0..3"]}, "lift": {"type": "kv", "rows": [["target", "2"], ["prefix_length", "0"], ["prefix_weight", "0"]], "hi": [], "marks": {}, "cols": ["变量", "值"]}}}, {"line": 101, "say": "step = 4：试 candidate = 4，前缀和 0 + 7 = <b>7 ≥ 2<\/b> → 这块里有<b>红<\/b>，不跳，步长减半再试。", "stats": {"total": 7, "树节点被改": 10, "倍增步数": 1}, "views": {"w": {"type": "array", "items": ["1", "0", "2", "4"], "hi": [], "marks": {"0": "sel", "1": "sel", "2": "sel", "3": "sel"}, "ptrs": {}}, "tree": {"type": "array", "items": ["1", "1", "2", "7"], "hi": [3], "marks": {"3": "bad"}, "ptrs": {}, "labels": ["t1=w0", "t2=w0..1", "t3=w2", "t4=w0..3"]}, "lift": {"type": "kv", "rows": [["target", "2"], ["step", "4"], ["candidate", "4"], ["prefix_length", "0"], ["prefix_weight", "0"]], "hi": ["candidate"], "marks": {"candidate": "bad"}, "cols": ["变量", "值"]}}}, {"line": 101, "say": "step = 2：试 candidate = 2，t2 正好管 w0..1，加上后前缀和 0 + 1 = <b>1 &lt; 2<\/b> → 这一整块都是<b>蓝<\/b>，跳过去：prefix_length = 2。", "stats": {"total": 7, "树节点被改": 10, "倍增步数": 2}, "views": {"w": {"type": "array", "items": ["1", "0", "2", "4"], "hi": [], "marks": {"0": "done", "1": "done"}, "ptrs": {}}, "tree": {"type": "array", "items": ["1", "1", "2", "7"], "hi": [1], "marks": {"1": "done"}, "ptrs": {}, "labels": ["t1=w0", "t2=w0..1", "t3=w2", "t4=w0..3"]}, "lift": {"type": "kv", "rows": [["target", "2"], ["step", "2"], ["candidate", "2"], ["prefix_length", "2"], ["prefix_weight", "1"]], "hi": ["candidate"], "marks": {"candidate": "ok"}, "cols": ["变量", "值"]}}}, {"line": 101, "say": "step = 1：试 candidate = 3，前缀和 1 + 2 = <b>3 ≥ 2<\/b> → 这块里有<b>红<\/b>，不跳，步长减半再试。", "stats": {"total": 7, "树节点被改": 10, "倍增步数": 3}, "views": {"w": {"type": "array", "items": ["1", "0", "2", "4"], "hi": [], "marks": {"0": "done", "1": "done", "2": "sel"}, "ptrs": {}}, "tree": {"type": "array", "items": ["1", "1", "2", "7"], "hi": [2], "marks": {"2": "bad"}, "ptrs": {}, "labels": ["t1=w0", "t2=w0..1", "t3=w2", "t4=w0..3"]}, "lift": {"type": "kv", "rows": [["target", "2"], ["step", "1"], ["candidate", "3"], ["prefix_length", "2"], ["prefix_weight", "1"]], "hi": ["candidate"], "marks": {"candidate": "bad"}, "cols": ["变量", "值"]}}}, {"line": 105, "say": "步长减到 0，停。蓝区长度 prefix_length = 2，所以下一个下标 <b>2<\/b> 就是第一个让前缀和 ≥ 2 的位置，返回 2。 注意下标 1 权重已改成 0：它的「格子」是空的，倍增自然把它算进蓝区跳过，永远抽不到。", "stats": {"total": 7, "树节点被改": 10, "倍增步数": 3}, "views": {"w": {"type": "array", "items": ["1", "0", "2", "4"], "hi": [], "marks": {"0": "done", "1": "done", "2": "ok"}, "ptrs": {}}, "tree": {"type": "array", "items": ["1", "1", "2", "7"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["t1=w0", "t2=w0..1", "t3=w2", "t4=w0..3"]}, "lift": {"type": "kv", "rows": [["target", "2"], ["prefix_length", "2"], ["返回", "2"]], "hi": [], "marks": {"返回": "ok"}, "cols": ["变量", "值"]}}}, {"line": 94, "say": "pickIndex：target = <b>7<\/b>（total = 7）。", "stats": {"total": 7, "树节点被改": 10, "倍增步数": 0}, "views": {"w": {"type": "array", "items": ["1", "0", "2", "4"], "hi": [], "marks": {}, "ptrs": {}}, "tree": {"type": "array", "items": ["1", "1", "2", "7"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["t1=w0", "t2=w0..1", "t3=w2", "t4=w0..3"]}, "lift": {"type": "kv", "rows": [["target", "7"], ["prefix_length", "0"], ["prefix_weight", "0"]], "hi": [], "marks": {}, "cols": ["变量", "值"]}}}, {"line": 101, "say": "step = 4：试 candidate = 4，前缀和 0 + 7 = <b>7 ≥ 7<\/b> → 这块里有<b>红<\/b>，不跳，步长减半再试。", "stats": {"total": 7, "树节点被改": 10, "倍增步数": 1}, "views": {"w": {"type": "array", "items": ["1", "0", "2", "4"], "hi": [], "marks": {"0": "sel", "1": "sel", "2": "sel", "3": "sel"}, "ptrs": {}}, "tree": {"type": "array", "items": ["1", "1", "2", "7"], "hi": [3], "marks": {"3": "bad"}, "ptrs": {}, "labels": ["t1=w0", "t2=w0..1", "t3=w2", "t4=w0..3"]}, "lift": {"type": "kv", "rows": [["target", "7"], ["step", "4"], ["candidate", "4"], ["prefix_length", "0"], ["prefix_weight", "0"]], "hi": ["candidate"], "marks": {"candidate": "bad"}, "cols": ["变量", "值"]}}}, {"line": 101, "say": "step = 2：试 candidate = 2，t2 正好管 w0..1，加上后前缀和 0 + 1 = <b>1 &lt; 7<\/b> → 这一整块都是<b>蓝<\/b>，跳过去：prefix_length = 2。", "stats": {"total": 7, "树节点被改": 10, "倍增步数": 2}, "views": {"w": {"type": "array", "items": ["1", "0", "2", "4"], "hi": [], "marks": {"0": "done", "1": "done"}, "ptrs": {}}, "tree": {"type": "array", "items": ["1", "1", "2", "7"], "hi": [1], "marks": {"1": "done"}, "ptrs": {}, "labels": ["t1=w0", "t2=w0..1", "t3=w2", "t4=w0..3"]}, "lift": {"type": "kv", "rows": [["target", "7"], ["step", "2"], ["candidate", "2"], ["prefix_length", "2"], ["prefix_weight", "1"]], "hi": ["candidate"], "marks": {"candidate": "ok"}, "cols": ["变量", "值"]}}}, {"line": 101, "say": "step = 1：试 candidate = 3，t3 正好管 w2，加上后前缀和 1 + 2 = <b>3 &lt; 7<\/b> → 这一整块都是<b>蓝<\/b>，跳过去：prefix_length = 3。", "stats": {"total": 7, "树节点被改": 10, "倍增步数": 3}, "views": {"w": {"type": "array", "items": ["1", "0", "2", "4"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done"}, "ptrs": {}}, "tree": {"type": "array", "items": ["1", "1", "2", "7"], "hi": [2], "marks": {"2": "done"}, "ptrs": {}, "labels": ["t1=w0", "t2=w0..1", "t3=w2", "t4=w0..3"]}, "lift": {"type": "kv", "rows": [["target", "7"], ["step", "1"], ["candidate", "3"], ["prefix_length", "3"], ["prefix_weight", "3"]], "hi": ["candidate"], "marks": {"candidate": "ok"}, "cols": ["变量", "值"]}}}, {"line": 105, "say": "步长减到 0，停。蓝区长度 prefix_length = 3，所以下一个下标 <b>3<\/b> 就是第一个让前缀和 ≥ 7 的位置，返回 3。 每次 pickIndex 最多 log N 步、每步 O(1)：<b>O(log N)<\/b>；初始化逐个 update 是 O(N log N)。", "stats": {"total": 7, "树节点被改": 10, "倍增步数": 3}, "views": {"w": {"type": "array", "items": ["1", "0", "2", "4"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "ok"}, "ptrs": {}}, "tree": {"type": "array", "items": ["1", "1", "2", "7"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["t1=w0", "t2=w0..1", "t3=w2", "t4=w0..3"]}, "lift": {"type": "kv", "rows": [["target", "7"], ["prefix_length", "3"], ["返回", "3"]], "hi": [], "marks": {"返回": "ok"}, "cols": ["变量", "值"]}}}]}], "why": {"title": "为什么用前缀和 + 二分，而不是展开下标或逐次扫描", "nav": "为什么前缀和二分", "intro": ["最直观的做法是把下标 i 重复 w[i] 次放进一个大数组，均匀抽一个位置——抽样 O(1)，看起来最好。问题是它的大小是<b>权重总和 S<\/b>，不是 N：sol 的测试里有一个权重是 10³⁰，根本存不下。", "前缀和只存 N 个数，就是那条「格子线」每段的右端点；抽到 target 后，「落在哪段」=「第一个 prefix ≥ target」，单调数组上的红蓝边界二分。"], "boxes": [{"win": true, "tag": "主解：前缀和 + 红蓝二分", "title": "存 N 个右端点，二分找第一个红", "items": ["下标 i 占 (prefix[i−1], prefix[i]] 共 w[i] 个整数，各段不重叠、拼起来正好是 1..total，所以返回 i 的概率 = w[i] / total。", "蓝 = prefix &lt; target，红 = prefix ≥ target；left = −1、right = N 两个假想格保证初始不变量成立。", "while left + 1 != right 每步区间减半，O(log N)；停下时 right 就是第一个红，不需要特判。", "randint(1, total) 和「蓝 = &lt;」配套：写成 randint(0, total) 会多出 0 也落在下标 0，w = [1, 3] 时下标 0 概率变 2/5。", "代价：改一个权重要重建后缀 O(N)——这就是 Follow-up 1 换 Fenwick 的原因。"]}, {"win": false, "tag": "展开下标", "title": "下标 i 重复 w[i] 次", "items": ["抽样 O(1)：随机一个位置直接返回。", "预处理和内存都是 O(S)，S 是权重总和；w = [1, 10³⁰] 不可能。", "只有 S 很小（比如权重都是个位数、N 也小）才划算。"]}, {"win": false, "tag": "逐次扫描", "title": "每次从头累加到 ≥ target", "items": ["不用预处理，权重随便改，额外空间 O(1)。", "每次抽样 O(N)，pickIndex 调用很多次时总代价 Q·N。", "适合当暴力对拍：sol 的测试就是这样验证 Fenwick 版的。"]}, {"win": true, "tag": "Follow-up 1：Fenwick + 倍增", "title": "权重会变：更新和抽样都 O(log N)", "items": ["update 沿 p += lowbit(p) 往上改 O(log N) 个节点，不用改整个后缀。", "抽样不是「二分 + 每次查前缀和」（O(log² N)），而是树上倍增：能整块跳进蓝区就跳，O(log N)。", "不放回（Follow-up 2）只是抽完 update(index, 0)；浮点版（Follow-up 3）把蓝改成「prefix ≤ target」、target 取 [0, total)。"]}]}, "scale": {"title": "规模一变，谁先扛不住", "intro": ["滑块调权重个数 N、抽样次数 Q 和权重总和 S。条长是基本操作数（log 以 2 为底），每组按最大的那条画满。"], "params": [{"id": "N", "label": "权重个数 N", "min": 1, "max": 7, "val": 4, "log": true}, {"id": "Q", "label": "抽样次数 Q", "min": 1, "max": 7, "val": 4, "log": true}, {"id": "S", "label": "权重总和 S", "min": 1, "max": 12, "val": 6, "log": true}], "groups": [{"title": "预处理 + Q 次抽样（静态权重）", "unit": " 步", "rows": [["前缀和 + 二分：N + Q·log N", "N + Q*lg(N)", "g"], ["Fenwick：N·log N + Q·log N", "N*lg(N) + Q*lg(N)", ""], ["展开下标：S + Q", "S + Q", "c"], ["逐次扫描：Q·N", "Q*N", "c"]]}, {"title": "内存", "unit": " 个数", "rows": [["前缀和 / Fenwick：N", "N", "g"], ["展开下标：S", "S", "c"], ["逐次扫描：O(1) 额外", "1", "g"]]}, {"title": "每改一次权重", "unit": " 步", "rows": [["Fenwick update：log N", "lg(N)", "g"], ["前缀和重建后缀：N", "N", "c"]]}], "note": "二分按每次 log₂N 步、Fenwick 按每次 log₂N 跳估算；展开下标的预处理和内存都正比于 S，所以 S 一大它最先扛不住。"}, "ops": {"title": "每个操作到底花多少", "intro": ["前缀和数组单调不减，这是能用红蓝边界二分的前提；Fenwick tree 的节点 t[p] 管 w[p − lowbit(p) .. p−1] 这一段的和。"], "cols": ["操作", "代码", "做了什么", "代价", "动画里在哪"], "code_col": 1, "cost_col": 3, "rows": [["建前缀和", "self.prefix_sums.append(self.total)", "扫一遍累加，存每段右端点", "O(N) 时间，O(N) 空间", "场景 1 前 4 帧"], ["抽 target", "random.randint(1, self.total)", "在 1..total 里均匀抽一个整数", "O(1)", "场景 1 红线出现"], ["看一个 mid", "if self.prefix_sums[mid] < target", "把 mid 染成蓝或红，区间减半", "O(1)，最多 ⌈log₂(N+1)⌉ 次", "场景 1 红框格子"], ["返回", "return right", "right 是第一个红 = target 所在段", "O(1)", "场景 1 绿色格子"], ["Fenwick 单点更新", "self.tree[position] += difference", "沿 p += lowbit(p) 改覆盖它的节点", "O(log N)", "场景 2 黄色节点"], ["树上倍增一步", "if candidate_weight < target", "整块能进蓝区就跳，否则步长减半", "O(1)，共 log N 步", "场景 2 蓝 / 红节点"], ["不放回（Follow-up 2）", "self.update(index, 0)", "抽中后权重清零", "O(log N)", "没有单独场景：就是场景 2 的 update"]]}, "cmp_note": "N 是权重个数，S 是权重总和。面试先说前缀和 + 二分（静态权重的默认答案），主动指出展开下标的 O(S) 内存问题；追问「权重会变」就答 Fenwick + 倍增，追问「抽样量极大」可以口述 alias method 的 O(1) 抽样。", "extra": [{"id": "proof", "title": "为什么答案一定对（不变量）", "nav": "为什么一定对", "html": "<ol><li><b>概率对<\/b>：下标 i 占 (prefix[i−1], prefix[i]] 这 w[i] 个整数（prefix[−1] 记 0），各段不重叠且拼成 1..total；target 在 1..total 均匀，落进 i 那段的概率 = w[i] / total。<\/li><li><b>二分不变量<\/b>：每一步之后，left 及左边都是蓝（prefix &lt; target），right 及右边都是红（prefix ≥ target）。初始 left = −1、right = N 都是数组外的假想格，成立；每次只给 mid 染上它真实的颜色，仍成立。<\/li><li><b>结束<\/b>：left + 1 == right 时没有未染色的格子，right 是第一个红，也就是 target 所在段。因为 prefix[N−1] = total ≥ target，最后一格一定是红，right 不会停在 N。<\/li><li><b>Fenwick 倍增<\/b>：不变量是「prefix_length 个权重之和 = prefix_weight &lt; target」，也就是蓝区长度。每次试一块 2 的幂长度的节点，能保持不变量就跳；步长从大到小试过一遍，等价于把蓝区长度的二进制位从高到低确定，结束时 prefix_length 就是最长的蓝前缀，返回它（= 第一个红的下标）。<\/li><li><b>浮点版<\/b>：target ∈ [0, total)，蓝改成 prefix ≤ target（等价 bisect_right），零权重段被跳过；乘法舍入可能让 target = total，所以返回 min(right, N−1)。<\/li><\/ol>"}, {"id": "bugs", "title": "易错现场", "nav": "易错现场", "html": "<table><tr><th>写错的地方<\/th><th>后果<\/th><\/tr><tr><td>randint(0, total)<\/td><td>多出的 0 也落在下标 0。w = [1, 3]，target 0..4 返回 [0, 0, 1, 1, 1]，下标 0 概率 2/5（notes 实跑）。<\/td><\/tr><tr><td>蓝写成 prefix ≤ target 但仍用 randint(1, total)<\/td><td>找的是第一个 &gt; target，target = total 时全蓝，right 停在 N 越界。<\/td><\/tr><tr><td>循环写成 while left &lt; right<\/td><td>left = −1、right = N 的开区间写法配的是 left + 1 != right；混用会死循环或漏格。<\/td><\/tr><tr><td>Fenwick 树内下标从 0 开始<\/td><td>lowbit(0) = 0，position += 0 原地死循环；所以 sol 用 position = i + 1。<\/td><\/tr><tr><td>Fenwick 抽样写成「二分 + 每步查前缀和」<\/td><td>结果对，但 O(log² N)；倍增才是 O(log N)。<\/td><\/tr><\/table>"}], "uml": [{"title": "类图：四个实现", "src": "classDiagram\n  class Solution {\n    +prefix_sums list\n    +total int\n    +pickIndex() int\n  }\n  class FenwickSolution {\n    +weights list\n    +tree list\n    +total int\n    +update(i, newW) None\n    +pickIndex() int\n  }\n  class WithoutReplacementSolution {\n    +pickIndex() int\n  }\n  class FloatSolution {\n    +prefix_sums list\n    +total float\n    +pickIndex() int\n  }\n  FenwickSolution <|-- WithoutReplacementSolution : 抽完 update 清零\n  Solution .. FloatSolution : 同样的前缀和二分, 蓝改成 小于等于"}, {"title": "主解 pickIndex 流程", "src": "flowchart TD\n  A[target = randint 1..total] --> B[left = -1, right = N]\n  B --> C{left + 1 != right?}\n  C -- 是 --> D[mid = left + right 整除 2]\n  D --> E{prefix mid 小于 target?}\n  E -- 是 蓝 --> F[left = mid]\n  E -- 否 红 --> G[right = mid]\n  F --> C\n  G --> C\n  C -- 否 --> H[返回 right]"}, {"title": "时序图：不放回抽样一次", "src": "sequenceDiagram\n  participant C as Client\n  participant W as WithoutReplacementSolution\n  participant F as FenwickSolution\n  C->>W: pickIndex\n  W->>F: super.pickIndex 倍增找下标\n  F-->>W: index\n  W->>F: update index 为 0\n  F->>F: 沿 lowbit 改 log N 个节点\n  W-->>C: index"}], "understand": {"plain": ["给你一个正整数数组 <b>w<\/b>，w[i] 是下标 i 的<b>权重<\/b>。要你写一个类，<b>pickIndex()<\/b> 每调一次随机返回一个<b>下标<\/b>。", "要求：返回下标 i 的概率 = <b>w[i] / 所有权重之和<\/b>。权重越大越容易被抽到；每次抽完不移除（放回）。", "没有固定的输出，「答案」是每个下标被返回的<b>概率<\/b>；pickIndex 会被调很多次，所以要预处理一次、每次抽得快。"], "examples": [{"name": "样例 1", "input": {"w（权重）": {"type": "array", "items": ["1", "3"], "hi": [], "marks": {}, "ptrs": {}}}, "output": {"每个下标被返回的概率": {"type": "array", "items": ["25%", "75%"], "hi": [], "marks": {"0": "sel", "1": "done"}, "ptrs": {}}, "4 张券各归谁（券 1..4）": {"type": "array", "items": ["下标 0", "下标 1", "下标 1", "下标 1"], "hi": [], "marks": {"0": "sel", "1": "done", "2": "done", "3": "done"}, "ptrs": {}}}, "why": "总权重 4，印 4 张券：下标 0 拿 1 张，下标 1 拿 3 张。等概率抽一张券，所以 0 是 <b>1/4<\/b>，1 是 <b>3/4<\/b>。"}, {"name": "样例 2（多几个下标）", "input": {"w": {"type": "array", "items": ["1", "3", "2", "4"], "hi": [], "marks": {}, "ptrs": {}}}, "output": {"每个下标被返回的概率": {"type": "array", "items": ["10%", "30%", "20%", "40%"], "hi": [], "marks": {"0": "sel", "1": "done", "2": "sel", "3": "done"}, "ptrs": {}}}, "why": "总权重 10：券 1 归 0，券 2~4 归 1，券 5~6 归 2，券 7~10 归 3。所以是 <b>1/10、3/10、2/10、4/10<\/b>。"}], "rules": [{"rule": "概率按权重，不是按下标平均。", "eg": "w = [1, 3]：4 张券里只有 1 张返回 0。实跑 10 万次（seed 1）：0 出现 24975 次，1 出现 75025 次。"}, {"rule": "返回的是下标，不是权重。", "eg": "w = [5]：每次都返回 0。"}, {"rule": "每次独立、抽完放回，可以连着返回同一个下标（不放回是 follow-up 2）。", "eg": "w = [1, 3]，两次都抽到券 1 -> 返回 0、0。"}, {"rule": "权重为 0 的下标永远抽不到（基础版题面说是正整数，更新版允许 0）。", "eg": "w = [0, 2, 0, 1]：3 张券依次返回 1、1、3，下标 0 和 2 一张券都没有。"}], "idea": {"signals": ["「概率与权重成正比」：把每个下标的权重排成一条线（抽奖券），均匀抽一个点，看落在谁那段 -> 段的右端点就是<b>前缀和<\/b>。", "「pickIndex 调很多次」-> 预处理一次（建前缀和 O(N)），每次抽样要快。", "「找 t 落在哪一段」+ 前缀和单调递增 -> 在有序数组里找第一个 >= t 的位置 = <b>二分<\/b>，O(log N)。"], "derive": ["手算时我们把 4 张券连着发：下标 0 拿券 1，下标 1 拿券 2~4。每个下标的「最后一张券号」= 权重累加 = 前缀和 [1, 4]。", "抽券 = random.randint(1, total)，两端都包含，正好 total 张券等概率。", "「券 t 归谁」= 第一个前缀和 >= t 的下标：券 3 -> 前缀和 1 < 3，4 >= 3 -> 下标 1。", "前缀和有序，「第一个 >= t」用红蓝边界二分：蓝 = 前缀和 < t，红 = 前缀和 >= t，返回第一个红 right。"], "why": ["<b>每张券恰好归一个下标<\/b>：下标 i 拿的是 (prefix[i−1], prefix[i]] 这 w[i] 张，段与段不重叠、拼起来正好是 1..total。", "<b>所以概率对<\/b>：券是均匀抽的，落进下标 i 那段的概率 = w[i] / total，正是题目要求。", "<b>二分找到的就是那一段<\/b>：第一个 prefix >= t 的下标 i 满足 prefix[i−1] < t <= prefix[i]，也就是 t 在 i 的段里。", "下面「红蓝边界二分」「为什么这样做是对的」两节把这几句用 trace 走一遍。"], "not": ["「随机返回一个下标」（randint(0, n−1)）：w = [1, 3] 时 0 和 1 各 50%，正确是 25% / 75%。", "「把券真的展开成列表 [0, 1, 1, 1] 再随机挑」：结果对、抽样 O(1)，但内存 O(总权重)。sol 测试里有 w = [1, 10^30]，根本展不开；前缀和只要 O(N)。", "「每次从头扫一遍累加找 t」：对，但每次 O(N)；调很多次时二分 O(log N) 快得多。"]}, "ask": ["权重都是正整数吗？有没有 0？（基础版正整数；更新版允许 0，全是 0 抛 ValueError）", "pickIndex 会调很多次吗？（会，所以预处理一次）", "权重会不会变？要不要不放回？有没有浮点权重？（三个都是 follow-up）", "总和会不会溢出？（Python 不会；Java / C++ 要 long）"], "card": "<p><b>题目<\/b>：给权重数组 w，pickIndex() 随机返回下标 i，概率 = w[i] / sum(w)。<\/p><p><b>求<\/b>：每个下标被返回的概率要对。<\/p><p><b>样例 1<\/b>：w = [1, 3] -> 返回 0 的概率 <b>25%<\/b>，返回 1 的概率 <b>75%<\/b>。<\/p><p>左边先像人一样把「抽奖券」发一遍、抽一遍，不看代码。<\/p>"}, "code": "# ===== 题目理解 =====\n# 给定权重数组，每次返回一个下标，下标被选中的概率等于其权重占总权重的比例。\n# 假设：基础版输入非空且都是正整数，权重不变，pickIndex 会调用很多次。\n# 更新版允许非负整数权重；浮点版要求有限、非负且总和有限且大于零。\n# 全部权重为零时无法抽样，抛出 ValueError；不放回版返回下标后移除其全部权重。\n# ===== 样例答案 =====\n# 输入 w = [1, 3] -> 返回 0 的概率为 25%，返回 1 的概率为 75%。\n# 随机调用没有固定答案；输入 [5] 时每次必定返回 0。\n# ===== 核心思路（分步骤）=====\n# 1. 累加权重得到前缀和，例如 [1, 3] 对应 [1, 4]。\n# 2. 在整数区间 [1, 4] 等概率抽取目标值 target。\n# 3. 找第一个 >= target 的前缀和；下标 0 占一个整数，下标 1 占三个。\n# 4. 红蓝边界二分：蓝区为前缀和 < target，红区为前缀和 >= target。\n#    蓝区末端 left 初始为 -1，红区起点 right 初始为 N，最终返回 right。\n# ===== 代码结构 =====\n# - Solution.__init__(w)：建立前缀和；本题没有图，不需要建图函数。\n# - Solution.pickIndex()：随机生成目标值，再用红蓝边界二分定位下标。\n# - FenwickSolution：建立树状数组，update 修改权重，pickIndex 用倍增查找。\n# - WithoutReplacementSolution：抽中后将对应权重更新为零。\n# - FloatSolution：浮点前缀和，查找第一个严格大于随机目标值的位置。\n# - main：初始化输入，运行确定性边界测试、更新对拍和随机比例测试。\n# ===== 复杂度 =====\n# N 是权重个数，S 是整数权重总和。\n# 主解：初始化时间 O(N)，因为扫描一次权重；每次抽样 O(log N)，因为二分区间减半。\n# 主解：空间 O(N)，因为存储 N 个前缀和；每次抽样额外空间 O(1)，因为只有边界变量。\n# 更新版：初始化 O(N log N)，因为逐项更新；更新和抽样 O(log N)，因为沿树移动。\n# 不放回版：每次 O(log N)，因为一次查找加一次更新；树状数组空间 O(N)。\n# 浮点版：初始化 O(N)、抽样 O(log N)、空间 O(N)，原因与主解相同。\n# 对比：逐次扫描 O(N) vs 预处理后抽样 O(log N)，大量调用时主解更好。\n# ===== 解法对比 =====\n# - 逐次扫描：抽样时间 O(N)，额外空间 O(1) | 优势：简单 | 劣势：每次遍历 | 适用：调用少。\n# - 展开下标：初始化时间/空间 O(S)，抽样 O(1) | 优势：抽样快 | 劣势：大权重耗内存 | 适用：S 很小。\n# - 前缀和二分：初始化 O(N)，抽样 O(log N)，空间 O(N) | 优势：稳定易讲 | 劣势：更新 O(N) | 适用：静态权重。\n# - 树状数组：初始化 O(N log N)，更新/抽样 O(log N)，空间 O(N) | 优势：支持更新 | 劣势：实现较多 | 适用：动态权重。\n\nimport math\nimport random\nfrom unittest.mock import patch\n\n\nclass Solution:\n    def __init__(self, w: list[int]):\n        self.prefix_sums = []  # 前缀和 prefix sums，各下标累计权重\n        self.total = 0  # 总权重 total weight\n        for weight in w:  # 当前权重 current weight\n            self.total += weight\n            self.prefix_sums.append(self.total)\n\n    def pickIndex(self) -> int:\n        target = random.randint(1, self.total)  # 随机目标 random target，包含两端\n        left = -1  # 蓝区末端 blue boundary，前缀和 < target\n        right = len(self.prefix_sums)  # 红区起点 red boundary，前缀和 >= target\n        while left + 1 != right:\n            mid = (left + right) // 2  # 中间下标 middle index\n            if self.prefix_sums[mid] < target:\n                left = mid\n            else:\n                right = mid\n        return right\n\n\n# ===== Follow-up 1：权重会更新 =====\n# 复杂度：初始化时间 O(N log N)，因为逐项加到树上；空间 O(N)，因为保存权重和树。\n# 更新和抽样时间 O(log N)，因为树上跳转次数至多为树高；额外空间 O(1)，因为没有递归。\nclass FenwickSolution:\n    def __init__(self, w: list[int]):\n        # 🔴 改动1：用权重数组和树状数组替代前缀和，避免更新整个后缀。\n        self.weights = [0] * len(w)  # 当前权重 current weights\n        self.tree = [0] * (len(w) + 1)  # 树状数组 Fenwick tree，内部下标从 1 开始\n        self.total = 0  # 总权重 total weight\n        for i, weight in enumerate(w):\n            self.update(i, weight)\n\n    # 🔴 改动2：增加单点更新，通过差值维护树上的区间和。\n    def update(self, i: int, newW: int) -> None:\n        if not 0 <= i < len(self.weights):\n            raise IndexError(\"weight index out of range\")\n        if not isinstance(newW, int) or newW < 0:\n            raise ValueError(\"weight must be a nonnegative integer\")\n        difference = newW - self.weights[i]  # 权重差 weight difference\n        self.weights[i] = newW\n        self.total += difference\n        position = i + 1  # 树内位置 one-based tree position\n        while position < len(self.tree):\n            self.tree[position] += difference\n            position += position & -position\n\n    def pickIndex(self) -> int:\n        # 🔴 改动3：更新可能让总权重变零，此时明确拒绝抽样。\n        if self.total == 0:\n            raise ValueError(\"cannot sample zero total weight\")\n        target = random.randint(1, self.total)  # 随机目标 random target\n        # 🔴 改动4：树上倍增找最大前缀和 < target，避免每次查询前缀和形成 O(log² N)。\n        prefix_length = 0  # 蓝区前缀长度 blue prefix length，其权重和小于目标值\n        prefix_weight = 0  # 已跳过的权重 skipped prefix weight\n        step = 1 << (len(self.weights).bit_length() - 1)  # 倍增步长 binary lifting step\n        while step > 0:\n            candidate = prefix_length + step  # 候选前缀长度 candidate prefix length\n            if candidate < len(self.tree):\n                candidate_weight = prefix_weight + self.tree[candidate]\n                if candidate_weight < target:\n                    prefix_length = candidate\n                    prefix_weight = candidate_weight\n            step //= 2\n        return prefix_length\n\n\n# ===== Follow-up 2：不放回抽样 =====\n# 复杂度：初始化 O(N log N)，空间 O(N)，因为复用树状数组；每次 O(log N)，因为查找加更新。\nclass WithoutReplacementSolution(FenwickSolution):\n    def pickIndex(self) -> int:\n        # 🔴 改动1：复用动态版的加权抽样，保持剩余下标之间的权重比例。\n        index = super().pickIndex()  # 抽中下标 selected index\n        # 🔴 改动2：将抽中下标的全部权重清零，保证同一下标不能再次出现。\n        self.update(index, 0)\n        return index\n\n\n# ===== Follow-up 3：浮点权重 =====\n# 复杂度：初始化 O(N)，因为扫描权重；抽样 O(log N)，因为二分；空间 O(N)，因为前缀和。\n# 假设：接受浮点表示误差；极小权重可能在累计时丢失，不能保证任意实数的精确概率。\nclass FloatSolution:\n    def __init__(self, w: list[float]):\n        self.prefix_sums = []  # 浮点前缀和 floating-point prefix sums\n        # 🔴 改动1：用浮点累计值，支持非整数权重。\n        self.total = 0.0  # 总权重 total weight\n        for weight in w:\n            if not math.isfinite(weight) or weight < 0:\n                raise ValueError(\"weights must be finite and nonnegative\")\n            self.total += weight\n            self.prefix_sums.append(self.total)\n        if not math.isfinite(self.total) or self.total <= 0:\n            raise ValueError(\"total weight must be finite and positive\")\n\n    def pickIndex(self) -> int:\n        # 🔴 改动2：浮点随机目标位于 [0, total)，整数 randint 不再适用。\n        target = random.random() * self.total  # 浮点目标 floating-point target\n        left = -1  # 蓝区末端 blue boundary，前缀和 <= target\n        right = len(self.prefix_sums)  # 红区起点 red boundary，前缀和 > target\n        while left + 1 != right:\n            mid = (left + right) // 2\n            # 🔴 改动3：改为 <=，等价于 bisect_right，跳过边界及零权重区间。\n            if self.prefix_sums[mid] <= target:\n                left = mid\n            else:\n                right = mid\n        # 🔴 改动4：乘法舍入可能使目标达到 total，按题面要求限制到最后一个下标。\n        return min(right, len(self.prefix_sums) - 1)\n\n\n# ===== 常见追问：权重放不进内存 =====\n# 将前缀和存在磁盘，每次二分 O(log N) 次随机读取，内存 O(1)，磁盘 O(N)。\n# 或按块保存：先二分块总和，再读取块并在块内二分；每块 B 项，块数 K = ceil(N / B)。\n# 复杂度：预处理 O(N)，抽样 O(log K + B + log B)，因为要加载一个块；内存 O(K + B)。\n# ===== 常见追问：多线程 =====\n# 静态前缀和只读，可以共享；为每个线程配置独立 random.Random，降低全局生成器锁竞争。\n# 动态版需要将 update 和整个 pickIndex 加锁；不放回版还要把抽样与清零放在同一个锁内。\n# 复杂度：每线程 RNG 额外空间 O(1)，二分仍 O(log N)；等待锁的时间取决于竞争情况。\n\n\nif __name__ == '__main__':\n    # 初始化输入 init input\n    weights = [1, 3]  # 样例权重 example weights\n    solution = Solution(weights)\n    # 测试用例 test cases：枚举随机整数，精确验证每个桶的长度。\n    with patch.object(random, 'randint', side_effect=[1, 2, 3, 4]):\n        assert [solution.pickIndex() for i in range(4)] == [0, 1, 1, 1]\n    assert Solution([5]).pickIndex() == 0\n    with patch.object(random, 'randint', return_value=10**30):\n        assert Solution([1, 10**30]).pickIndex() == 1\n\n    generator = random.Random(528)  # 独立随机源 local random generator\n    for case in range(50):\n        weights = [generator.randrange(6) for i in range(generator.randrange(1, 12))]\n        dynamic = FenwickSolution(weights)\n        for iteration in range(10):\n            index = generator.randrange(len(weights))\n            new_weight = generator.randrange(6)\n            weights[index] = new_weight\n            dynamic.update(index, new_weight)\n            assert dynamic.total == sum(weights)\n            for target in range(1, sum(weights) + 1):\n                cumulative = 0  # 暴力累计值 brute-force cumulative weight\n                expected = 0  # 期望下标 expected index\n                for i, weight in enumerate(weights):\n                    cumulative += weight\n                    if cumulative >= target:\n                        expected = i\n                        break\n                with patch.object(random, 'randint', return_value=target):\n                    assert dynamic.pickIndex() == expected\n\n    removal = WithoutReplacementSolution([0, 2, 5, 1])\n    assert {removal.pickIndex() for i in range(3)} == {1, 2, 3}\n    try:\n        removal.pickIndex()\n    except ValueError:\n        pass\n    else:\n        raise AssertionError('exhausted sampling must fail')\n\n    floating = FloatSolution([0.0, 0.25, 0.0, 0.75])\n    with patch.object(random, 'random', side_effect=[0.0, 0.249, 0.25, 0.999]):\n        assert [floating.pickIndex() for i in range(4)] == [1, 1, 3, 3]\n    with patch.object(random, 'random', return_value=1.0):\n        assert floating.pickIndex() == 3\n\n    with patch.object(random, 'randint', side_effect=lambda low, high: generator.randint(low, high)):\n        sample_count = 10000  # 抽样次数 number of samples\n        zero_count = sum(solution.pickIndex() == 0 for i in range(sample_count))\n        assert 2200 < zero_count < 2800\n    print('ok')\n"};
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const SRC = D.code, LINES = SRC.split('\n');
+const HLL = pyHL(SRC);
+const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { RED.add(i); if (/^\s*#/.test(l) && i + 1 < LINES.length && LINES[i + 1].trim()) RED.add(i + 1); } });
+
+/* ---------- 静态部分 ---------- */
+$('lead').innerHTML = D.lead;
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+$('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
+$('whyT').textContent = D.why.title;
+$('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('whyB').innerHTML = D.why.boxes.map(b => '<div class="box ' + (b.win ? 'win' : 'lose') + '"><span class="tag">' + esc(b.tag) + '</span><h3>' + b.title + '</h3><ol>' + b.items.map(x => '<li>' + x + '</li>').join('') + '</ol></div>').join('');
+
+/* 规模滑块：rows 的 expr 是参数的 JS 表达式 */
+const S = D.scale;
+$('scT').textContent = S.title;
+$('scI').innerHTML = (S.intro || []).map(p => '<p>' + p + '</p>').join('');
+const fmt = n => n >= 1e12 ? (n / 1e12).toFixed(1) + ' 万亿' : n >= 1e8 ? (n / 1e8).toFixed(1) + ' 亿' : n >= 1e4 ? (n / 1e4).toFixed(1) + ' 万' : (Math.round(n * 10) / 10).toString();
+$('scS').innerHTML = S.params.map(p => '<div class="sl"><label for="sp_' + p.id + '">' + esc(p.label) + '</label><input id="sp_' + p.id + '" type="range" min="' + p.min + '" max="' + p.max + '" step="' + (p.step || (p.log ? 0.1 : 1)) + '" value="' + p.val + '"><span class="big" id="spv_' + p.id + '"></span></div>').join('');
+const exprs = S.groups.map(g => g.rows.map(r => new Function(...S.params.map(p => p.id), 'const lg=x=>Math.max(1,Math.log2(Math.max(1,x)));return (' + r[1] + ');')));
+function scaleDraw() {
+  const vals = S.params.map(p => { const raw = +$('sp_' + p.id).value; let v = p.log ? Math.round(10 ** raw) : raw; if (p.min_of) v = Math.min(v, vals_tmp[p.min_of] ?? v); vals_tmp[p.id] = v; return v; });
+  S.params.forEach((p, i) => $('spv_' + p.id).textContent = fmt(vals[i]));
+  $('scB').innerHTML = S.groups.map((g, gi) => {
+    const v = g.rows.map((r, ri) => Math.max(0, exprs[gi][ri](...vals))); const mx = Math.max(...v, 1e-9);
+    return '<div class="bars"><h3>' + esc(g.title) + '</h3>' + g.rows.map((r, ri) => '<div class="row"><span>' + esc(r[0]) + '</span><div class="bar ' + (r[2] || '') + '" style="width:' + Math.max(1.5, v[ri] / mx * 100) + '%"></div><span class="v">' + fmt(v[ri]) + esc(g.unit || '') + '</span></div>').join('') + '</div>';
+  }).join('');
+}
+const vals_tmp = {};
+S.params.forEach(p => $('sp_' + p.id).oninput = scaleDraw); scaleDraw();
+$('scN').textContent = S.note || '';
+
+$('opT').textContent = D.ops.title;
+$('opI').innerHTML = (D.ops.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('opH').innerHTML = '<tr>' + D.ops.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>';
+$('opR').innerHTML = D.ops.rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + c + '</b>' : D.ops.code_col === i ? '<code>' + esc(c) + '</code>' : D.ops.cost_col === i ? '<span class="big">' + c + '</span>' : c) + '</td>').join('') + '</tr>').join('');
+
+/* 解法对比：解析代码里的「===== 解法对比 =====」注释 */
+{
+  const a = LINES.findIndex(l => /^# =+ 解法对比/.test(l)); const out = [];
+  if (a >= 0) {
+    let cur = null;
+    for (let i = a + 1; i < LINES.length && LINES[i].startsWith('#') && !/^# =+/.test(LINES[i]); i++) {
+      const l = LINES[i].replace(/^#\s?/, '');
+      if (/^- /.test(l)) { cur = l.slice(2); out.push(cur); } else if (cur !== null) out[out.length - 1] += ' ' + l.trim();
+    }
+  }
+  const KW = /(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/g;
+  const rows = out.map(t => {
+    const ci = t.search(/[：:]/); const name = ci >= 0 ? t.slice(0, ci) : t; const body = ci >= 0 ? t.slice(ci + 1) : '';
+    const fk = body.search(/(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/);
+    const head = (fk >= 0 ? body.slice(0, fk) : body).replace(/[|；;。，,\s]+$/, '');
+    const parts = {}; let m; const re = new RegExp(KW.source, 'g'); const idx = [];
+    while ((m = re.exec(body))) idx.push([m.index, m[1], m.index + m[0].length]);
+    idx.forEach(([i, k, j], n) => { const v = body.slice(j, n + 1 < idx.length ? idx[n + 1][0] : body.length).replace(/[|；;。，,\s]+$/, '').trim(); const key = k === '优势' ? 'a' : k === '劣势' ? 'd' : 'w'; parts[key] = parts[key] ? parts[key] + '；' + v : v; });
+    const spm = head.match(/(额外|辅助)?空间/); const sp = spm ? spm.index : -1;   // 「额外空间」整个算空间列的标签，别把「额外」留在时间列
+    let tm = (sp >= 0 ? head.slice(0, sp) : head).replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim();
+    let spc = sp >= 0 ? head.slice(sp + spm[0].length).replace(/^[\s：:]+/, '').trim() : '';
+    const both = head.match(/时间\s*[\/、和]\s*空间(?:均为|都是|均)?\s*(O\([^)]*\))/);   // 「初始化时间/空间 O(S)，抽样 O(1)」：两列共用 O(S)
+    if (both) { tm = head.replace(both[0], " " + both[1]).replace(/\s+/g, " ").replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim(); spc = both[1]; }
+    if (!parts.w && parts.d) { let k = parts.d.search(/\s*\|\s*/); if (k < 0) k = parts.d.search(/[；;，,]\s*(?=适合|适用|选用)/); if (k >= 0) { parts.w = parts.d.slice(k).replace(/^[\s|；;，,]+/, ''); parts.d = parts.d.slice(0, k).trim(); } }
+    if (!parts.w && parts.a) { const k = parts.a.search(/[；;]\s*(?=适合|适用)/); if (k >= 0) { parts.w = parts.a.slice(k + 1).trim(); parts.a = parts.a.slice(0, k).trim(); } }
+    parts.w = (parts.w || '').replace(/^(适合|适用|选用)(?:于|在)?[：:]?\s*/, '')   // 「适用于…」要连「于」一起去掉.replace(/[|。\s]+$/, '');
+    return [name, tm, spc, parts.a || '', parts.d || '', parts.w || ''];
+  });
+  $('cmpR').innerHTML = rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + esc(c) + '</b>' : i < 3 ? '<span class="big">' + esc(c) + '</span>' : esc(c)) + '</td>').join('') + '</tr>').join('');
+  $('cmpN').innerHTML = D.cmp_note || '';
+}
+
+$('extra').innerHTML = (D.extra || []).map((x, i) => '<section class="band" id="' + x.id + '"' + (i % 2 ? '' : ' style="background:var(--skyp)"') + '><div class="wrap"><h2>' + esc(x.title) + '</h2><div class="extra">' + x.html + '</div></div></section>').join('');
+$('umlB').innerHTML = D.uml.map((u, i) => '<div><h3>' + esc(u.title) + '</h3><div class="mermaid" id="m' + i + '">' + esc(u.src) + '</div></div>').join('');
+$('full').innerHTML = HLL.map((h, i) => RED.has(i) ? '<span class="red">' + h + '\n</span>' : h + '\n').join('');
+const copyTo = (id, text, label) => { $(id).onclick = async () => { try { await navigator.clipboard.writeText(text); $(id).textContent = '已复制'; setTimeout(() => $(id).textContent = label, 1500); } catch (e) { $(id).textContent = '复制失败，请手动选中'; } }; };
+copyTo('copy', SRC, '复制代码'); copyTo('copymd', '```python\n' + SRC + '\n```\n', '复制 Markdown');
+
+/* ---------- 代码面板：显示当前行所在的顶层函数/类 ---------- */
+const blocks = [];
+for (let i = 0; i < LINES.length; i++) {
+  if (/^(def |class |async def |@)/.test(LINES[i]) && !(i > 0 && /^@/.test(LINES[i - 1]))) {
+    let j = i + 1; while (j < LINES.length && (LINES[j] === '' || /^\s/.test(LINES[j]) || /^@/.test(LINES[j - 1]) && /^(def|class)/.test(LINES[j]))) j++;
+    while (j > i + 1 && LINES[j - 1] === '') j--;
+    blocks.push([i, j]);
+  }
+}
+let shown = null;
+function showCode(line) {
+  const idx = line - 1; let b = blocks.find(([s, e]) => idx >= s && idx < e);
+  if (!b) b = [Math.max(0, idx - 12), Math.min(LINES.length, idx + 13)];
+  const key = b.join(',');
+  if (shown !== key) {
+    shown = key;
+    $('code').innerHTML = LINES.slice(b[0], b[1]).map((l, k) => {
+      const n = b[0] + k; const body = HLL[n];
+      return '<span class="ln' + (RED.has(n) ? ' red' : '') + '" data-n="' + (n + 1) + '">' + (body || ' ') + '</span>';
+    }).join('');
+    const hd = LINES.slice(b[0], b[1]).find(l => /^(?:async )?(?:def|class) /.test(l)) || ''; const m = hd.match(/^(?:async )?(?:def|class) (\w+)/); $('fn').textContent = m ? (hd.startsWith('class') ? 'class ' : 'def ') + m[1] + '  ·  第 ' + (b[0] + 1) + '–' + b[1] + ' 行' : '第 ' + (b[0] + 1) + '–' + b[1] + ' 行';
+  }
+  document.querySelectorAll('.codep .ln').forEach(el => el.classList.toggle('hl', +el.dataset.n === line));
+  const hl = document.querySelector('.codep .ln.hl'); if (hl) { const pre = $('code'); pre.scrollTop = Math.max(0, hl.offsetTop - pre.clientHeight / 2); }
+}
+
+/* ---------- 视图渲染器 ---------- */
+const cls = (v, k) => (v.marks && v.marks[k]) || '';
+const hasHi = (v, k) => (v.hi || []).some(h => String(h) === String(k));
+const R = {
+  array(v) {
+    const ptr = {}; for (const [n, i] of Object.entries(v.ptrs || {})) { if (Array.isArray(i)) (ptr[n] = ptr[n] || []).push(...i); else if (i !== null && i !== undefined) (ptr[i] = ptr[i] || []).push(n); }
+    return '<div class="arr">' + v.items.map((x, i) => '<div class="c ' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '"><span class="i">' + esc(v.labels ? v.labels[i] : i) + '</span><div class="v">' + esc(x) + '</div><span class="p">' + esc((ptr[i] || []).join(' ')) + '</span></div>').join('') + (v.items.length ? '' : '<span class="note">空</span>') + '</div>';
+  },
+  grid(v) {
+    const rl = v.rowlab, cl = v.collab;
+    return '<div class="scroll"><table class="grid">' + (cl ? '<tr>' + (rl ? '<th></th>' : '') + cl.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + v.cells.map((row, r) => '<tr>' + (rl ? '<th>' + esc(rl[r]) + '</th>' : '') + row.map((x, c) => '<td><div class="' + cls(v, r + ',' + c) + (hasHi(v, r + ',' + c) ? ' hi' : '') + '">' + esc(x) + '</div></td>').join('') + '</tr>').join('') + '</table></div>';
+  },
+  list(v) {
+    return '<div class="lst' + (v.vertical ? ' vert' : '') + '">' + (v.items.length ? v.items.map((x, i) => '<span class="' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '">' + esc(x) + '</span>').join('') : '<span class="dim">空</span>') + '</div>';
+  },
+  kv(v) {
+    return '<div class="scroll"><table class="kv">' + (v.cols ? '<tr>' + v.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + (v.rows.length ? v.rows.map(r => '<tr class="' + cls(v, r[0]) + (hasHi(v, r[0]) ? ' cur' : '') + '">' + r.map(c => '<td>' + esc(c) + '</td>').join('') + '</tr>').join('') : '<tr><td class="note">空</td></tr>') + '</table></div>';
+  },
+  intervals(v) {
+    const lo = v.lo, hi = v.hi_x, span = Math.max(1e-9, hi - lo), x = t => (t - lo) / span * 100;
+    const rows = {}; v.bars.forEach(b => (rows[b.row ?? b.label] = rows[b.row ?? b.label] || []).push(b));
+    return '<div class="ivs">' + Object.entries(rows).map(([r, bs]) => '<div class="row"><span>' + esc(r) + '</span><div class="lane">' + bs.map(b => '<div class="b ' + (b.cls || '') + '" style="left:' + x(b.s) + '%;width:' + Math.max(1, x(b.e) - x(b.s)) + '%" title="' + esc(b.s + '–' + b.e) + '">' + esc(b.text ?? (b.s + '–' + b.e)) + '</div>').join('') + (v.cursor !== undefined && v.cursor !== null ? '<div class="cursor" style="left:' + x(v.cursor) + '%"></div>' : '') + '</div></div>').join('') + '<div class="axis"><span>' + esc(lo) + '</span><span>' + esc(hi) + '</span></div></div>';
+  },
+  text(v) { return '<div class="txt">' + v.html + '</div>'; },
+  heap(v) { return svgTree(v.items.map((it, i) => ({id: i, label: Array.isArray(it) ? it[0] : it, sub: Array.isArray(it) ? it[1] : '', parent: i ? (i - 1) >> 1 : null})), v, true); },
+  tree(v) { return svgTree(v.nodes, v, false); },
+  graph(v) {
+    const W = 460, H = v.height || 300, n = v.nodes.length, P = {};
+    v.nodes.forEach((nd, i) => { const a = 2 * Math.PI * i / Math.max(1, n) - Math.PI / 2; P[nd.id] = [(nd.x ?? (.5 + .4 * Math.cos(a))) * (W - 70) + 35, (nd.y ?? (.5 + .4 * Math.sin(a))) * (H - 70) + 35]; });
+    let s = '<defs><marker id="ar" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--mute)"/></marker><marker id="arh" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--coral)"/></marker></defs>';
+    for (const e of v.edges) {
+      const [a, b] = [P[e.a], P[e.b]]; if (!a || !b) continue; const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1, r = 22;
+      const x1 = a[0] + dx / L * r, y1 = a[1] + dy / L * r, x2 = b[0] - dx / L * r, y2 = b[1] - dy / L * r;
+      const col = e.cls === 'hi' || e.cls === 'cur' ? 'var(--coral)' : e.cls === 'ok' ? 'var(--good)' : e.cls === 'dim' ? 'var(--line)' : e.cls === 'bad' ? 'var(--coral)' : 'var(--mute)';
+      s += '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" stroke="' + col + '" stroke-width="' + (e.cls && e.cls !== 'dim' ? 4 : 2) + '"' + (e.cls === 'bad' ? ' stroke-dasharray="6 5"' : '') + (v.directed ? ' marker-end="url(#' + (e.cls === 'hi' || e.cls === 'cur' ? 'arh' : 'ar') + ')"' : '') + '/>';
+      if (e.label !== undefined && e.label !== '') s += '<text x="' + ((x1 + x2) / 2 + 4) + '" y="' + ((y1 + y2) / 2 - 4) + '" font-size="12" fill="var(--ink)">' + esc(e.label) + '</text>';
+    }
+    for (const nd of v.nodes) s += node(P[nd.id][0], P[nd.id][1], nd.label ?? nd.id, nd.sub, cls(v, nd.id), hasHi(v, nd.id), 22);
+    return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="图">' + s + '</svg>';
+  },
+};
+function node(x, y, label, sub, c, h, r) {
+  const fill = {cur: 'var(--sun)', ok: 'var(--good)', bad: 'var(--coral)', done: 'var(--sky)', sel: '#a78bfa', dim: 'var(--card)'}[c] || 'var(--card)';
+  const ink = c === 'done' || c === 'ok' || c === 'bad' ? '#fff' : c === 'cur' || c === 'sel' ? '#14142b' : 'var(--ink)';
+  let s = '<circle cx="' + x + '" cy="' + y + '" r="' + r + '" fill="' + fill + '" stroke="' + (h ? 'var(--coral)' : 'var(--line)') + '" stroke-width="' + (h ? 5 : 2) + '"' + (c === 'dim' ? ' opacity=".45"' : '') + '/>';
+  s += '<text x="' + x + '" y="' + (y + (sub !== undefined && sub !== '' ? -2 : 5)) + '" text-anchor="middle" font-size="' + (String(label).length > 4 ? 11 : 15) + '" font-weight="600" fill="' + ink + '">' + esc(String(label).slice(0, 9)) + '</text>';
+  if (sub !== undefined && sub !== '') s += '<text x="' + x + '" y="' + (y + 13) + '" text-anchor="middle" font-size="10" fill="' + ink + '">' + esc(String(sub).slice(0, 10)) + '</text>';
+  return s;
+}
+function svgTree(nodes, v, isHeap) {
+  if (!nodes.length) return '<p class="note">空</p>';
+  const kids = {}, byId = {}; let root = null;
+  nodes.forEach(n => { byId[n.id] = n; if (n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))) root = root ?? n.id; else (kids[n.parent] = kids[n.parent] || []).push(n.id); });
+  const roots = nodes.filter(n => n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))).map(n => n.id);
+  const pos = {}; let leaf = 0, maxd = 0;
+  const lay = (id, d) => { maxd = Math.max(maxd, d); const ks = kids[id] || []; if (!ks.length) { pos[id] = [leaf++, d]; return; } ks.forEach(k => lay(k, d + 1)); pos[id] = [(pos[ks[0]][0] + pos[ks[ks.length - 1]][0]) / 2, d]; };
+  roots.forEach(r => lay(r, 0));
+  const W = 460, rowH = 74, H = (maxd + 1) * rowH + 30, r = 24, X = i => (i + .5) / Math.max(1, leaf) * W, Y = d => 40 + d * rowH;
+  let s = '';
+  nodes.forEach(n => { if (pos[n.parent] && pos[n.id]) s += '<line x1="' + X(pos[n.parent][0]) + '" y1="' + Y(pos[n.parent][1]) + '" x2="' + X(pos[n.id][0]) + '" y2="' + Y(pos[n.id][1]) + '" stroke="var(--line)" stroke-width="3"/>'; });
+  nodes.forEach(n => { const [i, d] = pos[n.id]; s += node(X(i), Y(d), n.label ?? n.id, n.sub, cls(v, n.id), hasHi(v, n.id), r); if (isHeap) s += '<text x="' + (X(i) + r + 2) + '" y="' + (Y(d) - r + 4) + '" font-size="10" fill="var(--mute)">[' + n.id + ']</text>'; });
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="树">' + s + '</svg>';
+}
+
+/* ---------- 先把题目读懂：白话 + 样例输入输出图 + 易读错的规则 + 先问清 ---------- */
+const U = D.understand;
+const drawViews = vs => Object.entries(vs || {}).map(([lab, v]) => '<div class="lab">' + esc(lab) + '</div><div class="vw">' + (typeof v === 'string' ? '<p>' + v + '</p>' : R[v.type](v)) + '</div>').join('');
+if (U) {
+  let h = '<h2>先把题目读懂</h2>' + (U.plain || []).map(p => '<p>' + p + '</p>').join('');
+  (U.examples || []).forEach(ex => {
+    h += '<h3>' + esc(ex.name || '样例') + '</h3><div class="io"><div class="side"><h4>输入</h4>' + drawViews(ex.input) + '</div><div class="arrow" aria-hidden="true">→</div><div class="side"><h4>输出</h4>' + drawViews(ex.output) + '</div></div>' + (ex.why ? '<div class="why">' + ex.why + '</div>' : '');
+  });
+  const I = U.idea || {}; const ol = xs => '<ol>' + xs.map(x => '<li>' + x + '</li>').join('') + '</ol>';
+  if (I.signals || I.derive) h += '<h3>怎么想到这个算法</h3>' + (I.signals ? '<p><b>题目里的信号：</b></p>' + ol(I.signals) : '') + (I.derive ? '<p><b>从手算一步步推到算法：</b></p>' + ol(I.derive) : '');
+  if (I.why) h += '<h3>为什么这个算法能解这道题</h3>' + ol(I.why);
+  if (I.not) h += '<h3>直觉做法为什么不行</h3>' + ol(I.not);
+  if (U.rules && U.rules.length) h += '<h3>容易读错的规则</h3><table class="rules">' + U.rules.map(r => '<tr><td>' + r.rule + '</td><td>' + (r.eg || '') + '</td></tr>').join('') + '</table>';
+  if (U.ask && U.ask.length) h += '<h3>开写前先问清</h3><ol>' + U.ask.map(a => '<li>' + a + '</li>').join('') + '</ol>';
+  h += '<p class="note">下面第一个动画「' + esc((D.scenes.find(s => s.kind === 'read') || {}).name || '读题') + '」不跑代码，像人一样把样例手算一遍；后面的动画才跑真实代码。</p>';
+  $('und').innerHTML = h; $('und').hidden = false;
+  $('card').innerHTML = U.card || ((U.plain || []).map(p => '<p>' + p + '</p>').join(''));
+}
+
+/* ---------- 动画 ---------- */
+let SC = 0, step = -1, timer = null;
+$('scenes').innerHTML = D.scenes.length > 1 ? D.scenes.map((s, i) => '<button data-i="' + i + '" aria-pressed="' + (i === 0) + '">' + esc(s.name) + '</button>').join('') : '';
+$('scenes').onclick = e => { const b = e.target.closest('button'); if (!b) return; stop(); SC = +b.dataset.i; step = -1; document.querySelectorAll('#scenes button').forEach(x => x.setAttribute('aria-pressed', x === b)); build(); render(); };
+function build() {
+  const sc = D.scenes[SC];
+  $('views').className = 'views' + (sc.panels.length > 1 && sc.panels.every(p => !p.wide) && sc.panels.length % 2 === 0 ? ' two-col' : '');
+  $('views').innerHTML = sc.panels.map(p => '<div class="panel' + (p.wide ? ' wide' : '') + '"><h3>' + esc(p.title) + '</h3><div class="vw" id="v_' + p.id + '"></div>' + (p.note ? '<div class="note">' + esc(p.note) + '</div>' : '') + '</div>').join('');
+  shown = null;
+}
+function render() {
+  const sc = D.scenes[SC], F = sc.frames, st = step < 0 ? sc.start || F[0] : F[step];
+  for (const p of sc.panels) { const v = st.views[p.id]; $('v_' + p.id).innerHTML = v ? R[v.type || p.type](v) : '<p class="note">（这一步没用到）</p>'; }
+  const rd = sc.kind === 'read';
+  $('code').hidden = rd; $('card').hidden = !rd; $('codeT').textContent = rd ? '题目卡（读题，不跑代码）' : '正在执行哪一行';
+  if (rd) { $('fn').textContent = '照题意手算样例'; shown = null; } else showCode(st.line);
+  $('say').innerHTML = step < 0 ? (sc.intro || '点「下一步」开始。') : st.say;
+  $('stats').innerHTML = Object.entries(st.stats || {}).map(([k, v]) => '<span>' + esc(k) + ' <b>' + esc(v) + '</b></span>').join('');
+  $('bar').style.width = ((step + 1) / F.length * 100) + '%';
+}
+const go = d => { step = Math.max(-1, Math.min(D.scenes[SC].frames.length - 1, step + d)); render(); if (step === D.scenes[SC].frames.length - 1) stop(); };
+const stop = () => { clearInterval(timer); timer = null; $('play').textContent = '自动播放'; };
+$('next').onclick = () => go(1); $('prev').onclick = () => go(-1);
+$('reset').onclick = () => { stop(); step = -1; render(); };
+$('play').onclick = () => { if (timer) return stop(); if (step === D.scenes[SC].frames.length - 1) step = -1; $('play').textContent = '暂停'; timer = setInterval(() => go(1), +$('speed').value); };
+$('speed').onchange = () => { if (timer) { stop(); $('play').click(); } };
+document.addEventListener('keydown', e => { if (e.target.closest('input,select')) return; if (e.key === 'ArrowRight') go(1); if (e.key === 'ArrowLeft') go(-1); });
+build(); render();
+window.__viz = {scenes: D.scenes.length, frames: D.scenes.map(s => s.frames.length), go, pick: i => $('scenes').querySelectorAll('button')[i]?.click()};
+
+try { mermaid.initialize({startOnLoad: false, theme: matchMedia('(prefers-color-scheme: dark)').matches || document.documentElement.dataset.theme === 'dark' ? 'dark' : 'default'}); mermaid.run({nodes: document.querySelectorAll('.mermaid')}); } catch (e) {}
+}
+</script>
+</body>
+</html>

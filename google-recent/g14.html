@@ -1,0 +1,532 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 14 题 · URL 路由匹配</title>
+<meta name="claude:search" content="一个讲解 URL 路由匹配（URL Request Handler Router，/users/{userId} 占位符）的交互动画页：看 processHandler 怎么按段建 Trie、占位符为什么共用一个孩子，getHandler 怎么用显式栈先试字面量再回溯到占位符，以及 follow-up 返回所有匹配。页面对比逐模式扫描、正则、Trie 回溯和不回溯的贪心，有规模滑块、操作代价表、UML、完整 Python 代码。类似 Web 框架路由、前缀树、回溯搜索。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=ZCOOL+KuaiLe&family=Noto+Sans+SC:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0e1020);--ink:light-dark(#14142b,#f1f1fa);--mute:light-dark(#5b5b78,#a9a9c4);
+--sky:light-dark(#2b6fff,#4d86ff);--skyp:light-dark(#e8efff,#161c3a);--coral:light-dark(#ff4f6d,#ff6b85);--sun:#ffc93c;
+--card:light-dark(#f6f7fb,#171a30);--line:light-dark(#dcdff0,#2a2e4c);--good:light-dark(#0f9d6b,#34d399);--code:light-dark(#0f1226,#0a0c1a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Noto Sans SC",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"ZCOOL KuaiLe","Noto Sans SC",sans-serif;font-weight:400;line-height:1.1;margin:0 0 .4em}
+h1{font-size:clamp(32px,5vw,50px)}h2{font-size:clamp(26px,3.4vw,38px)}h3{font-size:22px}
+p{margin:.3em 0 .8em;max-width:70ch}
+.band{padding-block:clamp(28px,4vw,60px);padding-inline:max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.hero{background:var(--sky);color:#fff}
+.hero p{color:#eaf0ff;font-size:17px}
+.hero b{color:var(--sun)}
+pre,.scroll{overflow-x:auto}
+code,pre{font-family:"JetBrains Mono",ui-monospace,monospace}
+nav.scroll{display:flex;gap:8px;flex-wrap:nowrap;margin-top:14px}
+nav.scroll a{flex:none;color:#fff;background:rgba(255,255,255,.16);padding:8px 14px;border-radius:999px;text-decoration:none;font-size:14px}
+/* stage */
+.stage{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.25fr) minmax(0,1.15fr);gap:14px;margin-top:18px}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.codep{grid-column:1/-1}}
+@media(max-width:640px){.stage{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.panel h3{font-size:19px;margin-bottom:8px}
+.tree div{display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:8px;font-size:14px;transition:background .25s}
+.tree .sz{margin-left:auto;font:600 13px "JetBrains Mono",monospace;padding:1px 7px;border-radius:999px;background:var(--card)}
+.tree .cur{background:var(--sun);color:#14142b}
+.tree .inheap .sz{background:var(--sky);color:#fff}
+.tree .gone{opacity:.45;text-decoration:line-through}
+.tree .queued{outline:2px dashed var(--sky)}
+.q{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;min-height:30px}
+.q span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:2px 8px}
+.qlab{font-size:13px;color:var(--mute);margin-top:10px}
+svg text{font-family:"JetBrains Mono",monospace}
+#heap{width:100%;height:300px;display:block}
+.incoming{display:flex;align-items:center;gap:10px;min-height:46px;font-size:15px}
+.chip{font:600 14px "JetBrains Mono",monospace;padding:6px 12px;border-radius:12px;background:var(--coral);color:#fff}
+.chip.ok{background:var(--good)}.chip.no{background:var(--mute)}
+.codep pre{margin:0;background:var(--code);color:#dfe3ff;border-radius:12px;padding:10px 0;font-size:12.5px;line-height:1.55;max-height:430px}
+.codep .ln{display:block;padding:0 12px;white-space:pre}
+.codep .ln.hl{background:rgba(255,201,60,.28);box-shadow:inset 4px 0 0 var(--sun)}
+.codep .cm{color:#8f97c9}
+.say{grid-column:1/-1;display:grid;grid-template-columns:auto minmax(0,1fr);gap:14px;align-items:center}
+.bubble{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px 18px;font-size:17px;position:relative;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.bubble:before{content:"";position:absolute;left:-12px;top:22px;border:8px solid transparent;border-right:12px solid var(--bg)}
+.ctl{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button,select{font:600 16px "Noto Sans SC",sans-serif;min-height:44px;padding:0 18px;border-radius:12px;border:0;background:#fff;color:#14142b;cursor:pointer}
+button.main{background:var(--sun)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--sun);outline-offset:2px}
+.stats{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}
+.stats span{background:rgba(255,255,255,.16);padding:6px 12px;border-radius:10px;font-size:14px}
+.stats b{font:600 16px "JetBrains Mono",monospace;color:var(--sun)}
+.prog{flex:1 1 160px;height:8px;background:rgba(255,255,255,.25);border-radius:9px;overflow:hidden}
+.prog i{display:block;height:100%;background:var(--sun);width:0}
+/* sections */
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}
+@media(max-width:760px){.two{grid-template-columns:minmax(0,1fr)}}
+.box{background:var(--card);border-radius:18px;padding:18px}
+.box.win{box-shadow:inset 0 0 0 3px var(--good)}
+.box.lose{box-shadow:inset 0 0 0 3px var(--coral)}
+.tag{display:inline-block;font-size:13px;font-weight:800;padding:2px 10px;border-radius:999px;color:#fff;background:var(--good);margin-bottom:8px}
+.box.lose .tag{background:var(--coral)}
+ol,ul{padding-left:1.3em;margin:.3em 0}li{margin:.25em 0}
+.bars .row{display:grid;grid-template-columns:7.5em minmax(0,1fr) 9em;gap:10px;align-items:center;margin:8px 0;font-size:15px}
+.bars .bar{height:22px;border-radius:7px;background:var(--sky);transition:width .3s}
+.bars .bar.c{background:var(--coral)}.bars .bar.g{background:var(--good)}
+.bars .v{font:13px "JetBrains Mono",monospace;color:var(--mute);text-align:right}
+.sl{display:grid;grid-template-columns:7.5em minmax(0,1fr) 6em;gap:10px;align-items:center;margin:10px 0}
+input[type=range]{width:100%;accent-color:var(--sky);height:32px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:800}
+td code{font-size:13px;background:var(--card);padding:1px 6px;border-radius:6px}
+.big{font:600 15px "JetBrains Mono",monospace;color:var(--sky)}
+.mermaid{background:var(--card);border-radius:18px;padding:14px;overflow-x:auto}
+.full pre{background:var(--code);color:#dfe3ff;border-radius:14px;padding:16px;font-size:13px;line-height:1.55;max-height:640px}
+.copy{float:right;margin-bottom:8px}
+.note{font-size:13px;color:var(--mute)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:800}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* Python 高亮配色（深色代码底，两种主题都用同一套） */
+pre .kw{color:#c792ea}pre .bi{color:#82aaff}pre .fn{color:#ffcb6b;font-weight:600}pre .ca{color:#89ddff}
+pre .st{color:#c3e88d}pre .nu{color:#f78c6c}pre .dc{color:#f07178}pre .cm{color:#8f97c9;font-style:italic}
+pre .red{display:block;background:rgba(255,80,80,.16);box-shadow:inset 3px 0 #ff5a5a}
+code,pre{font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0}
+.copyrow{display:flex;gap:8px;margin:0 0 10px}
+
+/* ---- 通用视图 ---- */
+.stage{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr)}}
+.views{display:grid;gap:14px;align-content:start}
+.views.two-col{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+@media(max-width:640px){.views.two-col{grid-template-columns:minmax(0,1fr)}}
+.panel.wide{grid-column:1/-1}
+.panel .note{margin-top:6px}
+.vw svg{width:100%;display:block}
+.arr{display:flex;flex-wrap:wrap;gap:6px 4px}
+.arr .c{display:flex;flex-direction:column;align-items:center;min-width:42px}
+.arr .v{min-width:42px;min-height:40px;padding:0 8px;display:grid;place-items:center;border-radius:10px;background:var(--card);border:2px solid var(--line);font:600 15px "JetBrains Mono",monospace;transition:background .2s}
+.arr .i{font:11px "JetBrains Mono",monospace;color:var(--mute)}
+.arr .p{font:600 11px "Noto Sans SC",sans-serif;color:var(--coral);min-height:15px;text-align:center;line-height:1.2}
+.grid{border-collapse:separate;border-spacing:4px;width:auto}
+.grid td,.grid th{padding:0;border:0;text-align:center;font:600 14px "JetBrains Mono",monospace}
+.grid td>div{min-width:38px;height:38px;padding:0 4px;display:grid;place-items:center;border-radius:9px;background:var(--card);border:2px solid var(--line);transition:background .2s}
+.grid th{font:11px "JetBrains Mono",monospace;color:var(--mute);font-weight:400;padding:0 4px}
+.kv{width:100%;font-size:14px}
+.kv td,.kv th{padding:6px 8px}
+.kv td:first-child{font:600 13px "JetBrains Mono",monospace}
+.kv tr.cur td{background:var(--sun);color:#14142b}
+.kv tr.ok td{background:color-mix(in srgb,var(--good) 22%,transparent)}
+.kv tr.bad td{background:color-mix(in srgb,var(--coral) 22%,transparent)}
+.kv tr.dim td{opacity:.45}
+.lst{display:flex;flex-wrap:wrap;gap:6px;min-height:30px}
+.lst span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:3px 9px;border:2px solid transparent}
+.lst.vert{flex-direction:column;align-items:stretch}
+.ivs .row{display:grid;grid-template-columns:6.5em minmax(0,1fr);gap:8px;align-items:center;margin:5px 0;font-size:13px}
+.ivs .lane{position:relative;height:24px;background:var(--card);border-radius:7px}
+.ivs .b{position:absolute;top:2px;bottom:2px;border-radius:6px;background:var(--sky);color:#fff;font:600 11px "JetBrains Mono",monospace;display:grid;place-items:center;overflow:hidden;white-space:nowrap}
+.ivs .cursor{position:absolute;top:-4px;bottom:-4px;width:3px;background:var(--coral);border-radius:2px}
+.ivs .axis{display:flex;justify-content:space-between;font:11px "JetBrains Mono",monospace;color:var(--mute);margin-left:calc(6.5em + 8px)}
+.txt{font-size:15px}
+/* 标记颜色 */
+.cur{--mk:var(--sun)}.ok{--mk:var(--good)}.bad{--mk:var(--coral)}.done{--mk:var(--sky)}.sel{--mk:#a78bfa}
+.arr .cur .v,.arr .ok .v,.arr .bad .v,.arr .done .v,.arr .sel .v,.grid td>div.cur,.grid td>div.ok,.grid td>div.bad,.grid td>div.done,.grid td>div.sel,.lst span.cur,.lst span.ok,.lst span.bad,.lst span.done,.lst span.sel{background:var(--mk);border-color:var(--mk);color:#14142b}
+.arr .done .v,.grid td>div.done,.lst span.done,.ivs .b.done{color:#fff}
+.arr .hi .v,.grid td>div.hi,.lst span.hi{border-color:var(--coral);box-shadow:0 0 0 3px color-mix(in srgb,var(--coral) 35%,transparent)}
+.arr .dim,.grid td>div.dim,.lst span.dim{opacity:.4}
+.ivs .b.ok{background:var(--good)}.ivs .b.bad{background:var(--coral)}.ivs .b.cur{background:var(--sun);color:#14142b}.ivs .b.dim{opacity:.35}.ivs .b.sel{background:#a78bfa}
+.scenes{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.scenes button{background:rgba(255,255,255,.16);color:#fff}
+.scenes button[aria-pressed=true]{background:#fff;color:#14142b}
+.fnname{font:600 12px "JetBrains Mono",monospace;color:var(--mute);margin:-4px 0 6px}
+.extra{max-width:900px}
+.codep pre{position:relative}
+.und{background:var(--bg);color:var(--ink);border-radius:22px;padding:18px 20px;margin:16px 0 18px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.und h2{margin:0 0 8px;font-size:22px}.und h3{margin:16px 0 8px;font-size:17px}
+.und p,.und li{color:var(--ink);font-size:15.5px;line-height:1.7}.und p{margin:4px 0}
+.und .io{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:12px;align-items:center;margin:8px 0}
+.und .io .side{background:var(--card);border-radius:14px;padding:10px 12px;min-width:0}
+.und .io .side h4{margin:0 0 6px;font-size:13px;color:var(--mute);letter-spacing:.04em}
+.und .io .arrow{font-size:28px;font-weight:700;color:var(--sky)}
+.und .io .lab{font-size:12.5px;color:var(--mute);margin:6px 0 2px}
+.und .why{background:color-mix(in srgb,var(--sun) 22%,transparent);border-radius:12px;padding:8px 12px;margin:6px 0 4px}
+.und table.rules{width:100%;border-collapse:collapse;font-size:14.5px}.und table.rules td{border-top:1px solid var(--line);padding:7px 6px;vertical-align:top}
+.und table.rules td:first-child{width:46%;font-weight:600}
+@media(max-width:640px){.und .io{grid-template-columns:minmax(0,1fr)}.und .io .arrow{transform:rotate(90deg);justify-self:center}.und table.rules td{display:block;width:auto!important}}
+.codep .card{background:var(--bg);color:var(--ink);border-radius:12px;padding:12px 14px;font-size:14px;line-height:1.7;max-height:430px;overflow:auto}
+.codep .card p{margin:4px 0;color:var(--ink)}
+.und b,.codep .card b{color:var(--ink);background:color-mix(in srgb,var(--sun) 45%,transparent);padding:0 3px;border-radius:4px}
+td code{overflow-wrap:anywhere;word-break:break-all}
+.kv tr.sel td{background:color-mix(in srgb,#a78bfa 30%,transparent)}
+.kv tr.done td{background:color-mix(in srgb,var(--sky) 25%,transparent)}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<section class="band hero" id="top">
+<div class="wrap">
+<h1 id="h1">第 14 题 · URL 路由匹配</h1>
+<p id="lead"></p>
+<div class="und" id="und" hidden></div>
+<nav class="scroll" id="nav"></nav>
+<div class="scenes" id="scenes"></div>
+<div class="stage" id="stage">
+  <div class="views" id="views"></div>
+  <div class="panel codep">
+    <h3 id="codeT">正在执行哪一行</h3>
+    <div class="fnname" id="fn"></div>
+    <pre id="code"></pre>
+    <div class="card" id="card" hidden></div>
+  </div>
+  <div class="say">
+    <svg width="74" height="84" viewBox="0 0 74 84" aria-hidden="true">
+      <ellipse cx="37" cy="80" rx="22" ry="4" fill="rgba(0,0,0,.18)"/>
+      <path d="M14 70 Q37 46 60 70 Z" fill="#ff4f6d"/>
+      <circle cx="37" cy="36" r="24" fill="#ffe1cf"/>
+      <path d="M13 34 Q14 10 37 9 Q61 10 61 34 Q52 22 37 24 Q22 22 13 34Z" fill="#2a2350"/>
+      <path d="M24 8 L30 0 L37 7 L44 0 L50 8 Z" fill="#ffc93c"/>
+      <circle cx="28" cy="38" r="4.5" fill="#2a2350"/><circle cx="46" cy="38" r="4.5" fill="#2a2350"/>
+      <circle cx="29.5" cy="36.5" r="1.6" fill="#fff"/><circle cx="47.5" cy="36.5" r="1.6" fill="#fff"/>
+      <ellipse cx="22" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/><ellipse cx="52" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/>
+      <path d="M32 48 Q37 52 42 48" stroke="#2a2350" stroke-width="2" fill="none" stroke-linecap="round"/>
+    </svg>
+    <div class="bubble" id="say">点「下一步」开始。</div>
+  </div>
+  <div class="ctl">
+    <button id="prev">上一步</button>
+    <button id="next" class="main">下一步</button>
+    <button id="play">自动播放</button>
+    <select id="speed" aria-label="播放速度"><option value="1700">慢</option><option value="1050" selected>中</option><option value="550">快</option></select>
+    <button id="reset">重来</button>
+    <div class="prog" aria-hidden="true"><i id="bar"></i></div>
+    <div class="stats" id="stats"></div>
+  </div>
+</div>
+</div>
+</section>
+
+<section class="band" id="why">
+<div class="wrap">
+<h2 id="whyT"></h2>
+<div id="whyI"></div>
+<div class="two" id="whyB"></div>
+</div>
+</section>
+
+<section class="band" id="scale">
+<div class="wrap">
+<h2 id="scT"></h2>
+<div id="scI"></div>
+<div id="scS"></div>
+<div id="scB"></div>
+<p class="note" id="scN"></p>
+</div>
+</section>
+
+<section class="band" id="ops" style="background:var(--skyp)">
+<div class="wrap">
+<h2 id="opT"></h2>
+<div id="opI"></div>
+<table class="stack"><thead id="opH"></thead><tbody id="opR"></tbody></table>
+</div>
+</section>
+
+<section class="band" id="cmp">
+<div class="wrap">
+<h2>各解法的优势和劣势</h2>
+<p>下表直接取自题解文件里的「解法对比」注释，和代码同一处维护。</p>
+<table class="stack">
+<thead><tr><th>做法</th><th>时间</th><th>空间</th><th>优势</th><th>劣势</th><th>什么时候选</th></tr></thead>
+<tbody id="cmpR"></tbody>
+</table>
+<p class="note" id="cmpN"></p>
+</div>
+</section>
+
+<div id="extra"></div>
+
+<section class="band" id="uml" style="background:var(--card)">
+<div class="wrap">
+<h2>UML 与流程图</h2>
+<div class="two" id="umlB"></div>
+</div>
+</section>
+
+<section class="band full" id="code-all">
+<div class="wrap">
+<h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
+<div class="copyrow"><button class="copy" id="copy">复制代码</button><button class="copy" id="copymd">复制 Markdown</button></div>
+<pre id="full"></pre>
+</div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<script>
+{
+/* 12-14 用户要求「我要高亮的」：Python 语法高亮。整段源码一次切 token（三引号字符串可跨行），再按行拆，
+   这样逐行渲染的代码框和完整代码共用同一套。返回每行一段 HTML。🔴 所在行整行加红底。 */
+function pyHL(src) {
+  const KW = 'False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case';
+  const BI = 'abs all any bool dict enumerate filter float frozenset getattr hasattr heapq int isinstance len list map max min next object print range repr reversed round self set sorted str sum super tuple type zip deque defaultdict Counter bisect_left bisect_right heappush heappop heapify heappushpop heapreplace cls';
+  const kw = new Set(KW.split(' ')), bi = new Set(BI.split(' '));
+  const re = /(#[^\n]*)|([rRbBuUfF]{0,2}(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'))|(@[\w.]+)|\b(\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)\b|([A-Za-z_]\w*)/g;
+  const out = []; let last = 0, m, prevWord = '';
+  const push = (cls, t) => out.push([cls, t]);
+  while ((m = re.exec(src))) {
+    if (m.index > last) push('', src.slice(last, m.index));
+    if (m[1]) push('cm', m[1]);
+    else if (m[2]) push('st', m[2]);
+    else if (m[3]) push('dc', m[3]);
+    else if (m[4]) push('nu', m[4]);
+    else {
+      const w = m[5];
+      if (prevWord === 'def' || prevWord === 'class') push('fn', w);
+      else if (kw.has(w)) push('kw', w);
+      else if (bi.has(w)) push('bi', w);
+      else if (src[re.lastIndex] === '(') push('ca', w);
+      else push('', w);
+      prevWord = w;
+      last = re.lastIndex; continue;
+    }
+    prevWord = '';
+    last = re.lastIndex;
+  }
+  if (last < src.length) push('', src.slice(last));
+  const e = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const lines = [''];
+  for (const [cls, t] of out) {
+    t.split('\n').forEach((piece, i) => {
+      if (i > 0) lines.push('');
+      if (piece) lines[lines.length - 1] += cls ? '<span class="' + cls + '">' + e(piece) + '</span>' : e(piece);
+    });
+  }
+  return lines;
+}
+
+const D = {"sol": "p_url_router", "title": "第 14 题 · URL 路由匹配", "search": "一个讲解 URL 路由匹配（URL Request Handler Router，/users/{userId} 占位符）的交互动画页：看 processHandler 怎么按段建 Trie、占位符为什么共用一个孩子，getHandler 怎么用显式栈先试字面量再回溯到占位符，以及 follow-up 返回所有匹配。页面对比逐模式扫描、正则、Trie 回溯和不回溯的贪心，有规模滑块、操作代价表、UML、完整 Python 代码。类似 Web 框架路由、前缀树、回溯搜索。", "lead": "骨架一句话：<b>按「/」切段建 Trie，占位符共用一个孩子；查询用显式栈，先压占位符后压字面量（字面量先弹），段用完且节点有 handler 才算命中<\/b>。下面的动画跑的是 Codex 写的真实代码，每一步都是执行时记录下来的。", "scenes": [{"name": "读题：手算样例（一串操作）", "kind": "read", "intro": "先不看代码，像人一样把样例的操作一条条手算一遍。点「下一步」开始。", "panels": [{"id": "align", "type": "grid", "title": "逐段对齐（第一行是 URL 的段，下面每行一条模式）", "wide": true, "note": "黄 = URL 的段；绿 = 字面量相同，紫 = 被占位符顶上，红 = 对不上 / 死路，半透明 = 没有这一段；红框 = 正在卡住的那一格。"}, {"id": "ops", "type": "kv", "title": "操作和返回值", "wide": true}], "frames": [{"line": 0, "say": "这是设计题：一个路由器，两个方法。<b>processHandler(模式)<\/b> 登记一条模式；<b>getHandler(url)<\/b> 返回能匹配这个 url 的<b>模式字符串本身<\/b>，没有就 None。先登记 <b>/users/{userId}<\/b>：按 / 切成两段，<b>{userId}<\/b> 是占位符。", "stats": {}, "views": {"align": {"type": "grid", "cells": [["users", "42"], ["users", "{userId}"]], "hi": [], "marks": {"0,0": "cur", "0,1": "cur"}, "rowlab": ["URL /users/42", "/users/{userId}"], "collab": ["第 1 段", "第 2 段"]}, "ops": {"type": "kv", "rows": [["登记", "/users/{userId}", ""]], "hi": [], "marks": {}, "cols": ["操作", "参数", "返回"]}}}, {"line": 0, "say": "查 <b>/users/42<\/b>：切成 users、42（第一行，黄）。逐段比：users 对 users，<b>相同<\/b>（绿）。", "stats": {}, "views": {"align": {"type": "grid", "cells": [["users", "42"], ["users", "{userId}"]], "hi": [], "marks": {"0,0": "cur", "0,1": "cur", "1,0": "ok"}, "rowlab": ["URL /users/42", "/users/{userId}"], "collab": ["第 1 段", "第 2 段"]}, "ops": {"type": "kv", "rows": [["登记", "/users/{userId}", ""]], "hi": [], "marks": {}, "cols": ["操作", "参数", "返回"]}}}, {"line": 0, "say": "42 对 {userId}：占位符能顶<b>任意一个非空段<\/b>（紫）。两段都对上、段数也一样 -> 返回 <b>\"/users/{userId}\"<\/b>。注意返回的是模式，不是 42。", "stats": {}, "views": {"align": {"type": "grid", "cells": [["users", "42"], ["users", "{userId}"]], "hi": [], "marks": {"0,0": "cur", "0,1": "cur", "1,0": "ok", "1,1": "sel"}, "rowlab": ["URL /users/42", "/users/{userId}"], "collab": ["第 1 段", "第 2 段"]}, "ops": {"type": "kv", "rows": [["登记", "/users/{userId}", ""], ["查询", "/users/42", "/users/{userId}"]], "hi": [], "marks": {}, "cols": ["操作", "参数", "返回"]}}}, {"line": 0, "say": "查 <b>/users/42/posts<\/b>：3 段，模式只有 2 段。占位符<b>只顶一段<\/b>，posts 没人对 -> <b>None<\/b>。同理 /users 只有 1 段，也是 None。", "stats": {}, "views": {"align": {"type": "grid", "cells": [["users", "42", "posts"], ["users", "{userId}", ""]], "hi": [], "marks": {"0,0": "cur", "0,1": "cur", "0,2": "cur", "1,0": "ok", "1,1": "sel", "1,2": "dim"}, "rowlab": ["URL /users/42/posts", "/users/{userId}"], "collab": ["第 1 段", "第 2 段", "第 3 段"]}, "ops": {"type": "kv", "rows": [["登记", "/users/{userId}", ""], ["查询", "/users/42", "/users/{userId}"], ["查询", "/users、/users/42/posts", "None、None"]], "hi": [], "marks": {}, "cols": ["操作", "参数", "返回"]}}}, {"line": 0, "say": "再登记 <b>/users/me<\/b>，查 <b>/users/me<\/b>。两条模式<b>都能<\/b>对上：me 逐字相同，me 也能被 {userId} 顶。", "stats": {}, "views": {"align": {"type": "grid", "cells": [["users", "me"], ["users", "{userId}"], ["users", "me"]], "hi": [], "marks": {"0,0": "cur", "0,1": "cur", "1,0": "ok", "1,1": "sel", "2,0": "ok", "2,1": "ok"}, "rowlab": ["URL /users/me", "/users/{userId}", "/users/me"], "collab": ["第 1 段", "第 2 段"]}, "ops": {"type": "kv", "rows": [["登记", "/users/{userId}", ""], ["查询", "/users/42", "/users/{userId}"], ["查询", "/users、/users/42/posts", "None、None"], ["登记", "/users/me", ""]], "hi": [], "marks": {}, "cols": ["操作", "参数", "返回"]}}}, {"line": 0, "say": "题面没说谁赢，题解定的规则：<b>从左往右，每一段字面量优先<\/b>。第 2 段 me 字面量对上了，所以返回 <b>\"/users/me\"<\/b>。（如果按登记顺序取第一条，会错返回 /users/{userId}。）", "stats": {}, "views": {"align": {"type": "grid", "cells": [["users", "me"], ["users", "{userId}"], ["users", "me"]], "hi": [], "marks": {"0,0": "cur", "0,1": "cur", "1,0": "ok", "1,1": "dim", "2,0": "ok", "2,1": "ok"}, "rowlab": ["URL /users/me", "/users/{userId}", "/users/me"], "collab": ["第 1 段", "第 2 段"]}, "ops": {"type": "kv", "rows": [["登记", "/users/{userId}", ""], ["查询", "/users/42", "/users/{userId}"], ["查询", "/users、/users/42/posts", "None、None"], ["登记", "/users/me", ""], ["查询", "/users/me", "/users/me"]], "hi": [], "marks": {}, "cols": ["操作", "参数", "返回"]}}}, {"line": 0, "say": "再登记 <b>/a/b/c<\/b> 和 <b>/a/{id}/d<\/b>，查 <b>/a/b/d<\/b>。按字面量优先，先走 /a/b/c 这条：a 对 a，b 对 b。", "stats": {}, "views": {"align": {"type": "grid", "cells": [["a", "b", "d"], ["a", "b", "c"], ["a", "{id}", "d"]], "hi": [], "marks": {"0,0": "cur", "0,1": "cur", "0,2": "cur", "1,0": "ok", "1,1": "ok"}, "rowlab": ["URL /a/b/d", "/a/b/c", "/a/{id}/d"], "collab": ["第 1 段", "第 2 段", "第 3 段"]}, "ops": {"type": "kv", "rows": [["登记", "/users/{userId}", ""], ["查询", "/users/42", "/users/{userId}"], ["登记", "/users/me", ""], ["查询", "/users/me", "/users/me"], ["登记", "/a/b/c、/a/{id}/d", ""]], "hi": [], "marks": {}, "cols": ["操作", "参数", "返回"]}}}, {"line": 0, "say": "第 3 段要 d，可 /a/b/ 后面只有 c -> <b>死路<\/b>（红）。到这里不能直接说 None：第 2 段其实还有另一条路。", "stats": {}, "views": {"align": {"type": "grid", "cells": [["a", "b", "d"], ["a", "b", "c"], ["a", "{id}", "d"]], "hi": ["1,2"], "marks": {"0,0": "cur", "0,1": "cur", "0,2": "cur", "1,0": "ok", "1,1": "ok", "1,2": "bad"}, "rowlab": ["URL /a/b/d", "/a/b/c", "/a/{id}/d"], "collab": ["第 1 段", "第 2 段", "第 3 段"]}, "ops": {"type": "kv", "rows": [["登记", "/users/{userId}", ""], ["查询", "/users/42", "/users/{userId}"], ["登记", "/users/me", ""], ["查询", "/users/me", "/users/me"], ["登记", "/a/b/c、/a/{id}/d", ""]], "hi": [], "marks": {}, "cols": ["操作", "参数", "返回"]}}}, {"line": 0, "say": "<b>回到第 2 段<\/b>，改让 {id} 顶 b（紫），再看第 3 段：d 对 d。对上了 -> 返回 <b>\"/a/{id}/d\"<\/b>。所以「字面量优先」是先试字面量，<b>走不通还要回头<\/b>。", "stats": {}, "views": {"align": {"type": "grid", "cells": [["a", "b", "d"], ["a", "b", "c"], ["a", "{id}", "d"]], "hi": [], "marks": {"0,0": "cur", "0,1": "cur", "0,2": "cur", "1,0": "ok", "1,1": "ok", "1,2": "bad", "2,0": "ok", "2,1": "sel", "2,2": "ok"}, "rowlab": ["URL /a/b/d", "/a/b/c", "/a/{id}/d"], "collab": ["第 1 段", "第 2 段", "第 3 段"]}, "ops": {"type": "kv", "rows": [["登记", "/users/{userId}", ""], ["查询", "/users/42", "/users/{userId}"], ["登记", "/users/me", ""], ["查询", "/users/me", "/users/me"], ["登记", "/a/b/c、/a/{id}/d", ""], ["查询", "/a/b/d", "/a/{id}/d"]], "hi": [], "marks": {}, "cols": ["操作", "参数", "返回"]}}}, {"line": 0, "say": "斜杠的规矩：<b>首尾的斜杠不算<\/b>，/users/42/ 和 /users/42 一样返回 /users/{userId}；但<b>中间的空段保留<\/b>：/a//z 是 a、空、z 三段，占位符不顶空段，登记了 /a/{id}/z 也匹配不上，None。", "stats": {}, "views": {"align": {"type": "grid", "cells": [["a", "", "z"], ["a", "{id}", "z"]], "hi": [], "marks": {"0,0": "cur", "0,1": "cur", "0,2": "cur", "1,0": "ok", "1,1": "bad", "1,2": "ok"}, "rowlab": ["URL /a//z", "/a/{id}/z"], "collab": ["第 1 段", "第 2 段", "第 3 段"]}, "ops": {"type": "kv", "rows": [["登记", "/users/{userId}", ""], ["查询", "/users/42", "/users/{userId}"], ["查询", "/users/me", "/users/me"], ["查询", "/a/b/d", "/a/{id}/d"], ["查询", "/users/42/", "/users/{userId}"], ["查询", "/a//z", "None"]], "hi": [], "marks": {}, "cols": ["操作", "参数", "返回"]}}}, {"line": 0, "say": "只差占位符名字的模式算同一条：再登记 <b>/users/{uid}<\/b>，它和 /users/{userId} 形状一样，<b>后登记的覆盖<\/b>，查 /users/42 返回 \"/users/{uid}\"。", "stats": {}, "views": {"align": {"type": "grid", "cells": [["users", "42"], ["users", "{uid}"]], "hi": [], "marks": {"0,0": "cur", "0,1": "cur", "1,0": "ok", "1,1": "sel"}, "rowlab": ["URL /users/42", "/users/{uid}"], "collab": ["第 1 段", "第 2 段"]}, "ops": {"type": "kv", "rows": [["登记", "/users/{uid}", ""], ["查询", "/users/42", "/users/{uid}"]], "hi": [], "marks": {}, "cols": ["操作", "参数", "返回"]}}}, {"line": 0, "say": "手算的套路：<b>把 URL 和模式都切成段，一段一段比<\/b>；字面量相同或占位符顶上都算对上；有两条路时先试字面量，<b>死路就回到分叉点<\/b>试占位符；段全用完、正好停在一条模式的末尾才算匹配。后面的动画看代码怎么把模式建成一棵按段分叉的 Trie，再用栈回溯。", "stats": {}, "views": {"align": {"type": "grid", "cells": [["a", "b", "d"], ["a", "b", "c"], ["a", "{id}", "d"]], "hi": [], "marks": {"0,0": "cur", "0,1": "cur", "0,2": "cur", "1,0": "ok", "1,1": "ok", "1,2": "bad", "2,0": "ok", "2,1": "sel", "2,2": "ok"}, "rowlab": ["URL /a/b/d", "/a/b/c", "/a/{id}/d"], "collab": ["第 1 段", "第 2 段", "第 3 段"]}, "ops": {"type": "kv", "rows": [["登记", "/users/{userId}", ""], ["查询", "/users/42", "/users/{userId}"], ["查询", "/users、/users/42/posts", "None、None"], ["登记", "/users/me", ""], ["查询", "/users/me", "/users/me"], ["登记", "/a/b/c、/a/{id}/d", ""], ["查询", "/a/b/d", "/a/{id}/d"]], "hi": [], "marks": {}, "cols": ["操作", "参数", "返回"]}}}]}, {"name": "主解：建 Trie + 回溯查 /a/b/d", "intro": "依次注册 /users/{userId}、/users/me、/a/b/c、/a/{id}/d，然后查 /a/b/d：字面量 b 先走，走到死路再回溯到占位符。", "panels": [{"id": "trie", "type": "tree", "title": "Trie（self.root 往下，{ } 是共用的 parameter 孩子，★ = handler 不为空）", "note": "黄 = 正在处理的节点；紫 = 还在栈 pending 里等着试的；蓝 = 已经弹出看过的；红 = 死路；绿 = 匹配成功。红框 = 刚压栈的孩子。", "wide": true}, {"id": "segs", "type": "array", "title": "segments（URL 或模式切成的段），index 指针", "note": "蓝色 = 已经匹配掉的段，黄色 = 这一步要匹配的段。"}, {"id": "stack", "type": "list", "title": "显式栈 pending：(节点路径, 已匹配段数 index)", "note": "最下面是栈顶，下一次 pop 弹它。"}], "frames": [{"line": 63, "say": "段 <b>users<\/b> 是字面量：literals 里没有，<b>新建<\/b>节点，current_node 走到它。", "stats": {"Trie 节点数": 2}, "views": {"trie": {"type": "tree", "nodes": [{"id": "root", "label": "root", "sub": "", "parent": null}, {"id": "root/users", "label": "users", "sub": "", "parent": "root"}], "hi": [], "marks": {"root/users": "cur"}}, "segs": {"type": "array", "items": ["users", "{userId}"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"index": 0}}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 59, "say": "段 <b>{userId}<\/b> 是占位符：这一层还没有占位符孩子，新建一个。<b>所有 {xxx} 共用一个 parameter 孩子<\/b>，因为在同一层它们都表示「任意一段」，名字只在终点的原始模式里有用。", "stats": {"Trie 节点数": 3}, "views": {"trie": {"type": "tree", "nodes": [{"id": "root", "label": "root", "sub": "", "parent": null}, {"id": "root/users", "label": "users", "sub": "", "parent": "root"}, {"id": "root/users/{}", "label": "{ }", "sub": "", "parent": "root/users"}], "hi": [], "marks": {"root/users/{}": "cur"}}, "segs": {"type": "array", "items": ["users", "{userId}"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {"index": 1}}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 64, "say": "段走完了，在终点存原始模式 <b>/users/{userId}<\/b>（★）。节点有 ★ 才表示「某个模式恰好在这里结束」；后注册的同形模式会覆盖它。", "stats": {"Trie 节点数": 3}, "views": {"trie": {"type": "tree", "nodes": [{"id": "root", "label": "root", "sub": "", "parent": null}, {"id": "root/users", "label": "users", "sub": "", "parent": "root"}, {"id": "root/users/{}", "label": "{ }", "sub": "★", "parent": "root/users"}], "hi": [], "marks": {"root/users/{}": "ok"}}, "segs": {"type": "array", "items": ["users", "{userId}"], "hi": [], "marks": {"0": "done", "1": "done"}, "ptrs": {}}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 63, "say": "段 <b>users<\/b> 是字面量：literals 里<b>已经有<\/b>（公共前缀），直接复用，current_node 走到它。", "stats": {"Trie 节点数": 3}, "views": {"trie": {"type": "tree", "nodes": [{"id": "root", "label": "root", "sub": "", "parent": null}, {"id": "root/users", "label": "users", "sub": "", "parent": "root"}, {"id": "root/users/{}", "label": "{ }", "sub": "★", "parent": "root/users"}], "hi": [], "marks": {"root/users": "cur"}}, "segs": {"type": "array", "items": ["users", "me"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"index": 0}}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 63, "say": "段 <b>me<\/b> 是字面量：literals 里没有，<b>新建<\/b>节点，current_node 走到它。", "stats": {"Trie 节点数": 4}, "views": {"trie": {"type": "tree", "nodes": [{"id": "root", "label": "root", "sub": "", "parent": null}, {"id": "root/users", "label": "users", "sub": "", "parent": "root"}, {"id": "root/users/me", "label": "me", "sub": "", "parent": "root/users"}, {"id": "root/users/{}", "label": "{ }", "sub": "★", "parent": "root/users"}], "hi": [], "marks": {"root/users/me": "cur"}}, "segs": {"type": "array", "items": ["users", "me"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {"index": 1}}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 64, "say": "段走完了，在终点存原始模式 <b>/users/me<\/b>（★）。节点有 ★ 才表示「某个模式恰好在这里结束」；后注册的同形模式会覆盖它。", "stats": {"Trie 节点数": 4}, "views": {"trie": {"type": "tree", "nodes": [{"id": "root", "label": "root", "sub": "", "parent": null}, {"id": "root/users", "label": "users", "sub": "", "parent": "root"}, {"id": "root/users/me", "label": "me", "sub": "★", "parent": "root/users"}, {"id": "root/users/{}", "label": "{ }", "sub": "★", "parent": "root/users"}], "hi": [], "marks": {"root/users/me": "ok"}}, "segs": {"type": "array", "items": ["users", "me"], "hi": [], "marks": {"0": "done", "1": "done"}, "ptrs": {}}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 63, "say": "段 <b>a<\/b> 是字面量：literals 里没有，<b>新建<\/b>节点，current_node 走到它。", "stats": {"Trie 节点数": 5}, "views": {"trie": {"type": "tree", "nodes": [{"id": "root", "label": "root", "sub": "", "parent": null}, {"id": "root/users", "label": "users", "sub": "", "parent": "root"}, {"id": "root/users/me", "label": "me", "sub": "★", "parent": "root/users"}, {"id": "root/users/{}", "label": "{ }", "sub": "★", "parent": "root/users"}, {"id": "root/a", "label": "a", "sub": "", "parent": "root"}], "hi": [], "marks": {"root/a": "cur"}}, "segs": {"type": "array", "items": ["a", "b", "c"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"index": 0}}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 63, "say": "段 <b>b<\/b> 是字面量：literals 里没有，<b>新建<\/b>节点，current_node 走到它。", "stats": {"Trie 节点数": 6}, "views": {"trie": {"type": "tree", "nodes": [{"id": "root", "label": "root", "sub": "", "parent": null}, {"id": "root/users", "label": "users", "sub": "", "parent": "root"}, {"id": "root/users/me", "label": "me", "sub": "★", "parent": "root/users"}, {"id": "root/users/{}", "label": "{ }", "sub": "★", "parent": "root/users"}, {"id": "root/a", "label": "a", "sub": "", "parent": "root"}, {"id": "root/a/b", "label": "b", "sub": "", "parent": "root/a"}], "hi": [], "marks": {"root/a/b": "cur"}}, "segs": {"type": "array", "items": ["a", "b", "c"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {"index": 1}}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 63, "say": "段 <b>c<\/b> 是字面量：literals 里没有，<b>新建<\/b>节点，current_node 走到它。", "stats": {"Trie 节点数": 7}, "views": {"trie": {"type": "tree", "nodes": [{"id": "root", "label": "root", "sub": "", "parent": null}, {"id": "root/users", "label": "users", "sub": "", "parent": "root"}, {"id": "root/users/me", "label": "me", "sub": "★", "parent": "root/users"}, {"id": "root/users/{}", "label": "{ }", "sub": "★", "parent": "root/users"}, {"id": "root/a", "label": "a", "sub": "", "parent": "root"}, {"id": "root/a/b", "label": "b", "sub": "", "parent": "root/a"}, {"id": "root/a/b/c", "label": "c", "sub": "", "parent": "root/a/b"}], "hi": [], "marks": {"root/a/b/c": "cur"}}, "segs": {"type": "array", "items": ["a", "b", "c"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {"index": 2}}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 64, "say": "段走完了，在终点存原始模式 <b>/a/b/c<\/b>（★）。节点有 ★ 才表示「某个模式恰好在这里结束」；后注册的同形模式会覆盖它。", "stats": {"Trie 节点数": 7}, "views": {"trie": {"type": "tree", "nodes": [{"id": "root", "label": "root", "sub": "", "parent": null}, {"id": "root/users", "label": "users", "sub": "", "parent": "root"}, {"id": "root/users/me", "label": "me", "sub": "★", "parent": "root/users"}, {"id": "root/users/{}", "label": "{ }", "sub": "★", "parent": "root/users"}, {"id": "root/a", "label": "a", "sub": "", "parent": "root"}, {"id": "root/a/b", "label": "b", "sub": "", "parent": "root/a"}, {"id": "root/a/b/c", "label": "c", "sub": "★", "parent": "root/a/b"}], "hi": [], "marks": {"root/a/b/c": "ok"}}, "segs": {"type": "array", "items": ["a", "b", "c"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done"}, "ptrs": {}}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 63, "say": "段 <b>a<\/b> 是字面量：literals 里<b>已经有<\/b>（公共前缀），直接复用，current_node 走到它。", "stats": {"Trie 节点数": 7}, "views": {"trie": {"type": "tree", "nodes": [{"id": "root", "label": "root", "sub": "", "parent": null}, {"id": "root/users", "label": "users", "sub": "", "parent": "root"}, {"id": "root/users/me", "label": "me", "sub": "★", "parent": "root/users"}, {"id": "root/users/{}", "label": "{ }", "sub": "★", "parent": "root/users"}, {"id": "root/a", "label": "a", "sub": "", "parent": "root"}, {"id": "root/a/b", "label": "b", "sub": "", "parent": "root/a"}, {"id": "root/a/b/c", "label": "c", "sub": "★", "parent": "root/a/b"}], "hi": [], "marks": {"root/a": "cur"}}, "segs": {"type": "array", "items": ["a", "{id}", "d"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"index": 0}}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 59, "say": "段 <b>{id}<\/b> 是占位符：这一层还没有占位符孩子，新建一个。<b>所有 {xxx} 共用一个 parameter 孩子<\/b>，因为在同一层它们都表示「任意一段」，名字只在终点的原始模式里有用。", "stats": {"Trie 节点数": 8}, "views": {"trie": {"type": "tree", "nodes": [{"id": "root", "label": "root", "sub": "", "parent": null}, {"id": "root/users", "label": "users", "sub": "", "parent": "root"}, {"id": "root/users/me", "label": "me", "sub": "★", "parent": "root/users"}, {"id": "root/users/{}", "label": "{ }", "sub": "★", "parent": "root/users"}, {"id": "root/a", "label": "a", "sub": "", "parent": "root"}, {"id": "root/a/b", "label": "b", "sub": "", "parent": "root/a"}, {"id": "root/a/b/c", "label": "c", "sub": "★", "parent": "root/a/b"}, {"id": "root/a/{}", "label": "{ }", "sub": "", "parent": "root/a"}], "hi": [], "marks": {"root/a/{}": "cur"}}, "segs": {"type": "array", "items": ["a", "{id}", "d"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {"index": 1}}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 63, "say": "段 <b>d<\/b> 是字面量：literals 里没有，<b>新建<\/b>节点，current_node 走到它。", "stats": {"Trie 节点数": 9}, "views": {"trie": {"type": "tree", "nodes": [{"id": "root", "label": "root", "sub": "", "parent": null}, {"id": "root/users", "label": "users", "sub": "", "parent": "root"}, {"id": "root/users/me", "label": "me", "sub": "★", "parent": "root/users"}, {"id": "root/users/{}", "label": "{ }", "sub": "★", "parent": "root/users"}, {"id": "root/a", "label": "a", "sub": "", "parent": "root"}, {"id": "root/a/b", "label": "b", "sub": "", "parent": "root/a"}, {"id": "root/a/b/c", "label": "c", "sub": "★", "parent": "root/a/b"}, {"id": "root/a/{}", "label": "{ }", "sub": "", "parent": "root/a"}, {"id": "root/a/{}/d", "label": "d", "sub": "", "parent": "root/a/{}"}], "hi": [], "marks": {"root/a/{}/d": "cur"}}, "segs": {"type": "array", "items": ["a", "{id}", "d"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {"index": 2}}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 64, "say": "段走完了，在终点存原始模式 <b>/a/{id}/d<\/b>（★）。节点有 ★ 才表示「某个模式恰好在这里结束」；后注册的同形模式会覆盖它。", "stats": {"Trie 节点数": 9}, "views": {"trie": {"type": "tree", "nodes": [{"id": "root", "label": "root", "sub": "", "parent": null}, {"id": "root/users", "label": "users", "sub": "", "parent": "root"}, {"id": "root/users/me", "label": "me", "sub": "★", "parent": "root/users"}, {"id": "root/users/{}", "label": "{ }", "sub": "★", "parent": "root/users"}, {"id": "root/a", "label": "a", "sub": "", "parent": "root"}, {"id": "root/a/b", "label": "b", "sub": "", "parent": "root/a"}, {"id": "root/a/b/c", "label": "c", "sub": "★", "parent": "root/a/b"}, {"id": "root/a/{}", "label": "{ }", "sub": "", "parent": "root/a"}, {"id": "root/a/{}/d", "label": "d", "sub": "★", "parent": "root/a/{}"}], "hi": [], "marks": {"root/a/{}/d": "ok"}}, "segs": {"type": "array", "items": ["a", "{id}", "d"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done"}, "ptrs": {}}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 71, "say": "4 个模式注册完，Trie 一共 9 个节点。现在查 <b>/a/b/d<\/b>：先切成 3 段 [a, b, d]，栈里只有起点 (root, 0)。弹出 <b>(root, 0)<\/b>，要匹配第 0 段 <b>a<\/b>：没有占位符孩子，有字面量孩子 a。", "stats": {"Trie 节点数": 9, "压栈": 1, "弹栈": 1}, "views": {"trie": {"type": "tree", "nodes": [{"id": "root", "label": "root", "sub": "", "parent": null}, {"id": "root/users", "label": "users", "sub": "", "parent": "root"}, {"id": "root/users/me", "label": "me", "sub": "★", "parent": "root/users"}, {"id": "root/users/{}", "label": "{ }", "sub": "★", "parent": "root/users"}, {"id": "root/a", "label": "a", "sub": "", "parent": "root"}, {"id": "root/a/b", "label": "b", "sub": "", "parent": "root/a"}, {"id": "root/a/b/c", "label": "c", "sub": "★", "parent": "root/a/b"}, {"id": "root/a/{}", "label": "{ }", "sub": "", "parent": "root/a"}, {"id": "root/a/{}/d", "label": "d", "sub": "★", "parent": "root/a/{}"}], "hi": [], "marks": {"root": "cur"}}, "segs": {"type": "array", "items": ["a", "b", "d"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"index": 0}}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 80, "say": "再压字面量分支 <b>(/a, 1)<\/b>：它在栈顶，下一轮先弹它。", "stats": {"Trie 节点数": 9, "压栈": 2, "弹栈": 1}, "views": {"trie": {"type": "tree", "nodes": [{"id": "root", "label": "root", "sub": "", "parent": null}, {"id": "root/users", "label": "users", "sub": "", "parent": "root"}, {"id": "root/users/me", "label": "me", "sub": "★", "parent": "root/users"}, {"id": "root/users/{}", "label": "{ }", "sub": "★", "parent": "root/users"}, {"id": "root/a", "label": "a", "sub": "", "parent": "root"}, {"id": "root/a/b", "label": "b", "sub": "", "parent": "root/a"}, {"id": "root/a/b/c", "label": "c", "sub": "★", "parent": "root/a/b"}, {"id": "root/a/{}", "label": "{ }", "sub": "", "parent": "root/a"}, {"id": "root/a/{}/d", "label": "d", "sub": "★", "parent": "root/a/{}"}], "hi": ["root/a"], "marks": {"root": "cur", "root/a": "sel"}}, "segs": {"type": "array", "items": ["a", "b", "d"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"index": 0}}, "stack": {"type": "list", "items": ["(/a, 1)"], "hi": [0], "marks": {}, "vertical": true}}}, {"line": 71, "say": "弹出 <b>(/a, 1)<\/b>，要匹配第 1 段 <b>b<\/b>：有占位符孩子，有字面量孩子 b。", "stats": {"Trie 节点数": 9, "压栈": 2, "弹栈": 2}, "views": {"trie": {"type": "tree", "nodes": [{"id": "root", "label": "root", "sub": "", "parent": null}, {"id": "root/users", "label": "users", "sub": "", "parent": "root"}, {"id": "root/users/me", "label": "me", "sub": "★", "parent": "root/users"}, {"id": "root/users/{}", "label": "{ }", "sub": "★", "parent": "root/users"}, {"id": "root/a", "label": "a", "sub": "", "parent": "root"}, {"id": "root/a/b", "label": "b", "sub": "", "parent": "root/a"}, {"id": "root/a/b/c", "label": "c", "sub": "★", "parent": "root/a/b"}, {"id": "root/a/{}", "label": "{ }", "sub": "", "parent": "root/a"}, {"id": "root/a/{}/d", "label": "d", "sub": "★", "parent": "root/a/{}"}], "hi": [], "marks": {"root": "done", "root/a": "cur"}}, "segs": {"type": "array", "items": ["a", "b", "d"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {"index": 1}}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 77, "say": "先压占位符分支 <b>(/a/{}, 2)<\/b>。栈是后进先出：<b>先压的后弹<\/b>，所以占位符排在字面量后面试，这一行的位置决定了「字面量优先」。", "stats": {"Trie 节点数": 9, "压栈": 3, "弹栈": 2}, "views": {"trie": {"type": "tree", "nodes": [{"id": "root", "label": "root", "sub": "", "parent": null}, {"id": "root/users", "label": "users", "sub": "", "parent": "root"}, {"id": "root/users/me", "label": "me", "sub": "★", "parent": "root/users"}, {"id": "root/users/{}", "label": "{ }", "sub": "★", "parent": "root/users"}, {"id": "root/a", "label": "a", "sub": "", "parent": "root"}, {"id": "root/a/b", "label": "b", "sub": "", "parent": "root/a"}, {"id": "root/a/b/c", "label": "c", "sub": "★", "parent": "root/a/b"}, {"id": "root/a/{}", "label": "{ }", "sub": "", "parent": "root/a"}, {"id": "root/a/{}/d", "label": "d", "sub": "★", "parent": "root/a/{}"}], "hi": ["root/a/{}"], "marks": {"root": "done", "root/a": "cur", "root/a/{}": "sel"}}, "segs": {"type": "array", "items": ["a", "b", "d"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {"index": 1}}, "stack": {"type": "list", "items": ["(/a/{}, 2)"], "hi": [0], "marks": {}, "vertical": true}}}, {"line": 80, "say": "再压字面量分支 <b>(/a/b, 2)<\/b>：它在栈顶，下一轮先弹它。占位符分支还压在下面，字面量走不通时会回来试它。", "stats": {"Trie 节点数": 9, "压栈": 4, "弹栈": 2}, "views": {"trie": {"type": "tree", "nodes": [{"id": "root", "label": "root", "sub": "", "parent": null}, {"id": "root/users", "label": "users", "sub": "", "parent": "root"}, {"id": "root/users/me", "label": "me", "sub": "★", "parent": "root/users"}, {"id": "root/users/{}", "label": "{ }", "sub": "★", "parent": "root/users"}, {"id": "root/a", "label": "a", "sub": "", "parent": "root"}, {"id": "root/a/b", "label": "b", "sub": "", "parent": "root/a"}, {"id": "root/a/b/c", "label": "c", "sub": "★", "parent": "root/a/b"}, {"id": "root/a/{}", "label": "{ }", "sub": "", "parent": "root/a"}, {"id": "root/a/{}/d", "label": "d", "sub": "★", "parent": "root/a/{}"}], "hi": ["root/a/b"], "marks": {"root": "done", "root/a": "cur", "root/a/{}": "sel", "root/a/b": "sel"}}, "segs": {"type": "array", "items": ["a", "b", "d"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {"index": 1}}, "stack": {"type": "list", "items": ["(/a/{}, 2)", "(/a/b, 2)"], "hi": [1], "marks": {}, "vertical": true}}}, {"line": 71, "say": "弹出 <b>(/a/b, 2)<\/b>，要匹配第 2 段 <b>d<\/b>：这里没有字面量孩子 d，也没有占位符孩子，<b>死路<\/b>，什么都不压。栈里还留着之前没试的分支，下一轮弹它，这就是<b>回溯<\/b>。", "stats": {"Trie 节点数": 9, "压栈": 4, "弹栈": 3}, "views": {"trie": {"type": "tree", "nodes": [{"id": "root", "label": "root", "sub": "", "parent": null}, {"id": "root/users", "label": "users", "sub": "", "parent": "root"}, {"id": "root/users/me", "label": "me", "sub": "★", "parent": "root/users"}, {"id": "root/users/{}", "label": "{ }", "sub": "★", "parent": "root/users"}, {"id": "root/a", "label": "a", "sub": "", "parent": "root"}, {"id": "root/a/b", "label": "b", "sub": "", "parent": "root/a"}, {"id": "root/a/b/c", "label": "c", "sub": "★", "parent": "root/a/b"}, {"id": "root/a/{}", "label": "{ }", "sub": "", "parent": "root/a"}, {"id": "root/a/{}/d", "label": "d", "sub": "★", "parent": "root/a/{}"}], "hi": [], "marks": {"root/a/b": "bad", "root": "done", "root/a": "done", "root/a/{}": "sel"}}, "segs": {"type": "array", "items": ["a", "b", "d"], "hi": [], "marks": {"0": "done", "1": "done", "2": "bad"}, "ptrs": {"index": 2}}, "stack": {"type": "list", "items": ["(/a/{}, 2)"], "hi": [], "marks": {}, "vertical": true}}}, {"line": 71, "say": "弹出 <b>(/a/{}, 2)<\/b>，要匹配第 2 段 <b>d<\/b>：没有占位符孩子，有字面量孩子 d。", "stats": {"Trie 节点数": 9, "压栈": 4, "弹栈": 4}, "views": {"trie": {"type": "tree", "nodes": [{"id": "root", "label": "root", "sub": "", "parent": null}, {"id": "root/users", "label": "users", "sub": "", "parent": "root"}, {"id": "root/users/me", "label": "me", "sub": "★", "parent": "root/users"}, {"id": "root/users/{}", "label": "{ }", "sub": "★", "parent": "root/users"}, {"id": "root/a", "label": "a", "sub": "", "parent": "root"}, {"id": "root/a/b", "label": "b", "sub": "", "parent": "root/a"}, {"id": "root/a/b/c", "label": "c", "sub": "★", "parent": "root/a/b"}, {"id": "root/a/{}", "label": "{ }", "sub": "", "parent": "root/a"}, {"id": "root/a/{}/d", "label": "d", "sub": "★", "parent": "root/a/{}"}], "hi": [], "marks": {"root/a/b": "bad", "root": "done", "root/a": "done", "root/a/{}": "cur"}}, "segs": {"type": "array", "items": ["a", "b", "d"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {"index": 2}}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 80, "say": "再压字面量分支 <b>(/a/{}/d, 3)<\/b>：它在栈顶，下一轮先弹它。", "stats": {"Trie 节点数": 9, "压栈": 5, "弹栈": 4}, "views": {"trie": {"type": "tree", "nodes": [{"id": "root", "label": "root", "sub": "", "parent": null}, {"id": "root/users", "label": "users", "sub": "", "parent": "root"}, {"id": "root/users/me", "label": "me", "sub": "★", "parent": "root/users"}, {"id": "root/users/{}", "label": "{ }", "sub": "★", "parent": "root/users"}, {"id": "root/a", "label": "a", "sub": "", "parent": "root"}, {"id": "root/a/b", "label": "b", "sub": "", "parent": "root/a"}, {"id": "root/a/b/c", "label": "c", "sub": "★", "parent": "root/a/b"}, {"id": "root/a/{}", "label": "{ }", "sub": "", "parent": "root/a"}, {"id": "root/a/{}/d", "label": "d", "sub": "★", "parent": "root/a/{}"}], "hi": ["root/a/{}/d"], "marks": {"root/a/b": "bad", "root": "done", "root/a": "done", "root/a/{}": "cur", "root/a/{}/d": "sel"}}, "segs": {"type": "array", "items": ["a", "b", "d"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {"index": 2}}, "stack": {"type": "list", "items": ["(/a/{}/d, 3)"], "hi": [0], "marks": {}, "vertical": true}}}, {"line": 71, "say": "弹出 <b>(/a/{}/d, 3)<\/b>：URL 的 3 段<b>全部用完<\/b>，再看这个节点有没有 ★。", "stats": {"Trie 节点数": 9, "压栈": 5, "弹栈": 5}, "views": {"trie": {"type": "tree", "nodes": [{"id": "root", "label": "root", "sub": "", "parent": null}, {"id": "root/users", "label": "users", "sub": "", "parent": "root"}, {"id": "root/users/me", "label": "me", "sub": "★", "parent": "root/users"}, {"id": "root/users/{}", "label": "{ }", "sub": "★", "parent": "root/users"}, {"id": "root/a", "label": "a", "sub": "", "parent": "root"}, {"id": "root/a/b", "label": "b", "sub": "", "parent": "root/a"}, {"id": "root/a/b/c", "label": "c", "sub": "★", "parent": "root/a/b"}, {"id": "root/a/{}", "label": "{ }", "sub": "", "parent": "root/a"}, {"id": "root/a/{}/d", "label": "d", "sub": "★", "parent": "root/a/{}"}], "hi": [], "marks": {"root/a/b": "bad", "root/a": "done", "root": "done", "root/a/{}": "done", "root/a/{}/d": "cur"}}, "segs": {"type": "array", "items": ["a", "b", "d"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done"}, "ptrs": {}}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 73, "say": "段用完<b>而且<\/b>节点有 ★：返回原始模式 <b>/a/{id}/d<\/b>。两个条件缺一不可：只看 ★ 不看段用完，/users/42/posts 会错配 /users/{userId}。一共弹栈 5 次，只碰了 Trie 里 5 个节点。", "stats": {"Trie 节点数": 9, "压栈": 5, "弹栈": 5}, "views": {"trie": {"type": "tree", "nodes": [{"id": "root", "label": "root", "sub": "", "parent": null}, {"id": "root/users", "label": "users", "sub": "", "parent": "root"}, {"id": "root/users/me", "label": "me", "sub": "★", "parent": "root/users"}, {"id": "root/users/{}", "label": "{ }", "sub": "★", "parent": "root/users"}, {"id": "root/a", "label": "a", "sub": "", "parent": "root"}, {"id": "root/a/b", "label": "b", "sub": "", "parent": "root/a"}, {"id": "root/a/b/c", "label": "c", "sub": "★", "parent": "root/a/b"}, {"id": "root/a/{}", "label": "{ }", "sub": "", "parent": "root/a"}, {"id": "root/a/{}/d", "label": "d", "sub": "★", "parent": "root/a/{}"}], "hi": [], "marks": {"root/a/b": "bad", "root/a": "done", "root": "done", "root/a/{}": "done", "root/a/{}/d": "ok"}}, "segs": {"type": "array", "items": ["a", "b", "d"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done"}, "ptrs": {}}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}]}, {"name": "Follow-up 2：返回所有匹配", "intro": "同样 4 个模式（注册过程不再重演），AllMatchesRouter 查 /users/me。", "panels": [{"id": "trie", "type": "tree", "title": "Trie（self.root 往下，{ } 是共用的 parameter 孩子，★ = handler 不为空）", "note": "黄 = 正在处理的节点；紫 = 还在栈 pending 里等着试的；蓝 = 已经弹出看过的；红 = 死路；绿 = 匹配成功。红框 = 刚压栈的孩子。", "wide": true}, {"id": "segs", "type": "array", "title": "segments（URL 或模式切成的段），index 指针", "note": "蓝色 = 已经匹配掉的段，黄色 = 这一步要匹配的段。"}, {"id": "stack", "type": "list", "title": "显式栈 pending：(节点路径, 已匹配段数 index)", "note": "最下面是栈顶，下一次 pop 弹它。"}], "frames": [{"line": 116, "say": "同一棵 Trie，换成 AllMatchesRouter 查 <b>/users/me<\/b>：me 既是字面量，也能被 {userId} 匹配。弹出 <b>(root, 0)<\/b>，要匹配第 0 段 <b>users<\/b>：没有占位符孩子，有字面量孩子 users。", "stats": {"Trie 节点数": 9, "压栈": 1, "弹栈": 1}, "views": {"trie": {"type": "tree", "nodes": [{"id": "root", "label": "root", "sub": "", "parent": null}, {"id": "root/users", "label": "users", "sub": "", "parent": "root"}, {"id": "root/users/me", "label": "me", "sub": "★", "parent": "root/users"}, {"id": "root/users/{}", "label": "{ }", "sub": "★", "parent": "root/users"}, {"id": "root/a", "label": "a", "sub": "", "parent": "root"}, {"id": "root/a/b", "label": "b", "sub": "", "parent": "root/a"}, {"id": "root/a/b/c", "label": "c", "sub": "★", "parent": "root/a/b"}, {"id": "root/a/{}", "label": "{ }", "sub": "", "parent": "root/a"}, {"id": "root/a/{}/d", "label": "d", "sub": "★", "parent": "root/a/{}"}], "hi": [], "marks": {"root": "cur"}}, "segs": {"type": "array", "items": ["users", "me"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"index": 0}}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 126, "say": "再压字面量分支 <b>(/users, 1)<\/b>：它在栈顶，下一轮先弹它。", "stats": {"Trie 节点数": 9, "压栈": 2, "弹栈": 1}, "views": {"trie": {"type": "tree", "nodes": [{"id": "root", "label": "root", "sub": "", "parent": null}, {"id": "root/users", "label": "users", "sub": "", "parent": "root"}, {"id": "root/users/me", "label": "me", "sub": "★", "parent": "root/users"}, {"id": "root/users/{}", "label": "{ }", "sub": "★", "parent": "root/users"}, {"id": "root/a", "label": "a", "sub": "", "parent": "root"}, {"id": "root/a/b", "label": "b", "sub": "", "parent": "root/a"}, {"id": "root/a/b/c", "label": "c", "sub": "★", "parent": "root/a/b"}, {"id": "root/a/{}", "label": "{ }", "sub": "", "parent": "root/a"}, {"id": "root/a/{}/d", "label": "d", "sub": "★", "parent": "root/a/{}"}], "hi": ["root/users"], "marks": {"root": "cur", "root/users": "sel"}}, "segs": {"type": "array", "items": ["users", "me"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"index": 0}}, "stack": {"type": "list", "items": ["(/users, 1)"], "hi": [0], "marks": {}, "vertical": true}}}, {"line": 116, "say": "弹出 <b>(/users, 1)<\/b>，要匹配第 1 段 <b>me<\/b>：有占位符孩子，有字面量孩子 me。", "stats": {"Trie 节点数": 9, "压栈": 2, "弹栈": 2}, "views": {"trie": {"type": "tree", "nodes": [{"id": "root", "label": "root", "sub": "", "parent": null}, {"id": "root/users", "label": "users", "sub": "", "parent": "root"}, {"id": "root/users/me", "label": "me", "sub": "★", "parent": "root/users"}, {"id": "root/users/{}", "label": "{ }", "sub": "★", "parent": "root/users"}, {"id": "root/a", "label": "a", "sub": "", "parent": "root"}, {"id": "root/a/b", "label": "b", "sub": "", "parent": "root/a"}, {"id": "root/a/b/c", "label": "c", "sub": "★", "parent": "root/a/b"}, {"id": "root/a/{}", "label": "{ }", "sub": "", "parent": "root/a"}, {"id": "root/a/{}/d", "label": "d", "sub": "★", "parent": "root/a/{}"}], "hi": [], "marks": {"root/users": "cur", "root": "done"}}, "segs": {"type": "array", "items": ["users", "me"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {"index": 1}}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 123, "say": "先压占位符分支 <b>(/users/{}, 2)<\/b>。栈是后进先出：<b>先压的后弹<\/b>，所以占位符排在字面量后面试，这一行的位置决定了「字面量优先」。", "stats": {"Trie 节点数": 9, "压栈": 3, "弹栈": 2}, "views": {"trie": {"type": "tree", "nodes": [{"id": "root", "label": "root", "sub": "", "parent": null}, {"id": "root/users", "label": "users", "sub": "", "parent": "root"}, {"id": "root/users/me", "label": "me", "sub": "★", "parent": "root/users"}, {"id": "root/users/{}", "label": "{ }", "sub": "★", "parent": "root/users"}, {"id": "root/a", "label": "a", "sub": "", "parent": "root"}, {"id": "root/a/b", "label": "b", "sub": "", "parent": "root/a"}, {"id": "root/a/b/c", "label": "c", "sub": "★", "parent": "root/a/b"}, {"id": "root/a/{}", "label": "{ }", "sub": "", "parent": "root/a"}, {"id": "root/a/{}/d", "label": "d", "sub": "★", "parent": "root/a/{}"}], "hi": ["root/users/{}"], "marks": {"root/users": "cur", "root": "done", "root/users/{}": "sel"}}, "segs": {"type": "array", "items": ["users", "me"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {"index": 1}}, "stack": {"type": "list", "items": ["(/users/{}, 2)"], "hi": [0], "marks": {}, "vertical": true}}}, {"line": 126, "say": "再压字面量分支 <b>(/users/me, 2)<\/b>：它在栈顶，下一轮先弹它。占位符分支还压在下面，字面量走不通时会回来试它。", "stats": {"Trie 节点数": 9, "压栈": 4, "弹栈": 2}, "views": {"trie": {"type": "tree", "nodes": [{"id": "root", "label": "root", "sub": "", "parent": null}, {"id": "root/users", "label": "users", "sub": "", "parent": "root"}, {"id": "root/users/me", "label": "me", "sub": "★", "parent": "root/users"}, {"id": "root/users/{}", "label": "{ }", "sub": "★", "parent": "root/users"}, {"id": "root/a", "label": "a", "sub": "", "parent": "root"}, {"id": "root/a/b", "label": "b", "sub": "", "parent": "root/a"}, {"id": "root/a/b/c", "label": "c", "sub": "★", "parent": "root/a/b"}, {"id": "root/a/{}", "label": "{ }", "sub": "", "parent": "root/a"}, {"id": "root/a/{}/d", "label": "d", "sub": "★", "parent": "root/a/{}"}], "hi": ["root/users/me"], "marks": {"root/users": "cur", "root": "done", "root/users/{}": "sel", "root/users/me": "sel"}}, "segs": {"type": "array", "items": ["users", "me"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {"index": 1}}, "stack": {"type": "list", "items": ["(/users/{}, 2)", "(/users/me, 2)"], "hi": [1], "marks": {}, "vertical": true}}}, {"line": 116, "say": "弹出 <b>(/users/me, 2)<\/b>：URL 的 2 段<b>全部用完<\/b>，再看这个节点有没有 ★。", "stats": {"Trie 节点数": 9, "压栈": 4, "弹栈": 3}, "views": {"trie": {"type": "tree", "nodes": [{"id": "root", "label": "root", "sub": "", "parent": null}, {"id": "root/users", "label": "users", "sub": "", "parent": "root"}, {"id": "root/users/me", "label": "me", "sub": "★", "parent": "root/users"}, {"id": "root/users/{}", "label": "{ }", "sub": "★", "parent": "root/users"}, {"id": "root/a", "label": "a", "sub": "", "parent": "root"}, {"id": "root/a/b", "label": "b", "sub": "", "parent": "root/a"}, {"id": "root/a/b/c", "label": "c", "sub": "★", "parent": "root/a/b"}, {"id": "root/a/{}", "label": "{ }", "sub": "", "parent": "root/a"}, {"id": "root/a/{}/d", "label": "d", "sub": "★", "parent": "root/a/{}"}], "hi": [], "marks": {"root/users": "done", "root/users/me": "cur", "root": "done", "root/users/{}": "sel"}}, "segs": {"type": "array", "items": ["users", "me"], "hi": [], "marks": {"0": "done", "1": "done"}, "ptrs": {}}, "stack": {"type": "list", "items": ["(/users/{}, 2)"], "hi": [], "marks": {}, "vertical": true}}}, {"line": 119, "say": "段用完且有 ★：收集 <b>/users/me<\/b>，但<b>不返回<\/b>，continue 接着弹栈。主解在这里就 return 了。现在 matches = ['/users/me']。", "stats": {"Trie 节点数": 9, "压栈": 4, "弹栈": 3}, "views": {"trie": {"type": "tree", "nodes": [{"id": "root", "label": "root", "sub": "", "parent": null}, {"id": "root/users", "label": "users", "sub": "", "parent": "root"}, {"id": "root/users/me", "label": "me", "sub": "★", "parent": "root/users"}, {"id": "root/users/{}", "label": "{ }", "sub": "★", "parent": "root/users"}, {"id": "root/a", "label": "a", "sub": "", "parent": "root"}, {"id": "root/a/b", "label": "b", "sub": "", "parent": "root/a"}, {"id": "root/a/b/c", "label": "c", "sub": "★", "parent": "root/a/b"}, {"id": "root/a/{}", "label": "{ }", "sub": "", "parent": "root/a"}, {"id": "root/a/{}/d", "label": "d", "sub": "★", "parent": "root/a/{}"}], "hi": [], "marks": {"root/users": "done", "root/users/me": "ok", "root": "done", "root/users/{}": "sel"}}, "segs": {"type": "array", "items": ["users", "me"], "hi": [], "marks": {"0": "done", "1": "done"}, "ptrs": {}}, "stack": {"type": "list", "items": ["(/users/{}, 2)"], "hi": [], "marks": {}, "vertical": true}}}, {"line": 116, "say": "弹出 <b>(/users/{}, 2)<\/b>：URL 的 2 段<b>全部用完<\/b>，再看这个节点有没有 ★。", "stats": {"Trie 节点数": 9, "压栈": 4, "弹栈": 4}, "views": {"trie": {"type": "tree", "nodes": [{"id": "root", "label": "root", "sub": "", "parent": null}, {"id": "root/users", "label": "users", "sub": "", "parent": "root"}, {"id": "root/users/me", "label": "me", "sub": "★", "parent": "root/users"}, {"id": "root/users/{}", "label": "{ }", "sub": "★", "parent": "root/users"}, {"id": "root/a", "label": "a", "sub": "", "parent": "root"}, {"id": "root/a/b", "label": "b", "sub": "", "parent": "root/a"}, {"id": "root/a/b/c", "label": "c", "sub": "★", "parent": "root/a/b"}, {"id": "root/a/{}", "label": "{ }", "sub": "", "parent": "root/a"}, {"id": "root/a/{}/d", "label": "d", "sub": "★", "parent": "root/a/{}"}], "hi": [], "marks": {"root/users": "done", "root/users/me": "ok", "root": "done", "root/users/{}": "cur"}}, "segs": {"type": "array", "items": ["users", "me"], "hi": [], "marks": {"0": "done", "1": "done"}, "ptrs": {}}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 119, "say": "段用完且有 ★：收集 <b>/users/{userId}<\/b>，但<b>不返回<\/b>，continue 接着弹栈。主解在这里就 return 了。现在 matches = ['/users/me', '/users/{userId}']。", "stats": {"Trie 节点数": 9, "压栈": 4, "弹栈": 4}, "views": {"trie": {"type": "tree", "nodes": [{"id": "root", "label": "root", "sub": "", "parent": null}, {"id": "root/users", "label": "users", "sub": "", "parent": "root"}, {"id": "root/users/me", "label": "me", "sub": "★", "parent": "root/users"}, {"id": "root/users/{}", "label": "{ }", "sub": "★", "parent": "root/users"}, {"id": "root/a", "label": "a", "sub": "", "parent": "root"}, {"id": "root/a/b", "label": "b", "sub": "", "parent": "root/a"}, {"id": "root/a/b/c", "label": "c", "sub": "★", "parent": "root/a/b"}, {"id": "root/a/{}", "label": "{ }", "sub": "", "parent": "root/a"}, {"id": "root/a/{}/d", "label": "d", "sub": "★", "parent": "root/a/{}"}], "hi": [], "marks": {"root/users": "done", "root/users/me": "ok", "root": "done", "root/users/{}": "ok"}}, "segs": {"type": "array", "items": ["users", "me"], "hi": [], "marks": {"0": "done", "1": "done"}, "ptrs": {}}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}, {"line": 128, "say": "栈空了，返回 <b>['/users/me', '/users/{userId}']<\/b>。顺序仍是字面量优先（/users/me 在前），因为压栈顺序没变；不提前停，所以 V 是所有能走到的节点，时间 O(L + V)，多存 K 个结果，空间 O(L + S + K)。", "stats": {"Trie 节点数": 9, "压栈": 4, "弹栈": 4}, "views": {"trie": {"type": "tree", "nodes": [{"id": "root", "label": "root", "sub": "", "parent": null}, {"id": "root/users", "label": "users", "sub": "", "parent": "root"}, {"id": "root/users/me", "label": "me", "sub": "★", "parent": "root/users"}, {"id": "root/users/{}", "label": "{ }", "sub": "★", "parent": "root/users"}, {"id": "root/a", "label": "a", "sub": "", "parent": "root"}, {"id": "root/a/b", "label": "b", "sub": "", "parent": "root/a"}, {"id": "root/a/b/c", "label": "c", "sub": "★", "parent": "root/a/b"}, {"id": "root/a/{}", "label": "{ }", "sub": "", "parent": "root/a"}, {"id": "root/a/{}/d", "label": "d", "sub": "★", "parent": "root/a/{}"}], "hi": [], "marks": {"root/users": "done", "root/users/me": "ok", "root": "done", "root/users/{}": "ok"}}, "segs": {"type": "array", "items": ["users", "me"], "hi": [], "marks": {"0": "done", "1": "done"}, "ptrs": {}}, "stack": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": true}}}]}], "why": {"title": "为什么字面量优先还要回溯，为什么用 Trie 不逐条比", "nav": "为什么回溯", "intro": ["最自然的想法是「字面量优先 = 能走字面量就走，不行才走占位符」，一路贪心往下。问题是<b>字面量在这一层能走，不代表整条路走得通<\/b>：/a/b/d 先走进 b，b 下面只有 c，死路；而 /a/{id}/d 明明能匹配。所以占位符分支不能扔，要留在栈里等着回溯。", "用显式栈实现这个优先级只需要一个技巧：<b>先压占位符、后压字面量<\/b>，后进先出，字面量先弹。改优先级（Follow-up 1）只要换这两行的顺序。"], "boxes": [{"win": true, "tag": "主解：Trie + 显式栈回溯", "title": "两种孩子都压栈，按顺序试", "items": ["栈里每个 (node, index) 都表示「URL 前 index 段能沿 Trie 走到 node」。", "字面量走不通就弹出栈里的占位符分支，所以任何能匹配的模式都不会漏。", "每个节点深度固定，一次查询里最多入栈一次：V ≤ T，平常 V 约等于段数 S（/a/b/d 只弹 5 次）。", "共享前缀：/api/v1/ 只比一次，不像逐条比那样每个模式都重比。"]}, {"win": false, "tag": "最自然的替代：贪心不回溯", "title": "字面量能走就不看占位符", "items": ["O(S) 最快，但会漏：实跑 /a/b/d 返回 None，正确是 /a/{id}/d。", "错在把「这一层的优先级」当成了「整条路的选择」：优先级只决定先试谁，不能决定只试谁。", "只能当反例讲。"]}, {"win": false, "tag": "另一个替代：逐模式比 / 正则", "title": "每个模式拿出来和 URL 逐段比", "items": ["查询 O(N·L)：1 万个模式就比 1 万次，公共前缀每次重比。", "谁优先还得另外排序（字面量多的优先？注册顺序？），规则写在比较函数里，难改。", "正则好处是语法好扩展（多段通配、约束），模式少时可以接受。"]}, {"win": true, "tag": "Follow-up：换顺序 / 全部匹配 / 取参数", "title": "都只动几行", "items": ["占位符优先：交换两次 append 的顺序，/users/me 返回 /users/{id}。", "全部匹配：找到不 return，放进 matches 继续弹栈（场景 2）。", "取参数：先用主解确定获胜模式，再把模式和 URL 并排扫一遍，避免共用的占位符节点上名字冲突（{id} 和 {uid} 是同一个孩子）。"]}]}, "scale": {"title": "模式一多，谁先扛不住", "intro": ["滑块调注册的模式数 N 和段数 S。条长是一次查询的基本操作数（比一段算 1 次），每组按最大的那条画满。"], "params": [{"id": "N", "label": "模式数 N", "min": 1, "max": 6, "val": 4, "log": true}, {"id": "S", "label": "段数 S", "min": 2, "max": 12, "val": 6}], "groups": [{"title": "平常的路由表（分叉很少）：一次查询", "unit": " 次", "rows": [["Trie + 回溯（V ≈ S）", "S+1", "g"], ["逐模式比", "N*S", "c"]]}, {"title": "最坏歧义：每段都是 a 或 {p}，2^S 个模式全注册", "unit": " 次", "rows": [["Trie 弹栈（整棵树 V = T）", "Math.pow(2,S+1)-1", "c"], ["逐模式比", "Math.pow(2,S)*S", "c"], ["贪心不回溯（会漏）", "S", ""]]}, {"title": "存储", "unit": " 个", "rows": [["Trie 节点（最坏不共享）", "N*S+1", ""], ["查询时栈里最多同时", "S+1", "g"]]}], "note": "最坏那组按笔记里的实跑：S = 10、1024 个模式全注册，查一个最后一段谁都不匹配的 URL，弹栈 2047 次，正好是整棵树 2^(S+1)−1。所以查询复杂度要写 O(L + V)，不能写 O(S)。栈里最多约 S+1 个状态：每层最多留一个没试的占位符。"}, "ops": {"title": "每个操作到底花多少", "intro": ["Trie 的每一层对应 URL 的一段；节点只有两种孩子：字面量字典和一个共用的占位符。下面是代码里每种动作的代价。"], "cols": ["操作", "代码", "做了什么", "代价", "动画里在哪"], "code_col": 1, "cost_col": 3, "rows": [["切段", "path.strip('/').split('/')", "去掉首尾斜杠，保留中间空段", "O(L)", "中间那排 segments"], ["走 / 建字面量孩子", "current_node.literals[segment]", "字典查，没有就新建", "O(段长) 哈希，均摊 O(1)", "场景 1 注册时黄色节点下移"], ["走 / 建占位符孩子", "current_node.parameter", "所有 {xxx} 共用一个", "O(1)", "树里的 { } 节点"], ["标终点", "current_node.handler = handler", "存原始模式，同形模式覆盖", "O(1)", "节点出现 ★"], ["压栈", "pending.append((child, index + 1))", "占位符先压、字面量后压", "O(1)，每节点最多 1 次", "右边栈变长，节点变紫"], ["弹栈", "pending.pop()", "取栈顶状态，试下一段", "O(1)", "节点变黄再变蓝"], ["判命中", "index == len(segments) and handler", "段用完且有 ★ 才算", "O(1)", "节点变绿"]]}, "cmp_note": "N = 模式数，L = 路径字符数，S = 段数，T = Trie 节点数，V = 一次查询访问的节点数（平常约 S，最坏 T）。面试先画 Trie，主动讲「字面量优先但要回溯」「段用完且有 handler 才算」「换压栈顺序就换优先级」，再说最坏 V = T 不能吹成 O(S)。", "extra": [{"id": "proof", "title": "为什么答案一定对（不变量）", "nav": "为什么一定对", "html": "<ol><li><b>不变量<\/b>：栈里每个 (node, index) 都表示「URL 的前 index 段能沿 Trie 合法走到 node」。<\/li><li><b>初始<\/b>：(root, 0) 成立，0 段走到根。<\/li><li><b>保持<\/b>：从 (node, index) 压入的孩子都是用第 index 段合法走一步得到的：字面量要相等，占位符要求段非空。所以新状态也成立。<\/li><li><b>命中即正确<\/b>：index 用完 + 有 handler = 某个模式恰好逐段匹配整个 URL。只有 handler 而段没用完不算（/users/42/posts 不匹配 /users/{userId}）。<\/li><li><b>不漏<\/b>：任何能匹配的模式，它在 Trie 里那条路的每一步都会被压栈（两种孩子都压），只要栈没空就一定会被弹到。<\/li><li><b>优先级<\/b>：同一个节点上字面量后压先弹，它的整棵子树探完才轮到占位符，所以返回的是「从左数第一个分叉处选字面量」的匹配。Follow-up 1 交换压栈顺序，同理变成占位符优先。<\/li><li><b>Follow-up 2<\/b>：不变量不变，只是命中时不 return，栈空时 matches 就是所有命中，顺序和主解的尝试顺序一致。<\/li><\/ol>"}, {"id": "pitfalls", "title": "易错现场（都实跑过）", "nav": "易错现场", "html": "<ol><li><b>只走字面量不回溯<\/b>：/a/b/d 返回 None，正确是 /a/{id}/d（场景 1 里 b 那个红色死路）。<\/li><li><b>走到有 handler 就返回，不管段用没用完<\/b>：只注册 /users/{userId}，/users/42/posts 错返回 /users/{userId}。<\/li><li><b>占位符不判段非空<\/b>：注册 /a/{id}/z 后，/a//z 被匹配成 /a/{id}/z，正确是 None。<\/li><li><b>不去首尾斜杠<\/b>：/users/42/ 多出一个空段，返回 None，正确是 /users/{userId}。<\/li><li><b>取参数时从节点上读名字<\/b>：{id} 和 {uid} 共用一个孩子，名字会冲突；sol 的 ParameterRouter 从获胜的原始模式里读，所以后注册的 /users/{uid} 覆盖后返回 {\"uid\": \"42\"}。<\/li><\/ol>"}], "uml": [{"title": "类图：Router 家族和 Trie 节点", "src": "classDiagram\n  class _Node {\n    +literals dict 段到子节点\n    +parameter _Node 或 None\n    +handler str 或 None\n  }\n  class Router {\n    +root _Node\n    +processHandler handler\n    +getHandler url\n  }\n  class ParameterFirstRouter {\n    +getHandler 占位符先弹\n  }\n  class AllMatchesRouter {\n    +getHandler 返回全部\n  }\n  class ParameterRouter {\n    +getHandler 返回模式和参数\n  }\n  Router o-- _Node : root\n  _Node o-- _Node : literals 和 parameter\n  Router <|-- ParameterFirstRouter\n  Router <|-- AllMatchesRouter\n  Router <|-- ParameterRouter\n  ParameterRouter ..> Router : super.getHandler"}, {"title": "查询主循环", "src": "flowchart TD\n  A[pending 放入 root, 0] --> B{栈空?}\n  B -- 是 --> Z[返回 None]\n  B -- 否 --> C[弹出 node, index]\n  C --> D{段用完?}\n  D -- 是 --> E{node 有 handler?}\n  E -- 有 --> F[返回 handler]\n  E -- 没有 --> B\n  D -- 否 --> G[段非空且有占位符孩子 就先压它]\n  G --> H[有同名字面量孩子 就后压它]\n  H --> B"}, {"title": "时序：查 /a/b/d 的栈变化", "src": "sequenceDiagram\n  participant Q as getHandler\n  participant S as pending\n  Q->>S: 压 root,0\n  S-->>Q: 弹 root,0 段 a\n  Q->>S: 压 a,1\n  S-->>Q: 弹 a,1 段 b\n  Q->>S: 先压 占位符,2\n  Q->>S: 再压 b,2\n  S-->>Q: 弹 b,2 段 d 死路\n  S-->>Q: 弹 占位符,2 段 d\n  Q->>S: 压 d,3\n  S-->>Q: 弹 d,3 段用完 有 handler\n  Q-->>Q: 返回 /a/id/d"}], "understand": {"plain": ["设计题：写一个路由器类。<b>processHandler(pattern)<\/b> 登记一条模式，比如 /users/{userId}；按 / 切成段，<b>{xxx}<\/b> 那一段是<b>占位符<\/b>，能顶 URL 里<b>任意一个非空段<\/b>。", "<b>getHandler(url)<\/b>：返回能匹配这个 url 的<b>模式字符串本身<\/b>（不是参数值），一条都匹配不上返回 <b>None<\/b>。段数必须一样多。", "几条模式都能匹配时谁赢，题面没说；题解定的是<b>从左往右、每一段字面量优先，走不通再回头试占位符<\/b>。"], "examples": [{"name": "样例：一串操作", "input": {"操作序列": {"type": "kv", "rows": [["1", "processHandler", "/users/{userId}"], ["2", "getHandler", "/users/42"], ["3", "processHandler", "/users/me"], ["4", "getHandler", "/users/me"], ["5", "processHandler", "/a/b/c"], ["6", "processHandler", "/a/{id}/d"], ["7", "getHandler", "/a/b/d"]], "hi": [], "marks": {}, "cols": ["#", "方法", "参数"]}}, "output": {"每次 getHandler 的返回": {"type": "kv", "rows": [["2", "/users/{userId}"], ["4", "/users/me"], ["7", "/a/{id}/d"]], "hi": [], "marks": {"2": "ok", "4": "ok", "7": "ok"}, "cols": ["#", "返回"]}}, "why": "42 被 {userId} 顶上；/users/me 两条都能对上，字面量 me 优先；/a/b/d 先走 /a/b/c 到第 3 段死路，回头让 {id} 顶 b，命中 <b>/a/{id}/d<\/b>。"}, {"name": "样例 2（段数对不上）", "input": {"已登记": {"type": "array", "items": ["/users/{userId}"], "hi": [], "marks": {}, "ptrs": {}}, "查询": {"type": "array", "items": ["/users", "/users/42/posts"], "hi": [], "marks": {}, "ptrs": {}}}, "output": {"返回": {"type": "array", "items": ["None", "None"], "hi": [], "marks": {"0": "bad", "1": "bad"}, "ptrs": {}}}, "why": "占位符只顶<b>一段<\/b>：/users 少一段、/users/42/posts 多一段，都返回 None。"}], "rules": [{"rule": "首尾斜杠不算；/// 是根路径。", "eg": "/users/42/ -> /users/{userId}；登记 / 后查 /// -> /。"}, {"rule": "中间的空段保留，占位符不顶空段。", "eg": "登记 /a/{id}/z，查 /a//z -> None。"}, {"rule": "只差占位符名字的模式算同一条，后登记的覆盖。", "eg": "再登记 /users/{uid}，查 /users/42 -> /users/{uid}。"}, {"rule": "字面量优先，但走不通要回头。", "eg": "登记 /a/b/c、/a/{id}/d，查 /a/b/d -> /a/{id}/d。"}], "idea": {"signals": ["「按 / 分段」「很多模式共用开头」：一段一段往下走、共用前缀 -> <b>按段建的 Trie<\/b>。", "「{xxx} 顶任意一段」：Trie 节点除了字面量孩子，再多一个<b>占位符孩子<\/b>。", "「字面量优先，但 /a/b/d 要匹配到 /a/{id}/d」：先试一条路、走不通回头 -> <b>回溯 DFS<\/b>，用显式栈写。", "「登记很多、查询很多」：每次查询扫一遍所有模式太慢，Trie 让共同前缀只比一次。"], "derive": ["手算时把 URL 和模式都切成段，一段一段比 -> _split_path，Trie 每一层对应一段。", "「这一段既能当字面量对、又能被占位符顶」-> 一个节点有两个可能的下一步，就是分叉。", "「先试字面量，死路了回到分叉点试占位符」-> 栈里<b>先压占位符、再压字面量<\/b>，弹出时字面量先走；死路就自然弹出下一个候选。", "「段数要一样多」-> 只有 URL 的段全用完、而且停在存着模式的节点上，才算成功。"], "why": ["<b>不会漏<\/b>：每个节点的两条路都会进栈，栈空之前所有能和 URL 对上的模式都会被走到。", "<b>优先级对<\/b>：同一层先弹字面量，字面量那条路能走通时，占位符那条不会抢先返回。", "<b>不会错配<\/b>：只在「段用完 + 节点上有模式」时返回，段数不同的模式不会被误判。"], "not": ["「字面量能走就走、不回头」：/a/b/d 走进 /a/b 后死路，返回 None（实跑），正确是 /a/{id}/d。", "「按登记顺序，返回第一条能匹配的」：/users/me 会返回先登记的 /users/{userId}（实跑），违反字面量优先。"]}, "ask": ["字面量和占位符都能匹配时谁优先？（每段字面量优先，失败回溯）", "斜杠怎么处理？（首尾去掉，中间空段保留）", "占位符能不能顶空段、能不能跨 /？（都不能）", "{id} 和 {uid} 只差名字算不算同一条？（算，后登记覆盖）"], "card": "<p><b>题目<\/b>：processHandler 登记 /users/{userId} 这类模式；getHandler(url) 返回匹配的模式，{xxx} 恰好顶一段。<\/p><p><b>求<\/b>：每次查询返回哪条模式（没有就 None）。<\/p><p><b>样例<\/b>：登记 /users/{userId}、/users/me、/a/b/c、/a/{id}/d；查 /users/42、/users/me、/a/b/d -> <b>/users/{userId}、/users/me、/a/{id}/d<\/b>。<\/p><p>左边先像人一样手算一遍，不看代码。<\/p>"}, "code": "# ===== 题目理解 =====\n# 注册 URL 模式，再查询 URL 对应的原始模式字符串；{name} 匹配一个非空段。\n# 假设：忽略首尾所有斜杠，保留中间空段；空路径表示根路径。\n# 假设：没有匹配返回 None；占位符必须是整段且名字非空，不解析查询串或转义。\n# 假设：从左到右优先尝试字面量，失败后回溯；同形模式后注册覆盖先注册。\n# ===== 样例答案 =====\n# 注册 /users/{userId}，查询 /users/42 -> /users/{userId}\n# 再注册 /users/me，查询 /users/me -> /users/me\n# 注册 /a/b/c 和 /a/{id}/d，查询 /a/b/d -> /a/{id}/d（需要回溯）\n# ===== 核心思路（分步骤）=====\n# 1. 按 / 分段，用 Trie 保存公共前缀；字面量使用字典，占位符共用一个分支。\n# 2. 注册到末尾时保存完整模式，因此只改占位符名字的注册会覆盖旧模式。\n# 3. 查询用显式栈深度优先搜索。先压占位符，再压字面量，后者先弹出。\n# 4. 只有消费全部 URL 段且节点存有模式才成功；走不通就继续弹栈回溯。\n# ===== 代码结构 =====\n# - _split_path(...)：保留内部空段并处理根路径。\n# - _is_parameter(...)：判断整段占位符。\n# - _Node：Trie 节点；本题无需独立建图函数，processHandler 负责建树。\n# - Router.processHandler(...)：注册；Router.getHandler(...)：查询。\n# - ParameterFirstRouter / AllMatchesRouter / ParameterRouter：三个追问版本。\n# ===== 复杂度 =====\n# N 是注册模式数，L 是单个路径字符数，S 是段数，T 是树节点数，V 是查询访问节点数。\n# 注册时间 O(L)，空间 O(L)：扫描字符并创建最多 S 个节点及其字符串。\n# 主解查询时间 O(L + V)，空间 O(L + S)：分段及显式 DFS 待访问栈贡献。\n# 最坏 V <= T，分支有歧义时不能声称查询总是 O(S)；树总存储 O(NL)。\n# 朴素逐模式检查 O(NL)，Trie 共享前缀且通常只访问少数分支。\n# ===== 解法对比 =====\n# - 朴素扫描：时间 O(NL)，空间 O(L)（不计模式库）| 优势：简单 | 劣势：重复匹配前缀 | 选它：模式少。\n# - Trie 回溯：查询 O(L + V)，空间 O(L + S) | 优势：共享前缀、支持优先级 | 劣势：歧义会分叉 | 选它：大量重复查询。\n# - 正则逐条匹配：时间通常 O(NL)，空间 O(NL) 存编译结果 | 优势：易扩展语法 | 劣势：仍需定义优先级 | 选它：模式语法复杂。\n\n\ndef _split_path(path: str) -> list[str]:\n    normalized_path = path.strip('/')  # 规范路径 normalized path\n    return normalized_path.split('/') if normalized_path else []\n\n\ndef _is_parameter(segment: str) -> bool:\n    return len(segment) > 2 and segment.startswith('{') and segment.endswith('}')\n\n\nclass _Node:\n    def __init__(self):\n        self.literals = {}  # 字面量分支 literal children\n        self.parameter = None  # 共用占位符分支 shared parameter child\n        self.handler = None  # 终点原始模式 original terminal pattern\n\n\nclass Router:\n    def __init__(self):\n        self.root = _Node()  # 根节点 root node\n\n    def processHandler(self, handler: str) -> None:\n        current_node = self.root  # 当前节点 current node\n        for segment in _split_path(handler):  # 路径段 path segment\n            if _is_parameter(segment):\n                if current_node.parameter is None:\n                    current_node.parameter = _Node()\n                current_node = current_node.parameter\n            else:\n                if segment not in current_node.literals:\n                    current_node.literals[segment] = _Node()\n                current_node = current_node.literals[segment]\n        current_node.handler = handler\n\n    def getHandler(self, url: str):\n        segments = _split_path(url)  # URL 分段 URL segments\n        pending = [(self.root, 0)]  # 待搜索状态 search stack: (node, index)\n        while pending:\n            current_node, index = pending.pop()  # 当前状态 current state\n            if index == len(segments):\n                if current_node.handler is not None:\n                    return current_node.handler\n                continue\n            segment = segments[index]  # 当前 URL 段 current URL segment\n            if segment and current_node.parameter is not None:\n                pending.append((current_node.parameter, index + 1))\n            literal_node = current_node.literals.get(segment)  # 字面量节点 literal node\n            if literal_node is not None:\n                pending.append((literal_node, index + 1))\n        return None\n\n\n# ===== Follow-up 1：改成占位符优先 =====\n# 复杂度：时间 O(L + V)，空间 O(L + S)，因为仍然遍历相同类型的节点和搜索栈。\nclass ParameterFirstRouter(Router):\n    def getHandler(self, url: str):\n        segments = _split_path(url)  # URL 分段 URL segments\n        pending = [(self.root, 0)]  # 搜索栈 search stack\n        while pending:\n            current_node, index = pending.pop()\n            if index == len(segments):\n                if current_node.handler is not None:\n                    return current_node.handler\n                continue\n            segment = segments[index]  # 当前段 current segment\n            literal_node = current_node.literals.get(segment)\n            # 🔴 改动1：先压字面量分支，让后压入的占位符分支优先弹出。\n            if literal_node is not None:\n                pending.append((literal_node, index + 1))\n            if segment and current_node.parameter is not None:\n                pending.append((current_node.parameter, index + 1))\n        return None\n\n\n# ===== Follow-up 2：返回所有匹配（仍按字面量优先的顺序）=====\n# K 是匹配数；复杂度：时间 O(L + V)，空间 O(L + S + K)，因为额外存储 K 个结果引用。\nclass AllMatchesRouter(Router):\n    def getHandler(self, url: str):\n        segments = _split_path(url)  # URL 分段 URL segments\n        pending = [(self.root, 0)]  # 搜索栈 search stack\n        # 🔴 改动2：建立结果列表，不能找到一个就停止。\n        matches = []  # 匹配模式 matching patterns\n        while pending:\n            current_node, index = pending.pop()\n            if index == len(segments):\n                if current_node.handler is not None:\n                    # 🔴 改动3：收集终点并继续搜索其他分支。\n                    matches.append(current_node.handler)\n                continue\n            segment = segments[index]\n            if segment and current_node.parameter is not None:\n                pending.append((current_node.parameter, index + 1))\n            literal_node = current_node.literals.get(segment)\n            if literal_node is not None:\n                pending.append((literal_node, index + 1))\n        # 🔴 改动4：返回全部结果，无匹配时为空列表。\n        return matches\n\n\n# ===== Follow-up 3：取出参数值 =====\n# 复杂度：时间 O(L + V)，空间 O(L + S)，因为匹配后再扫描一次模式和 URL。\n# 假设：成功返回 (模式, 参数字典)，失败返回 None；重复参数名取最后一个值。\nclass ParameterRouter(Router):\n    def getHandler(self, url: str):\n        # 🔴 改动5：复用主解的回溯，先确定获胜模式，避免共用节点上的参数名冲突。\n        handler = super().getHandler(url)  # 匹配模式 matched pattern\n        if handler is None:\n            return None\n        # 🔴 改动6：从获胜模式读取参数名，保证使用后注册覆盖后的名字。\n        parameters = {}  # 参数映射 parameter mapping\n        for pattern_segment, url_segment in zip(_split_path(handler), _split_path(url)):\n            if _is_parameter(pattern_segment):\n                parameters[pattern_segment[1:-1]] = url_segment\n        # 🔴 改动7：连同参数值返回匹配结果。\n        return handler, parameters\n\n\n# ===== 常见追问 =====\n# 内存不足：按前缀分片，或 radix tree 压缩只有一个孩子的链。\n# 并发注册和查询：读写锁保护操作；写时复制后原子替换根节点，避免读到半成品。\n# 多段 {path*}：新增剩余路径分支，并明确空匹配及与其他分支的优先级。\n\n\nif __name__ == '__main__':\n    # 初始化输入 init input\n    router = Router()  # 主路由器 primary router\n    # 测试用例 test cases：空树、根、边界、空段、覆盖、回溯、各追问。\n    assert router.getHandler('/missing') is None\n    router.processHandler('/')\n    assert router.getHandler('///') == '/'\n    router.processHandler('/users/{userId}')\n    assert router.getHandler('/users/42/') == '/users/{userId}'\n    assert router.getHandler('/users') is None\n    assert router.getHandler('/users/42/posts') is None\n    router.processHandler('/users/me')\n    assert router.getHandler('/users/me') == '/users/me'\n    router.processHandler('/users/{uid}')\n    assert router.getHandler('/users/42') == '/users/{uid}'\n    router.processHandler('/a/b/c')\n    router.processHandler('/a/{id}/d')\n    assert router.getHandler('/a/b/d') == '/a/{id}/d'\n    router.processHandler('/a/{id}/z')\n    assert router.getHandler('/a//z') is None\n    router.processHandler('/a//z')\n    assert router.getHandler('/a//z') == '/a//z'\n    for router_type in (ParameterFirstRouter, AllMatchesRouter, ParameterRouter):\n        followup_router = router_type()  # 追问路由器 follow-up router\n        followup_router.processHandler('/users/{id}')\n        followup_router.processHandler('/users/me')\n        if router_type is ParameterFirstRouter:\n            assert followup_router.getHandler('/users/me') == '/users/{id}'\n        elif router_type is AllMatchesRouter:\n            assert followup_router.getHandler('/users/me') == ['/users/me', '/users/{id}']\n            assert followup_router.getHandler('/missing') == []\n        else:\n            assert followup_router.getHandler('/users/42') == ('/users/{id}', {'id': '42'})\n            assert followup_router.getHandler('/users/me') == ('/users/me', {})\n            followup_router.processHandler('/users/{uid}')\n            assert followup_router.getHandler('/users/42') == ('/users/{uid}', {'uid': '42'})\n            assert followup_router.getHandler('/missing') is None\n    print('ok')\n"};
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const SRC = D.code, LINES = SRC.split('\n');
+const HLL = pyHL(SRC);
+const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { RED.add(i); if (/^\s*#/.test(l) && i + 1 < LINES.length && LINES[i + 1].trim()) RED.add(i + 1); } });
+
+/* ---------- 静态部分 ---------- */
+$('lead').innerHTML = D.lead;
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+$('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
+$('whyT').textContent = D.why.title;
+$('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('whyB').innerHTML = D.why.boxes.map(b => '<div class="box ' + (b.win ? 'win' : 'lose') + '"><span class="tag">' + esc(b.tag) + '</span><h3>' + b.title + '</h3><ol>' + b.items.map(x => '<li>' + x + '</li>').join('') + '</ol></div>').join('');
+
+/* 规模滑块：rows 的 expr 是参数的 JS 表达式 */
+const S = D.scale;
+$('scT').textContent = S.title;
+$('scI').innerHTML = (S.intro || []).map(p => '<p>' + p + '</p>').join('');
+const fmt = n => n >= 1e12 ? (n / 1e12).toFixed(1) + ' 万亿' : n >= 1e8 ? (n / 1e8).toFixed(1) + ' 亿' : n >= 1e4 ? (n / 1e4).toFixed(1) + ' 万' : (Math.round(n * 10) / 10).toString();
+$('scS').innerHTML = S.params.map(p => '<div class="sl"><label for="sp_' + p.id + '">' + esc(p.label) + '</label><input id="sp_' + p.id + '" type="range" min="' + p.min + '" max="' + p.max + '" step="' + (p.step || (p.log ? 0.1 : 1)) + '" value="' + p.val + '"><span class="big" id="spv_' + p.id + '"></span></div>').join('');
+const exprs = S.groups.map(g => g.rows.map(r => new Function(...S.params.map(p => p.id), 'const lg=x=>Math.max(1,Math.log2(Math.max(1,x)));return (' + r[1] + ');')));
+function scaleDraw() {
+  const vals = S.params.map(p => { const raw = +$('sp_' + p.id).value; let v = p.log ? Math.round(10 ** raw) : raw; if (p.min_of) v = Math.min(v, vals_tmp[p.min_of] ?? v); vals_tmp[p.id] = v; return v; });
+  S.params.forEach((p, i) => $('spv_' + p.id).textContent = fmt(vals[i]));
+  $('scB').innerHTML = S.groups.map((g, gi) => {
+    const v = g.rows.map((r, ri) => Math.max(0, exprs[gi][ri](...vals))); const mx = Math.max(...v, 1e-9);
+    return '<div class="bars"><h3>' + esc(g.title) + '</h3>' + g.rows.map((r, ri) => '<div class="row"><span>' + esc(r[0]) + '</span><div class="bar ' + (r[2] || '') + '" style="width:' + Math.max(1.5, v[ri] / mx * 100) + '%"></div><span class="v">' + fmt(v[ri]) + esc(g.unit || '') + '</span></div>').join('') + '</div>';
+  }).join('');
+}
+const vals_tmp = {};
+S.params.forEach(p => $('sp_' + p.id).oninput = scaleDraw); scaleDraw();
+$('scN').textContent = S.note || '';
+
+$('opT').textContent = D.ops.title;
+$('opI').innerHTML = (D.ops.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('opH').innerHTML = '<tr>' + D.ops.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>';
+$('opR').innerHTML = D.ops.rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + c + '</b>' : D.ops.code_col === i ? '<code>' + esc(c) + '</code>' : D.ops.cost_col === i ? '<span class="big">' + c + '</span>' : c) + '</td>').join('') + '</tr>').join('');
+
+/* 解法对比：解析代码里的「===== 解法对比 =====」注释 */
+{
+  const a = LINES.findIndex(l => /^# =+ 解法对比/.test(l)); const out = [];
+  if (a >= 0) {
+    let cur = null;
+    for (let i = a + 1; i < LINES.length && LINES[i].startsWith('#') && !/^# =+/.test(LINES[i]); i++) {
+      const l = LINES[i].replace(/^#\s?/, '');
+      if (/^- /.test(l)) { cur = l.slice(2); out.push(cur); } else if (cur !== null) out[out.length - 1] += ' ' + l.trim();
+    }
+  }
+  const KW = /(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/g;
+  const rows = out.map(t => {
+    const ci = t.search(/[：:]/); const name = ci >= 0 ? t.slice(0, ci) : t; const body = ci >= 0 ? t.slice(ci + 1) : '';
+    const fk = body.search(/(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/);
+    const head = (fk >= 0 ? body.slice(0, fk) : body).replace(/[|；;。，,\s]+$/, '');
+    const parts = {}; let m; const re = new RegExp(KW.source, 'g'); const idx = [];
+    while ((m = re.exec(body))) idx.push([m.index, m[1], m.index + m[0].length]);
+    idx.forEach(([i, k, j], n) => { const v = body.slice(j, n + 1 < idx.length ? idx[n + 1][0] : body.length).replace(/[|；;。，,\s]+$/, '').trim(); const key = k === '优势' ? 'a' : k === '劣势' ? 'd' : 'w'; parts[key] = parts[key] ? parts[key] + '；' + v : v; });
+    const spm = head.match(/(额外|辅助)?空间/); const sp = spm ? spm.index : -1;   // 「额外空间」整个算空间列的标签，别把「额外」留在时间列
+    let tm = (sp >= 0 ? head.slice(0, sp) : head).replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim();
+    let spc = sp >= 0 ? head.slice(sp + spm[0].length).replace(/^[\s：:]+/, '').trim() : '';
+    const both = head.match(/时间\s*[\/、和]\s*空间(?:均为|都是|均)?\s*(O\([^)]*\))/);   // 「初始化时间/空间 O(S)，抽样 O(1)」：两列共用 O(S)
+    if (both) { tm = head.replace(both[0], " " + both[1]).replace(/\s+/g, " ").replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim(); spc = both[1]; }
+    if (!parts.w && parts.d) { let k = parts.d.search(/\s*\|\s*/); if (k < 0) k = parts.d.search(/[；;，,]\s*(?=适合|适用|选用)/); if (k >= 0) { parts.w = parts.d.slice(k).replace(/^[\s|；;，,]+/, ''); parts.d = parts.d.slice(0, k).trim(); } }
+    if (!parts.w && parts.a) { const k = parts.a.search(/[；;]\s*(?=适合|适用)/); if (k >= 0) { parts.w = parts.a.slice(k + 1).trim(); parts.a = parts.a.slice(0, k).trim(); } }
+    parts.w = (parts.w || '').replace(/^(适合|适用|选用)(?:于|在)?[：:]?\s*/, '')   // 「适用于…」要连「于」一起去掉.replace(/[|。\s]+$/, '');
+    return [name, tm, spc, parts.a || '', parts.d || '', parts.w || ''];
+  });
+  $('cmpR').innerHTML = rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + esc(c) + '</b>' : i < 3 ? '<span class="big">' + esc(c) + '</span>' : esc(c)) + '</td>').join('') + '</tr>').join('');
+  $('cmpN').innerHTML = D.cmp_note || '';
+}
+
+$('extra').innerHTML = (D.extra || []).map((x, i) => '<section class="band" id="' + x.id + '"' + (i % 2 ? '' : ' style="background:var(--skyp)"') + '><div class="wrap"><h2>' + esc(x.title) + '</h2><div class="extra">' + x.html + '</div></div></section>').join('');
+$('umlB').innerHTML = D.uml.map((u, i) => '<div><h3>' + esc(u.title) + '</h3><div class="mermaid" id="m' + i + '">' + esc(u.src) + '</div></div>').join('');
+$('full').innerHTML = HLL.map((h, i) => RED.has(i) ? '<span class="red">' + h + '\n</span>' : h + '\n').join('');
+const copyTo = (id, text, label) => { $(id).onclick = async () => { try { await navigator.clipboard.writeText(text); $(id).textContent = '已复制'; setTimeout(() => $(id).textContent = label, 1500); } catch (e) { $(id).textContent = '复制失败，请手动选中'; } }; };
+copyTo('copy', SRC, '复制代码'); copyTo('copymd', '```python\n' + SRC + '\n```\n', '复制 Markdown');
+
+/* ---------- 代码面板：显示当前行所在的顶层函数/类 ---------- */
+const blocks = [];
+for (let i = 0; i < LINES.length; i++) {
+  if (/^(def |class |async def |@)/.test(LINES[i]) && !(i > 0 && /^@/.test(LINES[i - 1]))) {
+    let j = i + 1; while (j < LINES.length && (LINES[j] === '' || /^\s/.test(LINES[j]) || /^@/.test(LINES[j - 1]) && /^(def|class)/.test(LINES[j]))) j++;
+    while (j > i + 1 && LINES[j - 1] === '') j--;
+    blocks.push([i, j]);
+  }
+}
+let shown = null;
+function showCode(line) {
+  const idx = line - 1; let b = blocks.find(([s, e]) => idx >= s && idx < e);
+  if (!b) b = [Math.max(0, idx - 12), Math.min(LINES.length, idx + 13)];
+  const key = b.join(',');
+  if (shown !== key) {
+    shown = key;
+    $('code').innerHTML = LINES.slice(b[0], b[1]).map((l, k) => {
+      const n = b[0] + k; const body = HLL[n];
+      return '<span class="ln' + (RED.has(n) ? ' red' : '') + '" data-n="' + (n + 1) + '">' + (body || ' ') + '</span>';
+    }).join('');
+    const hd = LINES.slice(b[0], b[1]).find(l => /^(?:async )?(?:def|class) /.test(l)) || ''; const m = hd.match(/^(?:async )?(?:def|class) (\w+)/); $('fn').textContent = m ? (hd.startsWith('class') ? 'class ' : 'def ') + m[1] + '  ·  第 ' + (b[0] + 1) + '–' + b[1] + ' 行' : '第 ' + (b[0] + 1) + '–' + b[1] + ' 行';
+  }
+  document.querySelectorAll('.codep .ln').forEach(el => el.classList.toggle('hl', +el.dataset.n === line));
+  const hl = document.querySelector('.codep .ln.hl'); if (hl) { const pre = $('code'); pre.scrollTop = Math.max(0, hl.offsetTop - pre.clientHeight / 2); }
+}
+
+/* ---------- 视图渲染器 ---------- */
+const cls = (v, k) => (v.marks && v.marks[k]) || '';
+const hasHi = (v, k) => (v.hi || []).some(h => String(h) === String(k));
+const R = {
+  array(v) {
+    const ptr = {}; for (const [n, i] of Object.entries(v.ptrs || {})) { if (Array.isArray(i)) (ptr[n] = ptr[n] || []).push(...i); else if (i !== null && i !== undefined) (ptr[i] = ptr[i] || []).push(n); }
+    return '<div class="arr">' + v.items.map((x, i) => '<div class="c ' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '"><span class="i">' + esc(v.labels ? v.labels[i] : i) + '</span><div class="v">' + esc(x) + '</div><span class="p">' + esc((ptr[i] || []).join(' ')) + '</span></div>').join('') + (v.items.length ? '' : '<span class="note">空</span>') + '</div>';
+  },
+  grid(v) {
+    const rl = v.rowlab, cl = v.collab;
+    return '<div class="scroll"><table class="grid">' + (cl ? '<tr>' + (rl ? '<th></th>' : '') + cl.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + v.cells.map((row, r) => '<tr>' + (rl ? '<th>' + esc(rl[r]) + '</th>' : '') + row.map((x, c) => '<td><div class="' + cls(v, r + ',' + c) + (hasHi(v, r + ',' + c) ? ' hi' : '') + '">' + esc(x) + '</div></td>').join('') + '</tr>').join('') + '</table></div>';
+  },
+  list(v) {
+    return '<div class="lst' + (v.vertical ? ' vert' : '') + '">' + (v.items.length ? v.items.map((x, i) => '<span class="' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '">' + esc(x) + '</span>').join('') : '<span class="dim">空</span>') + '</div>';
+  },
+  kv(v) {
+    return '<div class="scroll"><table class="kv">' + (v.cols ? '<tr>' + v.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + (v.rows.length ? v.rows.map(r => '<tr class="' + cls(v, r[0]) + (hasHi(v, r[0]) ? ' cur' : '') + '">' + r.map(c => '<td>' + esc(c) + '</td>').join('') + '</tr>').join('') : '<tr><td class="note">空</td></tr>') + '</table></div>';
+  },
+  intervals(v) {
+    const lo = v.lo, hi = v.hi_x, span = Math.max(1e-9, hi - lo), x = t => (t - lo) / span * 100;
+    const rows = {}; v.bars.forEach(b => (rows[b.row ?? b.label] = rows[b.row ?? b.label] || []).push(b));
+    return '<div class="ivs">' + Object.entries(rows).map(([r, bs]) => '<div class="row"><span>' + esc(r) + '</span><div class="lane">' + bs.map(b => '<div class="b ' + (b.cls || '') + '" style="left:' + x(b.s) + '%;width:' + Math.max(1, x(b.e) - x(b.s)) + '%" title="' + esc(b.s + '–' + b.e) + '">' + esc(b.text ?? (b.s + '–' + b.e)) + '</div>').join('') + (v.cursor !== undefined && v.cursor !== null ? '<div class="cursor" style="left:' + x(v.cursor) + '%"></div>' : '') + '</div></div>').join('') + '<div class="axis"><span>' + esc(lo) + '</span><span>' + esc(hi) + '</span></div></div>';
+  },
+  text(v) { return '<div class="txt">' + v.html + '</div>'; },
+  heap(v) { return svgTree(v.items.map((it, i) => ({id: i, label: Array.isArray(it) ? it[0] : it, sub: Array.isArray(it) ? it[1] : '', parent: i ? (i - 1) >> 1 : null})), v, true); },
+  tree(v) { return svgTree(v.nodes, v, false); },
+  graph(v) {
+    const W = 460, H = v.height || 300, n = v.nodes.length, P = {};
+    v.nodes.forEach((nd, i) => { const a = 2 * Math.PI * i / Math.max(1, n) - Math.PI / 2; P[nd.id] = [(nd.x ?? (.5 + .4 * Math.cos(a))) * (W - 70) + 35, (nd.y ?? (.5 + .4 * Math.sin(a))) * (H - 70) + 35]; });
+    let s = '<defs><marker id="ar" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--mute)"/></marker><marker id="arh" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--coral)"/></marker></defs>';
+    for (const e of v.edges) {
+      const [a, b] = [P[e.a], P[e.b]]; if (!a || !b) continue; const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1, r = 22;
+      const x1 = a[0] + dx / L * r, y1 = a[1] + dy / L * r, x2 = b[0] - dx / L * r, y2 = b[1] - dy / L * r;
+      const col = e.cls === 'hi' || e.cls === 'cur' ? 'var(--coral)' : e.cls === 'ok' ? 'var(--good)' : e.cls === 'dim' ? 'var(--line)' : e.cls === 'bad' ? 'var(--coral)' : 'var(--mute)';
+      s += '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" stroke="' + col + '" stroke-width="' + (e.cls && e.cls !== 'dim' ? 4 : 2) + '"' + (e.cls === 'bad' ? ' stroke-dasharray="6 5"' : '') + (v.directed ? ' marker-end="url(#' + (e.cls === 'hi' || e.cls === 'cur' ? 'arh' : 'ar') + ')"' : '') + '/>';
+      if (e.label !== undefined && e.label !== '') s += '<text x="' + ((x1 + x2) / 2 + 4) + '" y="' + ((y1 + y2) / 2 - 4) + '" font-size="12" fill="var(--ink)">' + esc(e.label) + '</text>';
+    }
+    for (const nd of v.nodes) s += node(P[nd.id][0], P[nd.id][1], nd.label ?? nd.id, nd.sub, cls(v, nd.id), hasHi(v, nd.id), 22);
+    return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="图">' + s + '</svg>';
+  },
+};
+function node(x, y, label, sub, c, h, r) {
+  const fill = {cur: 'var(--sun)', ok: 'var(--good)', bad: 'var(--coral)', done: 'var(--sky)', sel: '#a78bfa', dim: 'var(--card)'}[c] || 'var(--card)';
+  const ink = c === 'done' || c === 'ok' || c === 'bad' ? '#fff' : c === 'cur' || c === 'sel' ? '#14142b' : 'var(--ink)';
+  let s = '<circle cx="' + x + '" cy="' + y + '" r="' + r + '" fill="' + fill + '" stroke="' + (h ? 'var(--coral)' : 'var(--line)') + '" stroke-width="' + (h ? 5 : 2) + '"' + (c === 'dim' ? ' opacity=".45"' : '') + '/>';
+  s += '<text x="' + x + '" y="' + (y + (sub !== undefined && sub !== '' ? -2 : 5)) + '" text-anchor="middle" font-size="' + (String(label).length > 4 ? 11 : 15) + '" font-weight="600" fill="' + ink + '">' + esc(String(label).slice(0, 9)) + '</text>';
+  if (sub !== undefined && sub !== '') s += '<text x="' + x + '" y="' + (y + 13) + '" text-anchor="middle" font-size="10" fill="' + ink + '">' + esc(String(sub).slice(0, 10)) + '</text>';
+  return s;
+}
+function svgTree(nodes, v, isHeap) {
+  if (!nodes.length) return '<p class="note">空</p>';
+  const kids = {}, byId = {}; let root = null;
+  nodes.forEach(n => { byId[n.id] = n; if (n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))) root = root ?? n.id; else (kids[n.parent] = kids[n.parent] || []).push(n.id); });
+  const roots = nodes.filter(n => n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))).map(n => n.id);
+  const pos = {}; let leaf = 0, maxd = 0;
+  const lay = (id, d) => { maxd = Math.max(maxd, d); const ks = kids[id] || []; if (!ks.length) { pos[id] = [leaf++, d]; return; } ks.forEach(k => lay(k, d + 1)); pos[id] = [(pos[ks[0]][0] + pos[ks[ks.length - 1]][0]) / 2, d]; };
+  roots.forEach(r => lay(r, 0));
+  const W = 460, rowH = 74, H = (maxd + 1) * rowH + 30, r = 24, X = i => (i + .5) / Math.max(1, leaf) * W, Y = d => 40 + d * rowH;
+  let s = '';
+  nodes.forEach(n => { if (pos[n.parent] && pos[n.id]) s += '<line x1="' + X(pos[n.parent][0]) + '" y1="' + Y(pos[n.parent][1]) + '" x2="' + X(pos[n.id][0]) + '" y2="' + Y(pos[n.id][1]) + '" stroke="var(--line)" stroke-width="3"/>'; });
+  nodes.forEach(n => { const [i, d] = pos[n.id]; s += node(X(i), Y(d), n.label ?? n.id, n.sub, cls(v, n.id), hasHi(v, n.id), r); if (isHeap) s += '<text x="' + (X(i) + r + 2) + '" y="' + (Y(d) - r + 4) + '" font-size="10" fill="var(--mute)">[' + n.id + ']</text>'; });
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="树">' + s + '</svg>';
+}
+
+/* ---------- 先把题目读懂：白话 + 样例输入输出图 + 易读错的规则 + 先问清 ---------- */
+const U = D.understand;
+const drawViews = vs => Object.entries(vs || {}).map(([lab, v]) => '<div class="lab">' + esc(lab) + '</div><div class="vw">' + (typeof v === 'string' ? '<p>' + v + '</p>' : R[v.type](v)) + '</div>').join('');
+if (U) {
+  let h = '<h2>先把题目读懂</h2>' + (U.plain || []).map(p => '<p>' + p + '</p>').join('');
+  (U.examples || []).forEach(ex => {
+    h += '<h3>' + esc(ex.name || '样例') + '</h3><div class="io"><div class="side"><h4>输入</h4>' + drawViews(ex.input) + '</div><div class="arrow" aria-hidden="true">→</div><div class="side"><h4>输出</h4>' + drawViews(ex.output) + '</div></div>' + (ex.why ? '<div class="why">' + ex.why + '</div>' : '');
+  });
+  const I = U.idea || {}; const ol = xs => '<ol>' + xs.map(x => '<li>' + x + '</li>').join('') + '</ol>';
+  if (I.signals || I.derive) h += '<h3>怎么想到这个算法</h3>' + (I.signals ? '<p><b>题目里的信号：</b></p>' + ol(I.signals) : '') + (I.derive ? '<p><b>从手算一步步推到算法：</b></p>' + ol(I.derive) : '');
+  if (I.why) h += '<h3>为什么这个算法能解这道题</h3>' + ol(I.why);
+  if (I.not) h += '<h3>直觉做法为什么不行</h3>' + ol(I.not);
+  if (U.rules && U.rules.length) h += '<h3>容易读错的规则</h3><table class="rules">' + U.rules.map(r => '<tr><td>' + r.rule + '</td><td>' + (r.eg || '') + '</td></tr>').join('') + '</table>';
+  if (U.ask && U.ask.length) h += '<h3>开写前先问清</h3><ol>' + U.ask.map(a => '<li>' + a + '</li>').join('') + '</ol>';
+  h += '<p class="note">下面第一个动画「' + esc((D.scenes.find(s => s.kind === 'read') || {}).name || '读题') + '」不跑代码，像人一样把样例手算一遍；后面的动画才跑真实代码。</p>';
+  $('und').innerHTML = h; $('und').hidden = false;
+  $('card').innerHTML = U.card || ((U.plain || []).map(p => '<p>' + p + '</p>').join(''));
+}
+
+/* ---------- 动画 ---------- */
+let SC = 0, step = -1, timer = null;
+$('scenes').innerHTML = D.scenes.length > 1 ? D.scenes.map((s, i) => '<button data-i="' + i + '" aria-pressed="' + (i === 0) + '">' + esc(s.name) + '</button>').join('') : '';
+$('scenes').onclick = e => { const b = e.target.closest('button'); if (!b) return; stop(); SC = +b.dataset.i; step = -1; document.querySelectorAll('#scenes button').forEach(x => x.setAttribute('aria-pressed', x === b)); build(); render(); };
+function build() {
+  const sc = D.scenes[SC];
+  $('views').className = 'views' + (sc.panels.length > 1 && sc.panels.every(p => !p.wide) && sc.panels.length % 2 === 0 ? ' two-col' : '');
+  $('views').innerHTML = sc.panels.map(p => '<div class="panel' + (p.wide ? ' wide' : '') + '"><h3>' + esc(p.title) + '</h3><div class="vw" id="v_' + p.id + '"></div>' + (p.note ? '<div class="note">' + esc(p.note) + '</div>' : '') + '</div>').join('');
+  shown = null;
+}
+function render() {
+  const sc = D.scenes[SC], F = sc.frames, st = step < 0 ? sc.start || F[0] : F[step];
+  for (const p of sc.panels) { const v = st.views[p.id]; $('v_' + p.id).innerHTML = v ? R[v.type || p.type](v) : '<p class="note">（这一步没用到）</p>'; }
+  const rd = sc.kind === 'read';
+  $('code').hidden = rd; $('card').hidden = !rd; $('codeT').textContent = rd ? '题目卡（读题，不跑代码）' : '正在执行哪一行';
+  if (rd) { $('fn').textContent = '照题意手算样例'; shown = null; } else showCode(st.line);
+  $('say').innerHTML = step < 0 ? (sc.intro || '点「下一步」开始。') : st.say;
+  $('stats').innerHTML = Object.entries(st.stats || {}).map(([k, v]) => '<span>' + esc(k) + ' <b>' + esc(v) + '</b></span>').join('');
+  $('bar').style.width = ((step + 1) / F.length * 100) + '%';
+}
+const go = d => { step = Math.max(-1, Math.min(D.scenes[SC].frames.length - 1, step + d)); render(); if (step === D.scenes[SC].frames.length - 1) stop(); };
+const stop = () => { clearInterval(timer); timer = null; $('play').textContent = '自动播放'; };
+$('next').onclick = () => go(1); $('prev').onclick = () => go(-1);
+$('reset').onclick = () => { stop(); step = -1; render(); };
+$('play').onclick = () => { if (timer) return stop(); if (step === D.scenes[SC].frames.length - 1) step = -1; $('play').textContent = '暂停'; timer = setInterval(() => go(1), +$('speed').value); };
+$('speed').onchange = () => { if (timer) { stop(); $('play').click(); } };
+document.addEventListener('keydown', e => { if (e.target.closest('input,select')) return; if (e.key === 'ArrowRight') go(1); if (e.key === 'ArrowLeft') go(-1); });
+build(); render();
+window.__viz = {scenes: D.scenes.length, frames: D.scenes.map(s => s.frames.length), go, pick: i => $('scenes').querySelectorAll('button')[i]?.click()};
+
+try { mermaid.initialize({startOnLoad: false, theme: matchMedia('(prefers-color-scheme: dark)').matches || document.documentElement.dataset.theme === 'dark' ? 'dark' : 'default'}); mermaid.run({nodes: document.querySelectorAll('.mermaid')}); } catch (e) {}
+}
+</script>
+</body>
+</html>

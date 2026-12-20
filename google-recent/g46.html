@@ -1,0 +1,535 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 46 题 · 连续子数组的值之和</title>
+<meta name="claude:search" content="一个讲解 Sum of Consecutive Subarrays（LC 3284，连续子数组的值之和）的交互动画页，Google SWE PhD 实习一面题。动画跑真实代码：按右端点分组，递增、递减两组各记「几段」和「和加起来」，新和 = 旧和 + 新个数 × 新值，单元素两组都算了要减一次。追问场景跑子序列版（LC 3299）的按末尾值字典 DP。页面有暴力 / 主解 / 子序列版的时空对比、规模滑块、操作代价表、不变量证明、易错实跑和 UML。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=ZCOOL+KuaiLe&family=Noto+Sans+SC:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0e1020);--ink:light-dark(#14142b,#f1f1fa);--mute:light-dark(#5b5b78,#a9a9c4);
+--sky:light-dark(#2b6fff,#4d86ff);--skyp:light-dark(#e8efff,#161c3a);--coral:light-dark(#ff4f6d,#ff6b85);--sun:#ffc93c;
+--card:light-dark(#f6f7fb,#171a30);--line:light-dark(#dcdff0,#2a2e4c);--good:light-dark(#0f9d6b,#34d399);--code:light-dark(#0f1226,#0a0c1a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Noto Sans SC",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"ZCOOL KuaiLe","Noto Sans SC",sans-serif;font-weight:400;line-height:1.1;margin:0 0 .4em}
+h1{font-size:clamp(32px,5vw,50px)}h2{font-size:clamp(26px,3.4vw,38px)}h3{font-size:22px}
+p{margin:.3em 0 .8em;max-width:70ch}
+.band{padding-block:clamp(28px,4vw,60px);padding-inline:max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.hero{background:var(--sky);color:#fff}
+.hero p{color:#eaf0ff;font-size:17px}
+.hero b{color:var(--sun)}
+pre,.scroll{overflow-x:auto}
+code,pre{font-family:"JetBrains Mono",ui-monospace,monospace}
+nav.scroll{display:flex;gap:8px;flex-wrap:nowrap;margin-top:14px}
+nav.scroll a{flex:none;color:#fff;background:rgba(255,255,255,.16);padding:8px 14px;border-radius:999px;text-decoration:none;font-size:14px}
+/* stage */
+.stage{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.25fr) minmax(0,1.15fr);gap:14px;margin-top:18px}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.codep{grid-column:1/-1}}
+@media(max-width:640px){.stage{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.panel h3{font-size:19px;margin-bottom:8px}
+.tree div{display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:8px;font-size:14px;transition:background .25s}
+.tree .sz{margin-left:auto;font:600 13px "JetBrains Mono",monospace;padding:1px 7px;border-radius:999px;background:var(--card)}
+.tree .cur{background:var(--sun);color:#14142b}
+.tree .inheap .sz{background:var(--sky);color:#fff}
+.tree .gone{opacity:.45;text-decoration:line-through}
+.tree .queued{outline:2px dashed var(--sky)}
+.q{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;min-height:30px}
+.q span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:2px 8px}
+.qlab{font-size:13px;color:var(--mute);margin-top:10px}
+svg text{font-family:"JetBrains Mono",monospace}
+#heap{width:100%;height:300px;display:block}
+.incoming{display:flex;align-items:center;gap:10px;min-height:46px;font-size:15px}
+.chip{font:600 14px "JetBrains Mono",monospace;padding:6px 12px;border-radius:12px;background:var(--coral);color:#fff}
+.chip.ok{background:var(--good)}.chip.no{background:var(--mute)}
+.codep pre{margin:0;background:var(--code);color:#dfe3ff;border-radius:12px;padding:10px 0;font-size:12.5px;line-height:1.55;max-height:430px}
+.codep .ln{display:block;padding:0 12px;white-space:pre}
+.codep .ln.hl{background:rgba(255,201,60,.28);box-shadow:inset 4px 0 0 var(--sun)}
+.codep .cm{color:#8f97c9}
+.say{grid-column:1/-1;display:grid;grid-template-columns:auto minmax(0,1fr);gap:14px;align-items:center}
+.bubble{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px 18px;font-size:17px;position:relative;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.bubble:before{content:"";position:absolute;left:-12px;top:22px;border:8px solid transparent;border-right:12px solid var(--bg)}
+.ctl{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button,select{font:600 16px "Noto Sans SC",sans-serif;min-height:44px;padding:0 18px;border-radius:12px;border:0;background:#fff;color:#14142b;cursor:pointer}
+button.main{background:var(--sun)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--sun);outline-offset:2px}
+.stats{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}
+.stats span{background:rgba(255,255,255,.16);padding:6px 12px;border-radius:10px;font-size:14px}
+.stats b{font:600 16px "JetBrains Mono",monospace;color:var(--sun)}
+.prog{flex:1 1 160px;height:8px;background:rgba(255,255,255,.25);border-radius:9px;overflow:hidden}
+.prog i{display:block;height:100%;background:var(--sun);width:0}
+/* sections */
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}
+@media(max-width:760px){.two{grid-template-columns:minmax(0,1fr)}}
+.box{background:var(--card);border-radius:18px;padding:18px}
+.box.win{box-shadow:inset 0 0 0 3px var(--good)}
+.box.lose{box-shadow:inset 0 0 0 3px var(--coral)}
+.tag{display:inline-block;font-size:13px;font-weight:800;padding:2px 10px;border-radius:999px;color:#fff;background:var(--good);margin-bottom:8px}
+.box.lose .tag{background:var(--coral)}
+ol,ul{padding-left:1.3em;margin:.3em 0}li{margin:.25em 0}
+.bars .row{display:grid;grid-template-columns:7.5em minmax(0,1fr) 9em;gap:10px;align-items:center;margin:8px 0;font-size:15px}
+.bars .bar{height:22px;border-radius:7px;background:var(--sky);transition:width .3s}
+.bars .bar.c{background:var(--coral)}.bars .bar.g{background:var(--good)}
+.bars .v{font:13px "JetBrains Mono",monospace;color:var(--mute);text-align:right}
+.sl{display:grid;grid-template-columns:7.5em minmax(0,1fr) 6em;gap:10px;align-items:center;margin:10px 0}
+input[type=range]{width:100%;accent-color:var(--sky);height:32px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:800}
+td code{font-size:13px;background:var(--card);padding:1px 6px;border-radius:6px}
+.big{font:600 15px "JetBrains Mono",monospace;color:var(--sky)}
+.mermaid{background:var(--card);border-radius:18px;padding:14px;overflow-x:auto}
+.full pre{background:var(--code);color:#dfe3ff;border-radius:14px;padding:16px;font-size:13px;line-height:1.55;max-height:640px}
+.copy{float:right;margin-bottom:8px}
+.note{font-size:13px;color:var(--mute)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:800}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* Python 高亮配色（深色代码底，两种主题都用同一套） */
+pre .kw{color:#c792ea}pre .bi{color:#82aaff}pre .fn{color:#ffcb6b;font-weight:600}pre .ca{color:#89ddff}
+pre .st{color:#c3e88d}pre .nu{color:#f78c6c}pre .dc{color:#f07178}pre .cm{color:#8f97c9;font-style:italic}
+pre .red{display:block;background:rgba(255,80,80,.16);box-shadow:inset 3px 0 #ff5a5a}
+code,pre{font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0}
+.copyrow{display:flex;gap:8px;margin:0 0 10px}
+
+/* ---- 通用视图 ---- */
+.stage{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr)}}
+.views{display:grid;gap:14px;align-content:start}
+.views.two-col{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+@media(max-width:640px){.views.two-col{grid-template-columns:minmax(0,1fr)}}
+.panel.wide{grid-column:1/-1}
+.panel .note{margin-top:6px}
+.vw svg{width:100%;display:block}
+.arr{display:flex;flex-wrap:wrap;gap:6px 4px}
+.arr .c{display:flex;flex-direction:column;align-items:center;min-width:42px}
+.arr .v{min-width:42px;min-height:40px;padding:0 8px;display:grid;place-items:center;border-radius:10px;background:var(--card);border:2px solid var(--line);font:600 15px "JetBrains Mono",monospace;transition:background .2s}
+.arr .i{font:11px "JetBrains Mono",monospace;color:var(--mute)}
+.arr .p{font:600 11px "Noto Sans SC",sans-serif;color:var(--coral);min-height:15px;text-align:center;line-height:1.2}
+.grid{border-collapse:separate;border-spacing:4px;width:auto}
+.grid td,.grid th{padding:0;border:0;text-align:center;font:600 14px "JetBrains Mono",monospace}
+.grid td>div{min-width:38px;height:38px;padding:0 4px;display:grid;place-items:center;border-radius:9px;background:var(--card);border:2px solid var(--line);transition:background .2s}
+.grid th{font:11px "JetBrains Mono",monospace;color:var(--mute);font-weight:400;padding:0 4px}
+.kv{width:100%;font-size:14px}
+.kv td,.kv th{padding:6px 8px}
+.kv td:first-child{font:600 13px "JetBrains Mono",monospace}
+.kv tr.cur td{background:var(--sun);color:#14142b}
+.kv tr.ok td{background:color-mix(in srgb,var(--good) 22%,transparent)}
+.kv tr.bad td{background:color-mix(in srgb,var(--coral) 22%,transparent)}
+.kv tr.dim td{opacity:.45}
+.lst{display:flex;flex-wrap:wrap;gap:6px;min-height:30px}
+.lst span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:3px 9px;border:2px solid transparent}
+.lst.vert{flex-direction:column;align-items:stretch}
+.ivs .row{display:grid;grid-template-columns:6.5em minmax(0,1fr);gap:8px;align-items:center;margin:5px 0;font-size:13px}
+.ivs .lane{position:relative;height:24px;background:var(--card);border-radius:7px}
+.ivs .b{position:absolute;top:2px;bottom:2px;border-radius:6px;background:var(--sky);color:#fff;font:600 11px "JetBrains Mono",monospace;display:grid;place-items:center;overflow:hidden;white-space:nowrap}
+.ivs .cursor{position:absolute;top:-4px;bottom:-4px;width:3px;background:var(--coral);border-radius:2px}
+.ivs .axis{display:flex;justify-content:space-between;font:11px "JetBrains Mono",monospace;color:var(--mute);margin-left:calc(6.5em + 8px)}
+.txt{font-size:15px}
+/* 标记颜色 */
+.cur{--mk:var(--sun)}.ok{--mk:var(--good)}.bad{--mk:var(--coral)}.done{--mk:var(--sky)}.sel{--mk:#a78bfa}
+.arr .cur .v,.arr .ok .v,.arr .bad .v,.arr .done .v,.arr .sel .v,.grid td>div.cur,.grid td>div.ok,.grid td>div.bad,.grid td>div.done,.grid td>div.sel,.lst span.cur,.lst span.ok,.lst span.bad,.lst span.done,.lst span.sel{background:var(--mk);border-color:var(--mk);color:#14142b}
+.arr .done .v,.grid td>div.done,.lst span.done,.ivs .b.done{color:#fff}
+.arr .hi .v,.grid td>div.hi,.lst span.hi{border-color:var(--coral);box-shadow:0 0 0 3px color-mix(in srgb,var(--coral) 35%,transparent)}
+.arr .dim,.grid td>div.dim,.lst span.dim{opacity:.4}
+.ivs .b.ok{background:var(--good)}.ivs .b.bad{background:var(--coral)}.ivs .b.cur{background:var(--sun);color:#14142b}.ivs .b.dim{opacity:.35}.ivs .b.sel{background:#a78bfa}
+.scenes{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.scenes button{background:rgba(255,255,255,.16);color:#fff}
+.scenes button[aria-pressed=true]{background:#fff;color:#14142b}
+.fnname{font:600 12px "JetBrains Mono",monospace;color:var(--mute);margin:-4px 0 6px}
+.extra{max-width:900px}
+.codep pre{position:relative}
+.und{background:var(--bg);color:var(--ink);border-radius:22px;padding:18px 20px;margin:16px 0 18px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.und h2{margin:0 0 8px;font-size:22px}.und h3{margin:16px 0 8px;font-size:17px}
+.und p,.und li{color:var(--ink);font-size:15.5px;line-height:1.7}.und p{margin:4px 0}
+.und .io{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:12px;align-items:center;margin:8px 0}
+.und .io .side{background:var(--card);border-radius:14px;padding:10px 12px;min-width:0}
+.und .io .side h4{margin:0 0 6px;font-size:13px;color:var(--mute);letter-spacing:.04em}
+.und .io .arrow{font-size:28px;font-weight:700;color:var(--sky)}
+.und .io .lab{font-size:12.5px;color:var(--mute);margin:6px 0 2px}
+.und .why{background:color-mix(in srgb,var(--sun) 22%,transparent);border-radius:12px;padding:8px 12px;margin:6px 0 4px}
+.und table.rules{width:100%;border-collapse:collapse;font-size:14.5px}.und table.rules td{border-top:1px solid var(--line);padding:7px 6px;vertical-align:top}
+.und table.rules td:first-child{width:46%;font-weight:600}
+@media(max-width:640px){.und .io{grid-template-columns:minmax(0,1fr)}.und .io .arrow{transform:rotate(90deg);justify-self:center}.und table.rules td{display:block;width:auto!important}}
+.codep .card{background:var(--bg);color:var(--ink);border-radius:12px;padding:12px 14px;font-size:14px;line-height:1.7;max-height:430px;overflow:auto}
+.codep .card p{margin:4px 0;color:var(--ink)}
+.und b,.codep .card b{color:var(--ink);background:color-mix(in srgb,var(--sun) 45%,transparent);padding:0 3px;border-radius:4px}
+td code{overflow-wrap:anywhere;word-break:break-all}
+.kv tr.sel td{background:color-mix(in srgb,#a78bfa 30%,transparent)}
+.kv tr.done td{background:color-mix(in srgb,var(--sky) 25%,transparent)}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<section class="band hero" id="top">
+<div class="wrap">
+<h1 id="h1">第 46 题 · 连续子数组的值之和</h1>
+<p id="lead"></p>
+<div class="und" id="und" hidden></div>
+<nav class="scroll" id="nav"></nav>
+<div class="scenes" id="scenes"></div>
+<div class="stage" id="stage">
+  <div class="views" id="views"></div>
+  <div class="panel codep">
+    <h3 id="codeT">正在执行哪一行</h3>
+    <div class="fnname" id="fn"></div>
+    <pre id="code"></pre>
+    <div class="card" id="card" hidden></div>
+  </div>
+  <div class="say">
+    <svg width="74" height="84" viewBox="0 0 74 84" aria-hidden="true">
+      <ellipse cx="37" cy="80" rx="22" ry="4" fill="rgba(0,0,0,.18)"/>
+      <path d="M14 70 Q37 46 60 70 Z" fill="#ff4f6d"/>
+      <circle cx="37" cy="36" r="24" fill="#ffe1cf"/>
+      <path d="M13 34 Q14 10 37 9 Q61 10 61 34 Q52 22 37 24 Q22 22 13 34Z" fill="#2a2350"/>
+      <path d="M24 8 L30 0 L37 7 L44 0 L50 8 Z" fill="#ffc93c"/>
+      <circle cx="28" cy="38" r="4.5" fill="#2a2350"/><circle cx="46" cy="38" r="4.5" fill="#2a2350"/>
+      <circle cx="29.5" cy="36.5" r="1.6" fill="#fff"/><circle cx="47.5" cy="36.5" r="1.6" fill="#fff"/>
+      <ellipse cx="22" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/><ellipse cx="52" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/>
+      <path d="M32 48 Q37 52 42 48" stroke="#2a2350" stroke-width="2" fill="none" stroke-linecap="round"/>
+    </svg>
+    <div class="bubble" id="say">点「下一步」开始。</div>
+  </div>
+  <div class="ctl">
+    <button id="prev">上一步</button>
+    <button id="next" class="main">下一步</button>
+    <button id="play">自动播放</button>
+    <select id="speed" aria-label="播放速度"><option value="1700">慢</option><option value="1050" selected>中</option><option value="550">快</option></select>
+    <button id="reset">重来</button>
+    <div class="prog" aria-hidden="true"><i id="bar"></i></div>
+    <div class="stats" id="stats"></div>
+  </div>
+</div>
+</div>
+</section>
+
+<section class="band" id="why">
+<div class="wrap">
+<h2 id="whyT"></h2>
+<div id="whyI"></div>
+<div class="two" id="whyB"></div>
+</div>
+</section>
+
+<section class="band" id="scale">
+<div class="wrap">
+<h2 id="scT"></h2>
+<div id="scI"></div>
+<div id="scS"></div>
+<div id="scB"></div>
+<p class="note" id="scN"></p>
+</div>
+</section>
+
+<section class="band" id="ops" style="background:var(--skyp)">
+<div class="wrap">
+<h2 id="opT"></h2>
+<div id="opI"></div>
+<table class="stack"><thead id="opH"></thead><tbody id="opR"></tbody></table>
+</div>
+</section>
+
+<section class="band" id="cmp">
+<div class="wrap">
+<h2>各解法的优势和劣势</h2>
+<p>下表直接取自题解文件里的「解法对比」注释，和代码同一处维护。</p>
+<table class="stack">
+<thead><tr><th>做法</th><th>时间</th><th>空间</th><th>优势</th><th>劣势</th><th>什么时候选</th></tr></thead>
+<tbody id="cmpR"></tbody>
+</table>
+<p class="note" id="cmpN"></p>
+</div>
+</section>
+
+<div id="extra"></div>
+
+<section class="band" id="uml" style="background:var(--card)">
+<div class="wrap">
+<h2>UML 与流程图</h2>
+<div class="two" id="umlB"></div>
+</div>
+</section>
+
+<section class="band full" id="code-all">
+<div class="wrap">
+<h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
+<div class="copyrow"><button class="copy" id="copy">复制代码</button><button class="copy" id="copymd">复制 Markdown</button></div>
+<pre id="full"></pre>
+</div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<script>
+{
+/* 12-14 用户要求「我要高亮的」：Python 语法高亮。整段源码一次切 token（三引号字符串可跨行），再按行拆，
+   这样逐行渲染的代码框和完整代码共用同一套。返回每行一段 HTML。🔴 所在行整行加红底。 */
+function pyHL(src) {
+  const KW = 'False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case';
+  const BI = 'abs all any bool dict enumerate filter float frozenset getattr hasattr heapq int isinstance len list map max min next object print range repr reversed round self set sorted str sum super tuple type zip deque defaultdict Counter bisect_left bisect_right heappush heappop heapify heappushpop heapreplace cls';
+  const kw = new Set(KW.split(' ')), bi = new Set(BI.split(' '));
+  const re = /(#[^\n]*)|([rRbBuUfF]{0,2}(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'))|(@[\w.]+)|\b(\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)\b|([A-Za-z_]\w*)/g;
+  const out = []; let last = 0, m, prevWord = '';
+  const push = (cls, t) => out.push([cls, t]);
+  while ((m = re.exec(src))) {
+    if (m.index > last) push('', src.slice(last, m.index));
+    if (m[1]) push('cm', m[1]);
+    else if (m[2]) push('st', m[2]);
+    else if (m[3]) push('dc', m[3]);
+    else if (m[4]) push('nu', m[4]);
+    else {
+      const w = m[5];
+      if (prevWord === 'def' || prevWord === 'class') push('fn', w);
+      else if (kw.has(w)) push('kw', w);
+      else if (bi.has(w)) push('bi', w);
+      else if (src[re.lastIndex] === '(') push('ca', w);
+      else push('', w);
+      prevWord = w;
+      last = re.lastIndex; continue;
+    }
+    prevWord = '';
+    last = re.lastIndex;
+  }
+  if (last < src.length) push('', src.slice(last));
+  const e = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const lines = [''];
+  for (const [cls, t] of out) {
+    t.split('\n').forEach((piece, i) => {
+      if (i > 0) lines.push('');
+      if (piece) lines[lines.length - 1] += cls ? '<span class="' + cls + '">' + e(piece) + '</span>' : e(piece);
+    });
+  }
+  return lines;
+}
+
+const D = {"sol": "p_consec_sum", "title": "第 46 题 · 连续子数组的值之和", "search": "一个讲解 Sum of Consecutive Subarrays（LC 3284，连续子数组的值之和）的交互动画页，Google SWE PhD 实习一面题。动画跑真实代码：按右端点分组，递增、递减两组各记「几段」和「和加起来」，新和 = 旧和 + 新个数 × 新值，单元素两组都算了要减一次。追问场景跑子序列版（LC 3299）的按末尾值字典 DP。页面有暴力 / 主解 / 子序列版的时空对比、规模滑块、操作代价表、不变量证明、易错实跑和 UML。", "lead": "骨架一句话：<b>按右端点分组扫一遍：以 i 结尾的一路 +1 的段、一路 −1 的段各记「几段」和「和加起来」；接上就是 旧和 + 新个数 × 新值，断了就重置成单元素；单元素两组都算了，减一次 value<\/b>。下面的动画跑的是 Codex 写的真实代码，每一步都是执行时记录下来的。", "scenes": [{"name": "读题：手算样例 1", "kind": "read", "intro": "先不看代码，像人一样把样例 1 手算一遍。点「下一步」开始。", "panels": [{"id": "arr", "type": "array", "title": "nums = [1, 2, 3]（紫 = 正在看的这一段，绿 = 合法）", "wide": true}, {"id": "tab", "type": "kv", "title": "看过的段：相邻差、合法吗、和", "wide": true, "note": "绿 = 合法，黄 = 刚看的这一段。"}], "frames": [{"line": 0, "say": "先看清楚题目给了什么：一串整数 <b>[1, 2, 3]<\/b>。要找所有<b>挨着的段<\/b>，只留下<b>一路 +1<\/b> 或者<b>一路 −1<\/b> 的（单个数也算），把每段加起来，再全部加在一起。", "stats": {"累计": 0}, "views": {"arr": {"type": "array", "items": ["1", "2", "3"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["下标 0", "下标 1", "下标 2"]}, "tab": {"type": "kv", "rows": [["-", "-", "-", "-"]], "hi": [], "marks": {}, "cols": ["挨着的段", "相邻差", "合法吗", "和"]}}}, {"line": 0, "say": "先列出所有挨着的段：长度 1 的有 3 段，长度 2 的有 2 段，长度 3 的有 1 段，一共 6 段。一段一段看。第一段 [1]：单个数，没有相邻差，直接算，和 1。", "stats": {"累计": 1}, "views": {"arr": {"type": "array", "items": ["1", "2", "3"], "hi": [], "marks": {"0": "sel"}, "ptrs": {}, "labels": ["下标 0", "下标 1", "下标 2"]}, "tab": {"type": "kv", "rows": [["[1]", "没有（单个数）", "合法", "1"]], "hi": [], "marks": {"[1]": "cur"}, "cols": ["挨着的段", "相邻差", "合法吗", "和"]}}}, {"line": 0, "say": "[2]：单个数，和 2。注意单个数只算<b>一次<\/b>：它既算「一路 +1」也算「一路 −1」，可它是同一段。", "stats": {"累计": 3}, "views": {"arr": {"type": "array", "items": ["1", "2", "3"], "hi": [], "marks": {"1": "sel"}, "ptrs": {}, "labels": ["下标 0", "下标 1", "下标 2"]}, "tab": {"type": "kv", "rows": [["[1]", "没有（单个数）", "合法", "1"], ["[2]", "没有（单个数）", "合法", "2"]], "hi": [], "marks": {"[1]": "ok", "[2]": "cur"}, "cols": ["挨着的段", "相邻差", "合法吗", "和"]}}}, {"line": 0, "say": "[3]：单个数，和 3。三个单个数加起来 6。", "stats": {"累计": 6}, "views": {"arr": {"type": "array", "items": ["1", "2", "3"], "hi": [], "marks": {"2": "sel"}, "ptrs": {}, "labels": ["下标 0", "下标 1", "下标 2"]}, "tab": {"type": "kv", "rows": [["[1]", "没有（单个数）", "合法", "1"], ["[2]", "没有（单个数）", "合法", "2"], ["[3]", "没有（单个数）", "合法", "3"]], "hi": [], "marks": {"[1]": "ok", "[2]": "ok", "[3]": "cur"}, "cols": ["挨着的段", "相邻差", "合法吗", "和"]}}}, {"line": 0, "say": "[1, 2]：相邻差 +1，<b>合法<\/b>，和 3。", "stats": {"累计": 9}, "views": {"arr": {"type": "array", "items": ["1", "2", "3"], "hi": [], "marks": {"0": "sel", "1": "sel"}, "ptrs": {}, "labels": ["下标 0", "下标 1", "下标 2"]}, "tab": {"type": "kv", "rows": [["[1]", "没有（单个数）", "合法", "1"], ["[2]", "没有（单个数）", "合法", "2"], ["[3]", "没有（单个数）", "合法", "3"], ["[1, 2]", "+1", "合法", "3"]], "hi": [], "marks": {"[1]": "ok", "[2]": "ok", "[3]": "ok", "[1, 2]": "cur"}, "cols": ["挨着的段", "相邻差", "合法吗", "和"]}}}, {"line": 0, "say": "[2, 3]：相邻差 +1，合法，和 5。", "stats": {"累计": 14}, "views": {"arr": {"type": "array", "items": ["1", "2", "3"], "hi": [], "marks": {"1": "sel", "2": "sel"}, "ptrs": {}, "labels": ["下标 0", "下标 1", "下标 2"]}, "tab": {"type": "kv", "rows": [["[1]", "没有（单个数）", "合法", "1"], ["[2]", "没有（单个数）", "合法", "2"], ["[3]", "没有（单个数）", "合法", "3"], ["[1, 2]", "+1", "合法", "3"], ["[2, 3]", "+1", "合法", "5"]], "hi": [], "marks": {"[1]": "ok", "[2]": "ok", "[3]": "ok", "[1, 2]": "ok", "[2, 3]": "cur"}, "cols": ["挨着的段", "相邻差", "合法吗", "和"]}}}, {"line": 0, "say": "[1, 2, 3]：两个相邻差都是 +1，<b>一路往上<\/b>，合法，和 6。要是中途换方向（比如 [3, 4, 3] 先 +1 再 −1）就不算。", "stats": {"累计": 20}, "views": {"arr": {"type": "array", "items": ["1", "2", "3"], "hi": [], "marks": {"0": "sel", "1": "sel", "2": "sel"}, "ptrs": {}, "labels": ["下标 0", "下标 1", "下标 2"]}, "tab": {"type": "kv", "rows": [["[1]", "没有（单个数）", "合法", "1"], ["[2]", "没有（单个数）", "合法", "2"], ["[3]", "没有（单个数）", "合法", "3"], ["[1, 2]", "+1", "合法", "3"], ["[2, 3]", "+1", "合法", "5"], ["[1, 2, 3]", "+1, +1", "合法", "6"]], "hi": [], "marks": {"[1]": "ok", "[2]": "ok", "[3]": "ok", "[1, 2]": "ok", "[2, 3]": "ok", "[1, 2, 3]": "cur"}, "cols": ["挨着的段", "相邻差", "合法吗", "和"]}}}, {"line": 0, "say": "6 段全合法，加起来 1 + 2 + 3 + 3 + 5 + 6 = <b>20<\/b>。这个样例每段都合法，所以答案就是「所有段的和」。", "stats": {"答案": 20}, "views": {"arr": {"type": "array", "items": ["1", "2", "3"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok"}, "ptrs": {}, "labels": ["下标 0", "下标 1", "下标 2"]}, "tab": {"type": "kv", "rows": [["[1]", "没有（单个数）", "合法", "1"], ["[2]", "没有（单个数）", "合法", "2"], ["[3]", "没有（单个数）", "合法", "3"], ["[1, 2]", "+1", "合法", "3"], ["[2, 3]", "+1", "合法", "5"], ["[1, 2, 3]", "+1, +1", "合法", "6"]], "hi": [], "marks": {"[1]": "ok", "[2]": "ok", "[3]": "ok", "[1, 2]": "ok", "[2, 3]": "ok", "[1, 2, 3]": "ok"}, "cols": ["挨着的段", "相邻差", "合法吗", "和"]}}}, {"line": 0, "say": "换个顺序再看一遍：<b>按右端点分组<\/b>。右端点是 3 的有 [3]、[2, 3]、[1, 2, 3]；它们正好是右端点是 2 的那组 [2]、[1, 2] <b>每段往右接一个 3<\/b>，再加一个新的 [3]。", "stats": {"答案": 20}, "views": {"arr": {"type": "array", "items": ["1", "2", "3"], "hi": [], "marks": {"0": "sel", "1": "sel", "2": "sel"}, "ptrs": {}, "labels": ["下标 0", "下标 1", "下标 2"]}, "tab": {"type": "kv", "rows": [["右端点 2 那组", "[2]  [1, 2]", "5"], ["每段接一个 3", "[2, 3]  [1, 2, 3]", "11"], ["再加新段", "[3]", "3"]], "hi": [], "marks": {"每段接一个 3": "cur"}, "cols": ["", "段", "和"]}}}, {"line": 0, "say": "所以每组不用一段段存，只记两个数：<b>几段<\/b>、<b>和加起来<\/b>。接上一个 3：和多了「新段数 3 × 3」，5 + 9 = 14。手算的套路就是：按右端点往右走，每步把上一组接过来。后面的动画看代码怎么写。", "stats": {"答案": 20}, "views": {"arr": {"type": "array", "items": ["1", "2", "3"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok"}, "ptrs": {}, "labels": ["下标 0", "下标 1", "下标 2"]}, "tab": {"type": "kv", "rows": [["右端点 2 那组", "2 段", "5"], ["右端点 3 那组", "3 段", "5 + 3 × 3 = 14"]], "hi": [], "marks": {"右端点 3 那组": "ok"}, "cols": ["", "几段", "和加起来"]}}}]}, {"name": "主解：按右端点扫描，两组计数", "intro": "nums = [1, 2, 3, 2]（先一路 +1，最后 −1），答案 27。点「下一步」开始。", "panels": [{"id": "nums", "type": "array", "title": "nums（指针 i = 当前右端点，上面小字 = 和前一个的差）", "wide": true, "note": "黄 = 当前右端点 i，紫 = 以 i 结尾的递增段覆盖的范围，绿 = 递减段覆盖的范围，半透明 = 还没扫到。"}, {"id": "grp", "type": "kv", "title": "以 i 结尾的合法段（递增组 / 递减组）", "wide": true, "note": "紫 = 递增组，绿 = 递减组。单元素两组都有，所以要减一次。"}, {"id": "state", "type": "kv", "title": "inc_count / inc_sum / dec_count / dec_sum", "note": "黄 = 这一步刚更新的那一组。"}], "frames": [{"line": 56, "say": "主解只扫一遍。换个角度列子数组：<b>按右端点分组<\/b>，以 i 结尾的段一组。每组只记两个数：<b>有几段（count）<\/b>、<b>这几段的和加起来（sum）<\/b>。递增（一路 +1）一组，递减（一路 -1）一组，分开记。nums = [1, 2, 3, 2]。", "stats": {"answer": 0, "本轮贡献": "-", "已算的合法段": 0}, "views": {"nums": {"type": "array", "items": ["1", "2", "3", "2"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "dim", "3": "dim"}, "ptrs": {}, "labels": ["开头", "差 +1", "差 +1", "差 -1"]}, "grp": {"type": "kv", "rows": [["-", "-", "还没开始"]], "hi": [], "marks": {}, "cols": ["以 i 结尾的段", "和", "说明"]}, "state": {"type": "kv", "rows": [["递增组", "0", "0"], ["递减组", "0", "0"]], "hi": [], "marks": {}, "cols": ["组", "count（几段）", "sum（和加起来）"]}}}, {"line": 67, "say": "i = 0，value = <b>1<\/b>，前面没人：递增组只有它自己 [1]，count = 1，sum = 1。", "stats": {"answer": 0, "本轮贡献": "-", "已算的合法段": 0}, "views": {"nums": {"type": "array", "items": ["1", "2", "3", "2"], "hi": [], "marks": {"1": "dim", "2": "dim", "3": "dim", "0": "cur"}, "ptrs": {"i": 0}, "labels": ["开头", "差 +1", "差 +1", "差 -1"]}, "grp": {"type": "kv", "rows": [["递增 [1]", "1", "单元素，两组都有"]], "hi": [], "marks": {"递增 [1]": "sel"}, "cols": ["以 i 结尾的段", "和", "说明"]}, "state": {"type": "kv", "rows": [["递增组", "1", "1"], ["递减组", "下一步才更新", "下一步才更新"]], "hi": [], "marks": {"递增组": "cur"}, "cols": ["组", "count（几段）", "sum（和加起来）"]}}}, {"line": 73, "say": "再看递减组：前面没人，只剩 [1]，count = 1，sum = 1。", "stats": {"answer": 0, "本轮贡献": "-", "已算的合法段": 0}, "views": {"nums": {"type": "array", "items": ["1", "2", "3", "2"], "hi": [], "marks": {"1": "dim", "2": "dim", "3": "dim", "0": "cur"}, "ptrs": {"i": 0}, "labels": ["开头", "差 +1", "差 +1", "差 -1"]}, "grp": {"type": "kv", "rows": [["递增 [1]", "1", "单元素，两组都有"], ["递减 [1]", "1", "单元素，两组都有"]], "hi": [], "marks": {"递增 [1]": "sel", "递减 [1]": "ok"}, "cols": ["以 i 结尾的段", "和", "说明"]}, "state": {"type": "kv", "rows": [["递增组", "1", "1"], ["递减组", "1", "1"]], "hi": [], "marks": {"递减组": "cur"}, "cols": ["组", "count（几段）", "sum（和加起来）"]}}}, {"line": 74, "say": "这一轮的贡献 = inc_sum + dec_sum − value = 1 + 1 − 1 = <b>1<\/b>。为什么减 value：单元素 [1] 没有相邻差，「全是 +1」「全是 −1」都成立，两组各算了一次，可它是同一个子数组。长度 ≥ 2 的段差不可能既是 +1 又是 −1，不会重。answer：0 -> <b>1<\/b>。", "stats": {"answer": 1, "本轮贡献": 1, "已算的合法段": 1}, "views": {"nums": {"type": "array", "items": ["1", "2", "3", "2"], "hi": [], "marks": {"1": "dim", "2": "dim", "3": "dim", "0": "cur"}, "ptrs": {"i": 0}, "labels": ["开头", "差 +1", "差 +1", "差 -1"]}, "grp": {"type": "kv", "rows": [["递增 [1]", "1", "单元素，两组都有"], ["递减 [1]", "1", "单元素，两组都有"]], "hi": [], "marks": {"递增 [1]": "sel", "递减 [1]": "ok"}, "cols": ["以 i 结尾的段", "和", "说明"]}, "state": {"type": "kv", "rows": [["递增组", "1", "1"], ["递减组", "1", "1"]], "hi": [], "marks": {}, "cols": ["组", "count（几段）", "sum（和加起来）"]}}}, {"line": 64, "say": "i = 1，value = <b>2<\/b>，比前一个 1 大 1：递增组<b>接上<\/b>。旧的 1 段每段都往右接一个 2，再多一个新段 [2]，所以 count 变成 <b>2<\/b>。sum = 旧 sum + <b>新 count × value<\/b> = 1 + 2 × 2 = <b>5<\/b>。这个乘数里正好包含了新单元素那一份，一个乘法就把「每段接一个 2」和「[2] 自己」都算了。", "stats": {"answer": 1, "本轮贡献": "-", "已算的合法段": 1}, "views": {"nums": {"type": "array", "items": ["1", "2", "3", "2"], "hi": [], "marks": {"2": "dim", "3": "dim", "0": "sel", "1": "cur"}, "ptrs": {"i": 1}, "labels": ["开头", "差 +1", "差 +1", "差 -1"]}, "grp": {"type": "kv", "rows": [["递增 [2]", "2", "单元素，两组都有"], ["递增 [1, 2]", "3", "接上来的"]], "hi": [], "marks": {"递增 [2]": "sel", "递增 [1, 2]": "sel"}, "cols": ["以 i 结尾的段", "和", "说明"]}, "state": {"type": "kv", "rows": [["递增组", "2", "5"], ["递减组", "下一步才更新", "下一步才更新"]], "hi": [], "marks": {"递增组": "cur"}, "cols": ["组", "count（几段）", "sum（和加起来）"]}}}, {"line": 73, "say": "再看递减组：差不是 -1，重置，只剩 [2]，count = 1，sum = 2。", "stats": {"answer": 1, "本轮贡献": "-", "已算的合法段": 1}, "views": {"nums": {"type": "array", "items": ["1", "2", "3", "2"], "hi": [], "marks": {"2": "dim", "3": "dim", "0": "sel", "1": "cur"}, "ptrs": {"i": 1}, "labels": ["开头", "差 +1", "差 +1", "差 -1"]}, "grp": {"type": "kv", "rows": [["递增 [2]", "2", "单元素，两组都有"], ["递增 [1, 2]", "3", "接上来的"], ["递减 [2]", "2", "单元素，两组都有"]], "hi": [], "marks": {"递增 [2]": "sel", "递增 [1, 2]": "sel", "递减 [2]": "ok"}, "cols": ["以 i 结尾的段", "和", "说明"]}, "state": {"type": "kv", "rows": [["递增组", "2", "5"], ["递减组", "1", "2"]], "hi": [], "marks": {"递减组": "cur"}, "cols": ["组", "count（几段）", "sum（和加起来）"]}}}, {"line": 74, "say": "这一轮的贡献 = inc_sum + dec_sum − value = 5 + 2 − 2 = <b>5<\/b>。为什么减 value：单元素 [2] 没有相邻差，「全是 +1」「全是 −1」都成立，两组各算了一次，可它是同一个子数组。长度 ≥ 2 的段差不可能既是 +1 又是 −1，不会重。answer：1 -> <b>6<\/b>。", "stats": {"answer": 6, "本轮贡献": 5, "已算的合法段": 3}, "views": {"nums": {"type": "array", "items": ["1", "2", "3", "2"], "hi": [], "marks": {"2": "dim", "3": "dim", "0": "sel", "1": "cur"}, "ptrs": {"i": 1}, "labels": ["开头", "差 +1", "差 +1", "差 -1"]}, "grp": {"type": "kv", "rows": [["递增 [2]", "2", "单元素，两组都有"], ["递增 [1, 2]", "3", "接上来的"], ["递减 [2]", "2", "单元素，两组都有"]], "hi": [], "marks": {"递增 [2]": "sel", "递增 [1, 2]": "sel", "递减 [2]": "ok"}, "cols": ["以 i 结尾的段", "和", "说明"]}, "state": {"type": "kv", "rows": [["递增组", "2", "5"], ["递减组", "1", "2"]], "hi": [], "marks": {}, "cols": ["组", "count（几段）", "sum（和加起来）"]}}}, {"line": 64, "say": "i = 2，value = <b>3<\/b>，比前一个 2 大 1：递增组<b>接上<\/b>。旧的 2 段每段都往右接一个 3，再多一个新段 [3]，所以 count 变成 <b>3<\/b>。sum = 旧 sum + <b>新 count × value<\/b> = 5 + 3 × 3 = <b>14<\/b>。这个乘数里正好包含了新单元素那一份，一个乘法就把「每段接一个 3」和「[3] 自己」都算了。", "stats": {"answer": 6, "本轮贡献": "-", "已算的合法段": 3}, "views": {"nums": {"type": "array", "items": ["1", "2", "3", "2"], "hi": [], "marks": {"3": "dim", "0": "sel", "1": "sel", "2": "cur"}, "ptrs": {"i": 2}, "labels": ["开头", "差 +1", "差 +1", "差 -1"]}, "grp": {"type": "kv", "rows": [["递增 [3]", "3", "单元素，两组都有"], ["递增 [2, 3]", "5", "接上来的"], ["递增 [1, 2, 3]", "6", "接上来的"]], "hi": [], "marks": {"递增 [3]": "sel", "递增 [2, 3]": "sel", "递增 [1, 2, 3]": "sel"}, "cols": ["以 i 结尾的段", "和", "说明"]}, "state": {"type": "kv", "rows": [["递增组", "3", "14"], ["递减组", "下一步才更新", "下一步才更新"]], "hi": [], "marks": {"递增组": "cur"}, "cols": ["组", "count（几段）", "sum（和加起来）"]}}}, {"line": 73, "say": "再看递减组：差不是 -1，重置，只剩 [3]，count = 1，sum = 3。", "stats": {"answer": 6, "本轮贡献": "-", "已算的合法段": 3}, "views": {"nums": {"type": "array", "items": ["1", "2", "3", "2"], "hi": [], "marks": {"3": "dim", "0": "sel", "1": "sel", "2": "cur"}, "ptrs": {"i": 2}, "labels": ["开头", "差 +1", "差 +1", "差 -1"]}, "grp": {"type": "kv", "rows": [["递增 [3]", "3", "单元素，两组都有"], ["递增 [2, 3]", "5", "接上来的"], ["递增 [1, 2, 3]", "6", "接上来的"], ["递减 [3]", "3", "单元素，两组都有"]], "hi": [], "marks": {"递增 [3]": "sel", "递增 [2, 3]": "sel", "递增 [1, 2, 3]": "sel", "递减 [3]": "ok"}, "cols": ["以 i 结尾的段", "和", "说明"]}, "state": {"type": "kv", "rows": [["递增组", "3", "14"], ["递减组", "1", "3"]], "hi": [], "marks": {"递减组": "cur"}, "cols": ["组", "count（几段）", "sum（和加起来）"]}}}, {"line": 74, "say": "这一轮的贡献 = inc_sum + dec_sum − value = 14 + 3 − 3 = <b>14<\/b>。为什么减 value：单元素 [3] 没有相邻差，「全是 +1」「全是 −1」都成立，两组各算了一次，可它是同一个子数组。长度 ≥ 2 的段差不可能既是 +1 又是 −1，不会重。answer：6 -> <b>20<\/b>。", "stats": {"answer": 20, "本轮贡献": 14, "已算的合法段": 6}, "views": {"nums": {"type": "array", "items": ["1", "2", "3", "2"], "hi": [], "marks": {"3": "dim", "0": "sel", "1": "sel", "2": "cur"}, "ptrs": {"i": 2}, "labels": ["开头", "差 +1", "差 +1", "差 -1"]}, "grp": {"type": "kv", "rows": [["递增 [3]", "3", "单元素，两组都有"], ["递增 [2, 3]", "5", "接上来的"], ["递增 [1, 2, 3]", "6", "接上来的"], ["递减 [3]", "3", "单元素，两组都有"]], "hi": [], "marks": {"递增 [3]": "sel", "递增 [2, 3]": "sel", "递增 [1, 2, 3]": "sel", "递减 [3]": "ok"}, "cols": ["以 i 结尾的段", "和", "说明"]}, "state": {"type": "kv", "rows": [["递增组", "3", "14"], ["递减组", "1", "3"]], "hi": [], "marks": {}, "cols": ["组", "count（几段）", "sum（和加起来）"]}}}, {"line": 67, "say": "i = 3，value = <b>2<\/b>，和前一个 3 的差是 -1，不是 +1：递增组<b>断了，重置<\/b>。旧段全部作废，只剩 [2] 自己，count = 1，sum = 2。注意重置成 1 和 value，不是 0：单元素本身是合法段（重置成 0 实跑 [1, 2, 3] 得 10）。", "stats": {"answer": 20, "本轮贡献": "-", "已算的合法段": 6}, "views": {"nums": {"type": "array", "items": ["1", "2", "3", "2"], "hi": [], "marks": {"3": "cur"}, "ptrs": {"i": 3}, "labels": ["开头", "差 +1", "差 +1", "差 -1"]}, "grp": {"type": "kv", "rows": [["递增 [2]", "2", "单元素，两组都有"]], "hi": [], "marks": {"递增 [2]": "sel"}, "cols": ["以 i 结尾的段", "和", "说明"]}, "state": {"type": "kv", "rows": [["递增组", "1", "2"], ["递减组", "下一步才更新", "下一步才更新"]], "hi": [], "marks": {"递增组": "cur"}, "cols": ["组", "count（几段）", "sum（和加起来）"]}}}, {"line": 70, "say": "再看递减组：2 比前一个 3 小 1，<b>接上<\/b>，count = 2，sum = 3 + 2 × 2 = <b>7<\/b>。", "stats": {"answer": 20, "本轮贡献": "-", "已算的合法段": 6}, "views": {"nums": {"type": "array", "items": ["1", "2", "3", "2"], "hi": [], "marks": {"3": "cur", "2": "ok"}, "ptrs": {"i": 3}, "labels": ["开头", "差 +1", "差 +1", "差 -1"]}, "grp": {"type": "kv", "rows": [["递增 [2]", "2", "单元素，两组都有"], ["递减 [2]", "2", "单元素，两组都有"], ["递减 [3, 2]", "5", "接上来的"]], "hi": [], "marks": {"递增 [2]": "sel", "递减 [2]": "ok", "递减 [3, 2]": "ok"}, "cols": ["以 i 结尾的段", "和", "说明"]}, "state": {"type": "kv", "rows": [["递增组", "1", "2"], ["递减组", "2", "7"]], "hi": [], "marks": {"递减组": "cur"}, "cols": ["组", "count（几段）", "sum（和加起来）"]}}}, {"line": 74, "say": "这一轮的贡献 = inc_sum + dec_sum − value = 2 + 7 − 2 = <b>7<\/b>。为什么减 value：单元素 [2] 没有相邻差，「全是 +1」「全是 −1」都成立，两组各算了一次，可它是同一个子数组。长度 ≥ 2 的段差不可能既是 +1 又是 −1，不会重。answer：20 -> <b>27<\/b>。", "stats": {"answer": 27, "本轮贡献": 7, "已算的合法段": 8}, "views": {"nums": {"type": "array", "items": ["1", "2", "3", "2"], "hi": [], "marks": {"3": "cur", "2": "ok"}, "ptrs": {"i": 3}, "labels": ["开头", "差 +1", "差 +1", "差 -1"]}, "grp": {"type": "kv", "rows": [["递增 [2]", "2", "单元素，两组都有"], ["递减 [2]", "2", "单元素，两组都有"], ["递减 [3, 2]", "5", "接上来的"]], "hi": [], "marks": {"递增 [2]": "sel", "递减 [2]": "ok", "递减 [3, 2]": "ok"}, "cols": ["以 i 结尾的段", "和", "说明"]}, "state": {"type": "kv", "rows": [["递增组", "1", "2"], ["递减组", "2", "7"]], "hi": [], "marks": {}, "cols": ["组", "count（几段）", "sum（和加起来）"]}}}, {"line": 75, "say": "返回 <b>27<\/b>。[2, 3, 2] 没被算：它先 +1 后 −1，不在任何一组里。复杂度：每个位置只做常数次更新，<b>O(N)<\/b> 时间；只存两组的 count / sum 和 answer，<b>O(1)<\/b> 空间。暴力枚举左端点往右扩，全递增时是 O(N^2)，实跑 2e4 个递增数要 15 秒。", "stats": {"answer": 27, "本轮贡献": "-", "已算的合法段": 8}, "views": {"nums": {"type": "array", "items": ["1", "2", "3", "2"], "hi": [], "marks": {"3": "cur", "2": "ok"}, "ptrs": {"i": 3}, "labels": ["开头", "差 +1", "差 +1", "差 -1"]}, "grp": {"type": "kv", "rows": [["递增 [2]", "2", "单元素，两组都有"], ["递减 [2]", "2", "单元素，两组都有"], ["递减 [3, 2]", "5", "接上来的"]], "hi": [], "marks": {"递增 [2]": "sel", "递减 [2]": "ok", "递减 [3, 2]": "ok"}, "cols": ["以 i 结尾的段", "和", "说明"]}, "state": {"type": "kv", "rows": [["递增组", "1", "2"], ["递减组", "2", "7"]], "hi": [], "marks": {}, "cols": ["组", "count（几段）", "sum（和加起来）"]}}}]}, {"name": "追问 2：子序列版，按末尾值的字典", "intro": "nums = [1, 4, 2, 3]，可以跳着取，答案 31。", "panels": [{"id": "nums", "type": "array", "title": "nums（指针「当前」= 正在处理的元素）", "wide": true, "note": "黄 = 当前，紫 = 能被它接上的更早元素（值差 1），蓝 = 已经处理过。"}, {"id": "dic", "type": "kv", "title": "count_inc / sum_inc / count_dec / sum_dec（按末尾值）", "wide": true, "note": "每行一个末尾值 v。黄 = 这一步被读（接在它后面）或刚写进去的那一行。"}], "frames": [{"line": 110, "say": "子序列可以跳着取，「前一个」不再是 nums[i − 1]，而是<b>任何更早出现、值是 value − 1 的元素<\/b>。所以状态从「以前一个位置结尾」换成「<b>以某个值结尾<\/b>」：count_inc[v] = 以值 v 结尾的递增子序列有几条，sum_inc[v] = 它们的和加起来。递减同理看 value + 1。", "stats": {"answer": 0, "本轮新增贡献": "-", "字典里的键数": 0}, "views": {"nums": {"type": "array", "items": ["1", "4", "2", "3"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["下标 0", "下标 1", "下标 2", "下标 3"]}, "dic": {"type": "kv", "rows": [["-", "0", "0", "0", "0"]], "hi": [], "marks": {}, "cols": ["末尾值 v", "count_inc", "sum_inc", "count_dec", "sum_dec"]}}}, {"line": 125, "say": "来了 <b>1<\/b>。递增：没有以 0 结尾的，只有单元素 [1]，1 条，和 1。 递减：没有以 2 结尾的，只有 [1]，和 1。 和主解是同一个式子：旧和 + 旧个数 × 新值 + 新值。", "stats": {"answer": 0, "本轮新增贡献": "-", "字典里的键数": 0}, "views": {"nums": {"type": "array", "items": ["1", "4", "2", "3"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"当前": 0}, "labels": ["下标 0", "下标 1", "下标 2", "下标 3"]}, "dic": {"type": "kv", "rows": [["-", "0", "0", "0", "0"]], "hi": [], "marks": {}, "cols": ["末尾值 v", "count_inc", "sum_inc", "count_dec", "sum_dec"]}}}, {"line": 130, "say": "写进字典用的是<b>累加<\/b>（count_inc[1] 现在 1）：同一个值更早出现的那些子序列依然有效，以后还能被接上，覆盖就丢了（[1, 1, 2] 覆盖实跑得 7，应为 10）。 answer 只加<b>本轮新增<\/b>的：1 + 1 − 1 = <b>1<\/b>，减 value 的道理和主解一样。answer：0 -> <b>1<\/b>。", "stats": {"answer": 0, "本轮新增贡献": 1, "字典里的键数": 1}, "views": {"nums": {"type": "array", "items": ["1", "4", "2", "3"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"当前": 0}, "labels": ["下标 0", "下标 1", "下标 2", "下标 3"]}, "dic": {"type": "kv", "rows": [["1", "1", "1", "1", "1"]], "hi": [], "marks": {"1": "cur"}, "cols": ["末尾值 v", "count_inc", "sum_inc", "count_dec", "sum_dec"]}}}, {"line": 125, "say": "来了 <b>4<\/b>。递增：没有以 3 结尾的，只有单元素 [4]，1 条，和 4。 递减：没有以 5 结尾的，只有 [4]，和 4。 和主解是同一个式子：旧和 + 旧个数 × 新值 + 新值。", "stats": {"answer": 1, "本轮新增贡献": "-", "字典里的键数": 1}, "views": {"nums": {"type": "array", "items": ["1", "4", "2", "3"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {"当前": 1}, "labels": ["下标 0", "下标 1", "下标 2", "下标 3"]}, "dic": {"type": "kv", "rows": [["1", "1", "1", "1", "1"]], "hi": [], "marks": {}, "cols": ["末尾值 v", "count_inc", "sum_inc", "count_dec", "sum_dec"]}}}, {"line": 130, "say": "写进字典用的是<b>累加<\/b>（count_inc[4] 现在 1）：同一个值更早出现的那些子序列依然有效，以后还能被接上，覆盖就丢了（[1, 1, 2] 覆盖实跑得 7，应为 10）。 answer 只加<b>本轮新增<\/b>的：4 + 4 − 4 = <b>4<\/b>，减 value 的道理和主解一样。answer：1 -> <b>5<\/b>。", "stats": {"answer": 1, "本轮新增贡献": 4, "字典里的键数": 2}, "views": {"nums": {"type": "array", "items": ["1", "4", "2", "3"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {"当前": 1}, "labels": ["下标 0", "下标 1", "下标 2", "下标 3"]}, "dic": {"type": "kv", "rows": [["1", "1", "1", "1", "1"], ["4", "1", "4", "1", "4"]], "hi": [], "marks": {"4": "cur"}, "cols": ["末尾值 v", "count_inc", "sum_inc", "count_dec", "sum_dec"]}}}, {"line": 125, "say": "来了 <b>2<\/b>。递增：字典里有 1 条以 1 结尾的，每条接上 2，再加单元素 -> <b>2 条<\/b>，和 = 1 + 1 × 2 + 2 = <b>5<\/b>。 递减：没有以 3 结尾的，只有 [2]，和 2。 和主解是同一个式子：旧和 + 旧个数 × 新值 + 新值。", "stats": {"answer": 5, "本轮新增贡献": "-", "字典里的键数": 2}, "views": {"nums": {"type": "array", "items": ["1", "4", "2", "3"], "hi": [], "marks": {"0": "sel", "1": "done", "2": "cur"}, "ptrs": {"当前": 2}, "labels": ["下标 0", "下标 1", "下标 2", "下标 3"]}, "dic": {"type": "kv", "rows": [["1", "1", "1", "1", "1"], ["4", "1", "4", "1", "4"]], "hi": [], "marks": {"1": "cur"}, "cols": ["末尾值 v", "count_inc", "sum_inc", "count_dec", "sum_dec"]}}}, {"line": 130, "say": "写进字典用的是<b>累加<\/b>（count_inc[2] 现在 2）：同一个值更早出现的那些子序列依然有效，以后还能被接上，覆盖就丢了（[1, 1, 2] 覆盖实跑得 7，应为 10）。 answer 只加<b>本轮新增<\/b>的：5 + 2 − 2 = <b>5<\/b>，减 value 的道理和主解一样。answer：5 -> <b>10<\/b>。", "stats": {"answer": 5, "本轮新增贡献": 5, "字典里的键数": 3}, "views": {"nums": {"type": "array", "items": ["1", "4", "2", "3"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {"当前": 2}, "labels": ["下标 0", "下标 1", "下标 2", "下标 3"]}, "dic": {"type": "kv", "rows": [["1", "1", "1", "1", "1"], ["2", "2", "5", "1", "2"], ["4", "1", "4", "1", "4"]], "hi": [], "marks": {"2": "cur"}, "cols": ["末尾值 v", "count_inc", "sum_inc", "count_dec", "sum_dec"]}}}, {"line": 125, "say": "来了 <b>3<\/b>。递增：字典里有 2 条以 2 结尾的，每条接上 3，再加单元素 -> <b>3 条<\/b>，和 = 5 + 2 × 3 + 3 = <b>14<\/b>。 递减：有 1 条以 4 结尾的，接上 3 -> <b>2 条<\/b>，和 = 4 + 1 × 3 + 3 = <b>10<\/b>。 和主解是同一个式子：旧和 + 旧个数 × 新值 + 新值。", "stats": {"answer": 10, "本轮新增贡献": "-", "字典里的键数": 3}, "views": {"nums": {"type": "array", "items": ["1", "4", "2", "3"], "hi": [], "marks": {"0": "done", "1": "sel", "2": "sel", "3": "cur"}, "ptrs": {"当前": 3}, "labels": ["下标 0", "下标 1", "下标 2", "下标 3"]}, "dic": {"type": "kv", "rows": [["1", "1", "1", "1", "1"], ["2", "2", "5", "1", "2"], ["4", "1", "4", "1", "4"]], "hi": [], "marks": {"2": "cur"}, "cols": ["末尾值 v", "count_inc", "sum_inc", "count_dec", "sum_dec"]}}}, {"line": 130, "say": "写进字典用的是<b>累加<\/b>（count_inc[3] 现在 3）：同一个值更早出现的那些子序列依然有效，以后还能被接上，覆盖就丢了（[1, 1, 2] 覆盖实跑得 7，应为 10）。 answer 只加<b>本轮新增<\/b>的：14 + 10 − 3 = <b>21<\/b>，减 value 的道理和主解一样。answer：10 -> <b>31<\/b>。", "stats": {"answer": 10, "本轮新增贡献": 21, "字典里的键数": 4}, "views": {"nums": {"type": "array", "items": ["1", "4", "2", "3"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "cur"}, "ptrs": {"当前": 3}, "labels": ["下标 0", "下标 1", "下标 2", "下标 3"]}, "dic": {"type": "kv", "rows": [["1", "1", "1", "1", "1"], ["2", "2", "5", "1", "2"], ["3", "3", "14", "2", "10"], ["4", "1", "4", "1", "4"]], "hi": [], "marks": {"3": "cur"}, "cols": ["末尾值 v", "count_inc", "sum_inc", "count_dec", "sum_dec"]}}}, {"line": 131, "say": "返回 <b>31<\/b>：[1] [4] [2] [3] [1,2] [2,3] [4,3] [1,2,3]，1+4+2+3+3+5+7+6 = 31。复杂度：每个元素固定几次字典操作，期望 <b>O(N)<\/b> 时间；字典按不同的值存，<b>O(U)<\/b> 空间。暴力枚举子序列是 O(N * 2^N)。", "stats": {"answer": 31, "本轮新增贡献": "-", "字典里的键数": 4}, "views": {"nums": {"type": "array", "items": ["1", "4", "2", "3"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "cur"}, "ptrs": {"当前": 4}, "labels": ["下标 0", "下标 1", "下标 2", "下标 3"]}, "dic": {"type": "kv", "rows": [["1", "1", "1", "1", "1"], ["2", "2", "5", "1", "2"], ["3", "3", "14", "2", "10"], ["4", "1", "4", "1", "4"]], "hi": [], "marks": {}, "cols": ["末尾值 v", "count_inc", "sum_inc", "count_dec", "sum_dec"]}}}]}], "why": {"title": "为什么记「几段」和「和加起来」，而且两组分开", "nav": "为什么这样做", "intro": ["以 i 结尾的合法段，全是从以 i − 1 结尾的合法段接一个数得来的（再加单元素）。所以不用一段段存，记两个数就够。", "关键一句：<b>接上一个 value，每一段都多一个 value，再多一个新段 [value]，一共多「新个数 × value」<\/b>。方向会中途换，所以一路 +1 和一路 −1 必须分开记。"], "boxes": [{"win": true, "tag": "主解：两组，各记 count 和 sum", "title": "一个乘法顶一整组", "items": ["接上：count + 1，sum + 新 count × value。新 count 里包含新单元素那一份。", "断了：count = 1，sum = value，只剩单元素。", "每轮贡献 inc_sum + dec_sum − value：单元素两组都算了，减一次。", "每个位置常数次操作，O(N) 时间，O(1) 空间。"]}, {"win": false, "tag": "错：只记一组「差的绝对值是 1」", "title": "方向中途换了也接上", "items": ["[3, 4, 3] 会把 [3, 4, 3] 当合法段，实跑得 <b>34<\/b>（应为 24）。", "[1, 2, 3, 2] 实跑得 <b>42<\/b>（应为 27），[2, 3, 2]、[1, 2, 3, 2] 都被错算进去。", "一换方向，原来那一组必须重置，所以两个方向各自一组。"]}, {"win": false, "tag": "错：先乘再加个数", "title": "漏了新单元素", "items": ["sum + count × value 写在 count + 1 前面，乘的是旧个数，只算了「每段接一个 value」。", "[1, 2, 3] 实跑得 <b>13<\/b>（应为 20）。", "只加一个 value 不乘个数更糟：[1, 2, 3] 得 <b>10<\/b>。"]}, {"win": false, "tag": "慢：暴力枚举左端点往右扩", "title": "长递增段上平方级", "items": ["随机数据合法段很短，实跑 1e5 个随机数 0.015 秒，看不出问题。", "全递增时每个左端点扩到底：实跑 2e4 个递增数 <b>15.2 秒<\/b>，主解 1e5 个 0.016 秒。"]}]}, "scale": {"title": "规模一变，谁先扛不住", "intro": ["滑块调长度 N 和不同值个数 U。条长是按复杂度估的基本操作数，每组按最大的那条画满。暴力按最坏（全递增）估。"], "params": [{"id": "N", "label": "长度 N", "min": 1, "max": 5, "val": 5, "log": true}, {"id": "U", "label": "不同值个数 U", "min": 0, "max": 5, "val": 5, "log": true}], "groups": [{"title": "时间", "unit": " 次", "rows": [["主解 O(N)", "N", "g"], ["追问 2 字典 DP 期望 O(N)", "3*N", ""], ["暴力最坏 O(N^2)", "N*(N+1)/2", "c"]]}, {"title": "额外内存", "unit": " 个", "rows": [["主解：两组 count / sum + answer", "5", "g"], ["暴力：当前和 + 方向 + 答案", "3", "c"], ["追问 2：4 个字典，键数 <= min(N, U)", "4*Math.min(N, U)", ""]]}], "note": "暴力的 N(N+1)/2 是全递增时被扩到的段数；随机数据时合法段很短，暴力接近线性（实跑 1e5 个随机数 0.015 秒），但面试要按最坏说。实跑 1e5 个递增数：主解 0.016 秒，子序列版 0.052 秒。"}, "ops": {"title": "每个操作到底花多少", "intro": ["主解只有四种动作：判方向、接上、重置、累加。追问 2 把「看前一个位置」换成「查字典里末尾值 v ± 1」。"], "cols": ["操作", "代码", "做了什么", "代价", "动画里在哪"], "code_col": 1, "cost_col": 3, "rows": [["判方向", "value - nums[i - 1] == 1", "只看和前一个数的差，决定接上还是重置", "O(1)，每个位置两次（+1、−1）", "场景 1 nums 上面的小字"], ["接上", "inc_count += 1; inc_sum = (inc_sum + inc_count * value) % MOD", "整组每段都接一个 value，再加新单元素", "O(1)，不用一段段改", "场景 1 紫色范围变长"], ["重置", "inc_count = 1; inc_sum = value % MOD", "旧段全部作废，只剩单元素", "O(1)", "场景 1 i = 3 时递增组只剩 [2]"], ["累加贡献", "answer = (answer + inc_sum + dec_sum - value) % MOD", "两组相加，减掉算了两次的单元素", "O(1)", "场景 1 每轮最后一帧"], ["查字典（追问 2）", "count_inc.get(value - 1, 0)", "找所有以 value − 1 结尾的子序列", "期望 O(1)", "场景 2 紫色的更早元素"], ["累加写回（追问 2）", "count_inc[value] = (count_inc.get(value, 0) + new_inc_count) % MOD", "同值的旧子序列保留，新的加进去", "期望 O(1)；键数 <= U", "场景 2 字典表变化"]]}, "cmp_note": "N 是长度，U 是不同值个数。面试先说暴力 O(N^2)，在长递增段上会超时；再说按右端点分组，以 i 结尾的段只能从 i − 1 接上来，记个数和总和就够，O(N) 时间 O(1) 空间；改成子序列就把「前一个位置」换成「末尾值 v − 1」的字典。", "extra": [{"id": "proof", "title": "为什么答案一定对（不变量）", "nav": "为什么一定对", "html": "<ol><li><b>不变量<\/b>：处理完下标 i 后，inc_count = 以 i 结尾的一路 +1 的段数（当前 +1 段的长度），inc_sum = 这些段的元素和加起来；dec 同理；answer = 右端点 &lt;= i 的所有合法段的值之和（取模）。<\/li><li><b>保持<\/b>：nums[i] − nums[i−1] == 1 时，以 i 结尾的递增段 = 以 i − 1 结尾的每个递增段接上 nums[i]（共 inc_count 段，每段和多 nums[i]）+ [nums[i]] 自己，所以新 count = 旧 + 1，新 sum = 旧 sum + 新 count × nums[i]。否则只剩 [nums[i]]。递减对称。<\/li><li><b>不漏<\/b>：每个合法段有唯一右端点 i，且一路 +1 或一路 −1，必在 i 的某一组里。<\/li><li><b>不重<\/b>：长度 &gt;= 2 的段相邻差不能同时是 +1 和 −1；两组只在 [nums[i]] 重叠，贡献里减一次 value。<\/li><li><b>结束<\/b>：扫完最后一个位置，answer 就是所有合法段的值之和。<\/li><li><b>追问 2<\/b>：处理完前 k 个元素后，count_inc[v] = 只用这 k 个元素、以值 v 结尾的递增子序列条数，sum_inc[v] 是它们的和；新元素只能接在末尾值 v − 1 的后面，同值的旧子序列仍然有效，所以累加不覆盖；answer 只加本轮新增的。<\/li><\/ol>"}, {"id": "trace", "title": "一步步的状态（[1, 2, 3, 2] 实跑）", "nav": "状态表", "html": "<div style=\"overflow-x:auto\"><table class=\"kv\"><tr><th>i<\/th><th>value<\/th><th>差<\/th><th>inc_count / inc_sum<\/th><th>dec_count / dec_sum<\/th><th>贡献<\/th><th>answer<\/th><\/tr><tr><td>0<\/td><td>1<\/td><td>-<\/td><td>1 / 1<\/td><td>1 / 1<\/td><td>1<\/td><td>1<\/td><\/tr><tr><td>1<\/td><td>2<\/td><td>+1<\/td><td>2 / 5<\/td><td>1 / 2<\/td><td>5<\/td><td>6<\/td><\/tr><tr><td>2<\/td><td>3<\/td><td>+1<\/td><td>3 / 14<\/td><td>1 / 3<\/td><td>14<\/td><td>20<\/td><\/tr><tr><td>3<\/td><td>2<\/td><td>−1<\/td><td>1 / 2（重置）<\/td><td>2 / 7<\/td><td>7<\/td><td><b>27<\/b><\/td><\/tr><\/table><\/div><p>i = 2 时 sum 从 5 到 14：旧的 [2]、[1, 2] 各接一个 3（+ 2 × 3），再加 [3]（+ 3），合起来 5 + 3 × 3。<\/p>"}, {"id": "bugs", "title": "易错现场（都是把 sol 改坏一处实跑的）", "nav": "易错现场", "html": "<ul><li><b>忘了减 value<\/b>：[1, 2, 3] 得 <b>26<\/b>（应为 20）；[5] 得 10。<\/li><li><b>先乘后加个数<\/b>：[1, 2, 3] 得 <b>13<\/b>。<\/li><li><b>只加 value 不乘个数<\/b>：[1, 2, 3] 得 <b>10<\/b>。<\/li><li><b>重置成 0 而不是 1 / value<\/b>：[1, 2, 3] 得 10；[7, 6, 1, 2] 得 <b>15<\/b>（应为 32）。<\/li><li><b>只记一组「绝对值是 1」<\/b>：[3, 4, 3] 得 <b>34<\/b>（应为 24）；暴力漏写方向检查同样 34。<\/li><li><b>追问 2 覆盖而不是累加<\/b>：[1, 1, 2] 得 <b>7<\/b>（应为 10）。<\/li><li><b>追问 1 忘了减 1<\/b>：\"abc\" 得 <b>9<\/b>（应为 6）。<\/li><\/ul>"}], "uml": [{"title": "主解流程", "src": "flowchart TD\n  A[i 从 0 扫到 n-1] --> B{value 减 前一个 == 1}\n  B -- 是 --> C[inc_count 加 1 并且 inc_sum 加 inc_count 乘 value]\n  B -- 否 --> D[inc_count = 1 并且 inc_sum = value]\n  C --> E{value 减 前一个 == -1}\n  D --> E\n  E -- 是 --> F[dec_count 加 1 并且 dec_sum 加 dec_count 乘 value]\n  E -- 否 --> G[dec_count = 1 并且 dec_sum = value]\n  F --> H[answer 加 inc_sum 加 dec_sum 减 value]\n  G --> H\n  H --> A\n  A -- 扫完 --> R[返回 answer]"}, {"title": "类图：四个函数和它们的状态", "src": "classDiagram\n  class ConsecSumModule {\n    +brute_consecutive_sum(nums) int\n    +consecutive_subarray_sum(nums) int\n    +count_consecutive_substrings(s) int\n    +consecutive_subsequence_sum(nums) int\n  }\n  class ScanState {\n    +inc_count int\n    +inc_sum int\n    +dec_count int\n    +dec_sum int\n    +answer int\n  }\n  class ValueDP {\n    +count_inc dict\n    +sum_inc dict\n    +count_dec dict\n    +sum_dec dict\n  }\n  ConsecSumModule ..> ScanState : 主解 和 追问 1 只留 count\n  ConsecSumModule ..> ValueDP : 追问 2 按末尾值"}], "understand": {"plain": ["给你一串整数 <b>nums<\/b>。一段挨着的子数组叫<b>连续的<\/b>：相邻差<b>全是 +1<\/b>，或者<b>全是 −1<\/b>；单个数也算。", "一段的<b>值<\/b>是它的元素和。要你求：所有连续子数组的值加起来是多少，对 1e9 + 7 取模。", "注意：原帖只说「字符串的找序列问题，查了是力扣 3284」，没有题面；这里的定义按 LC 3284 整理。"], "examples": [{"name": "样例 1", "input": {"nums": {"type": "array", "items": ["1", "2", "3"], "hi": [], "marks": {}, "ptrs": {}}}, "output": {"所有连续子数组的值之和": {"type": "array", "items": ["20"], "hi": [], "marks": {"0": "ok"}, "ptrs": {}}}, "why": "6 段全都合法：1 + 2 + 3 + (1+2) + (2+3) + (1+2+3) = <b>20<\/b>。"}, {"name": "样例 3（有不合法的段）", "input": {"nums": {"type": "array", "items": ["7", "6", "1", "2"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["开头", "差 -1", "差 -5", "差 +1"]}}, "output": {"所有连续子数组的值之和": {"type": "array", "items": ["32"], "hi": [], "marks": {"0": "ok"}, "ptrs": {}}}, "why": "单个数 7、6、1、2；[7, 6] 差 −1 合法，和 13；[6, 1] 差 −5 不合法；[1, 2] 合法，和 3；更长的都包含 [6, 1]。7+6+1+2+13+3 = <b>32<\/b>。"}], "rules": [{"rule": "方向不能中途换。", "eg": "nums = [3, 4, 3] -> 24：[3, 4]、[4, 3] 算，[3, 4, 3] 不算。"}, {"rule": "差 0 不算连续。", "eg": "nums = [5, 5] -> 10，只有两个单个数。"}, {"rule": "单个数只算一次（不是两组各一次）。", "eg": "nums = [9] -> 9，不是 18。"}, {"rule": "一路往下也算。", "eg": "nums = [3, 2, 1] -> 20，和 [1, 2, 3] 对称。"}], "idea": {"signals": ["「所有子数组的某个量之和」：子数组有 n(n+1)/2 个，n = 1e5 时约 5e9 个，不能一个个列 -> 按右端点分组，以 i 结尾的一组一起算。", "「相邻差全是 +1 / 全是 −1」：合不合法只看相邻两项 -> 以 i − 1 结尾的段能不能延长到 i，只看一个差，这是从 i − 1 推到 i 的扫描 DP 信号。", "n 到 1e5：暴力在长递增段上是平方级，实跑 2e4 个递增数要 15 秒。"], "derive": ["手算时按长度列段；换成<b>按右端点列<\/b>：右端点是 3 的组是 [3]、[2, 3]、[1, 2, 3]。", "右端点从 2 挪到 3：上一组 [2]、[1, 2] 每段往右接一个 3，再加新段 [3]。", "所以每组只记两个数：几段（count）、和加起来（sum）。新 sum = 旧 sum + 新 count × 3。", "一路 −1 的段同样一套，单独记；单个数在两组都算了，减一次。"], "why": ["<b>不漏<\/b>：每个合法段有唯一的右端点 i，又一定是一路 +1 或一路 −1，所以落在 i 的某一组里。", "<b>不重<\/b>：长度 ≥ 2 的段差不可能既是 +1 又是 −1；两组只在单个数上重叠，减一次 value 正好。", "<b>递推对<\/b>：以 i 结尾的递增段 = 以 i − 1 结尾的每个递增段接上 nums[i]，再加 [nums[i]]；差不是 +1 就只剩 [nums[i]]。"], "not": ["「差的绝对值是 1 就接上，只记一组」：方向会中途换。[3, 4, 3] 实跑得 34（应为 24）。", "「枚举左端点往右扩」：对，但全递增时是平方级，2e4 个递增数实跑 15.2 秒。"]}, "ask": ["输入是整数数组还是字符串？（作者口述是字符串，3284 是数组；字符串版见追问 1）", "子数组还是子序列？（主解子数组；子序列是 LC 3299，见追问 2）", "单个数算不算、算几次？（算，一次）", "要不要取模、范围多大？（1e9 + 7；n 和值都到 1e5）"], "card": "<p><b>题目<\/b>：相邻差全是 +1 或全是 −1 的子数组叫连续的（单个数也算），值 = 元素和。<\/p><p><b>求<\/b>：所有连续子数组的值之和，mod 1e9 + 7。<\/p><p><b>样例 1<\/b>：nums = [1, 2, 3] -> <b>20<\/b>。<\/p><p>左边先像人一样手算一遍，不看代码。<\/p>"}, "code": "# ===== 题目理解 =====\n# 求所有连续子数组的元素和，再把这些和相加，对 MOD 取模。\n# 连续要求相邻差始终为 +1，或始终为 -1，不能中途换方向。\n# 假设：主问题输入整数数组，取挨着的子数组；单元素算一次，结果取模。\n# 字符串和可跳跃的子序列分别放在两个练习追问中。\n# ===== 样例答案 =====\n# [1, 2, 3] -> 20；[1, 3, 5, 7] -> 16；[7, 6, 1, 2] -> 32。\n# 第一例：1 + 2 + 3 + (1+2) + (2+3) + (1+2+3) = 20。\n# ===== 核心思路（分步骤）=====\n# 1. 按右端点分类，维护递增、递减两类子数组的个数与元素和总和。\n# 2. 当前差为 +1 时，所有旧递增子数组都能接上新值，并新增单元素。\n#    新个数 = 旧个数 + 1；新总和 = 旧总和 + 新个数 * 新值。\n#    乘数包含新增单元素，因此既计入每个旧数组追加的值，也计入新单元素。\n#    差不为 +1 就重置；递减类用 -1 做同样处理。\n# 3. 每个右端点贡献 inc_sum + dec_sum - value。\n#    长度至少为 2 时，相邻差不可能同时为 +1 和 -1；两类只重叠单元素，减一次。\n# ===== 代码结构 =====\n# - brute_consecutive_sum(nums)：枚举子数组，作为对拍基准。\n# - consecutive_subarray_sum(nums)：扫描维护两种方向的状态。\n# - count_consecutive_substrings(s)：字符串追问，只维护个数。\n# - consecutive_subsequence_sum(nums)：子序列追问，按末尾值存储状态。\n# - main：初始化样例，运行边界测试和小规模随机暴力对拍；本题无需建图。\n# ===== 复杂度 =====\n# N 是输入长度，U 是不同整数的数量。\n# 暴力：时间 O(N^2)，因为枚举左右端点；空间 O(1)，因为只保存当前和与方向。\n# 主解：时间 O(N)，因为每项只更新固定数量状态；空间 O(1)，因为只保存计数与和。\n# 对比：暴力 O(N^2) vs 主解 O(N)，主解复用上一个右端点的结果。\n# ===== 解法对比 =====\n# - 暴力：时间 O(N^2)，空间 O(1) | 优势：直观便于对拍 | 劣势：长连续段慢 | 选用：小输入验证。\n# - 扫描 DP：时间 O(N)，空间 O(1) | 优势：单遍且无需修改输入 | 劣势：需解释去重 | 选用：正式主解。\n\nMOD = 10**9 + 7\n\n\n# 暴力：输入整数列表 nums，返回连续子数组的值之和（取模）。\ndef brute_consecutive_sum(nums: list[int]) -> int:\n    answer = 0  # 答案 answer，累计合法子数组的值\n    for left in range(len(nums)):\n        current_sum = nums[left]  # 当前子数组和 current subarray sum\n        direction = 0  # 方向 direction，0 表示尚未确定\n        answer = (answer + current_sum) % MOD\n        for right in range(left + 1, len(nums)):\n            difference = nums[right] - nums[right - 1]  # 相邻差 adjacent difference\n            if difference not in (-1, 1):\n                break\n            if direction != 0 and difference != direction:\n                break\n            direction = difference\n            current_sum += nums[right]\n            answer = (answer + current_sum) % MOD\n    return answer\n\n\n# 主解：输入整数列表 nums，返回连续子数组的值之和（取模），不修改输入。\ndef consecutive_subarray_sum(nums: list[int]) -> int:\n    inc_count = 0  # 递增个数 increasing count，以当前项结尾\n    dec_count = 0  # 递减个数 decreasing count，以当前项结尾\n    inc_sum = 0  # 递增总和 increasing sum，所有递增子数组的元素和之和\n    dec_sum = 0  # 递减总和 decreasing sum\n    answer = 0  # 累计答案 accumulated answer\n    for i, value in enumerate(nums):  # 当前值 current value，右端点 right endpoint i\n        if i > 0 and value - nums[i - 1] == 1:\n            inc_count += 1\n            inc_sum = (inc_sum + inc_count * value) % MOD\n        else:\n            inc_count = 1\n            inc_sum = value % MOD\n        if i > 0 and value - nums[i - 1] == -1:\n            dec_count += 1\n            dec_sum = (dec_sum + dec_count * value) % MOD\n        else:\n            dec_count = 1\n            dec_sum = value % MOD\n        answer = (answer + inc_sum + dec_sum - value) % MOD\n    return answer\n\n\n# ===== Follow-up 1：字符串版，统计连续子串个数 =====\n# 复杂度：时间 O(N)，因为逐字符更新两种计数；空间 O(1)，因为只存固定数量计数。\n# 对比：枚举并增量检查子串需 O(N^2) 时间，扫描复用前一位置的计数。\n# 字符串接口：输入小写字符串 s，返回个数，不取模。\n# 🔴 改动1：输入换成字符串，返回含义换成个数，故不再保存元素和。\ndef count_consecutive_substrings(s: str) -> int:\n    inc_count = 0  # 递增子串数 increasing substring count\n    dec_count = 0  # 递减子串数 decreasing substring count\n    answer = 0  # 总个数 total count\n    for i, character in enumerate(s):  # 当前字符 current character\n        # 🔴 改动2：字符用 ord 转成字母表位置，判断相邻差。\n        if i > 0 and ord(character) - ord(s[i - 1]) == 1:\n            inc_count += 1\n        else:\n            inc_count = 1\n        # 🔴 改动3：递减方向也改为比较字符编码差。\n        if i > 0 and ord(character) - ord(s[i - 1]) == -1:\n            dec_count += 1\n        else:\n            dec_count = 1\n        # 🔴 改动4：累加个数并减去重复的单字符，不取模。\n        answer += inc_count + dec_count - 1\n    return answer\n\n\n# ===== Follow-up 2：子序列版，允许跳过元素 =====\n# 复杂度：期望时间 O(N)，因为每项做固定次字典操作；空间 O(U)，因为按不同末尾值存状态。\n# 对比：暴力枚举子序列需 O(N * 2^N) 时间，按值 DP 合并具有相同末尾值的状态。\n# 单元素两边重复的原因与主解相同；相同值的不同下标分别累计，不能覆盖旧状态。\n# 子序列接口：输入整数列表 nums，返回连续子序列的值之和（取模）。\n# 🔴 改动1：允许跳跃，需要按末尾值保存所有历史状态，而非只看前一个位置。\ndef consecutive_subsequence_sum(nums: list[int]) -> int:\n    count_inc = {}  # 递增个数字典 increasing counts，末尾值 -> 个数\n    sum_inc = {}  # 递增总和字典 increasing sums，末尾值 -> 元素和之和\n    count_dec = {}  # 递减个数字典 decreasing counts\n    sum_dec = {}  # 递减总和字典 decreasing sums\n    answer = 0  # 累计答案 accumulated answer\n    for value in nums:  # 当前元素 current value\n        # 🔴 改动2：新递增序列来自所有末尾为 value-1 的序列，再加入当前单元素。\n        previous_inc_count = count_inc.get(value - 1, 0)  # 可扩展个数 extendable count\n        new_inc_count = (previous_inc_count + 1) % MOD  # 新增个数 new count\n        new_inc_sum = (sum_inc.get(value - 1, 0) + previous_inc_count * value + value) % MOD\n        # 🔴 改动3：新递减序列接在所有末尾为 value+1 的历史序列之后。\n        previous_dec_count = count_dec.get(value + 1, 0)  # 可扩展个数 extendable count\n        new_dec_count = (previous_dec_count + 1) % MOD  # 新增个数 new count\n        new_dec_sum = (sum_dec.get(value + 1, 0) + previous_dec_count * value + value) % MOD\n        # 🔴 改动4：同值历史序列依然有效，累加新状态以保留下标不同的选择。\n        count_inc[value] = (count_inc.get(value, 0) + new_inc_count) % MOD\n        sum_inc[value] = (sum_inc.get(value, 0) + new_inc_sum) % MOD\n        count_dec[value] = (count_dec.get(value, 0) + new_dec_count) % MOD\n        sum_dec[value] = (sum_dec.get(value, 0) + new_dec_sum) % MOD\n        # 🔴 改动5：只累加本轮新增序列的贡献，减去重复单元素。\n        answer = (answer + new_inc_sum + new_dec_sum - value) % MOD\n    return answer\n\n\n# 常见追问：不取模时，所有子数组的长度总和为 O(N^3)，以最大绝对值 V\n# 给出宽松上界 O(N^3 * V)；Python 整数不会溢出，固定宽度整数应按题意及时取模。\n# 若只求最长连续子数组，扫描中记录 inc_count 和 dec_count 的最大值即可。\n\n\nif __name__ == '__main__':\n    import random\n\n    # 初始化输入 init input\n    nums = [1, 2, 3]  # 样例数组 example array\n    # 测试用例 test cases\n    assert consecutive_subarray_sum(nums) == 20\n    assert nums == [1, 2, 3]\n    assert consecutive_subarray_sum([1, 3, 5, 7]) == 16\n    assert consecutive_subarray_sum([7, 6, 1, 2]) == 32\n    assert consecutive_subarray_sum([3, 4, 3]) == 24\n    assert consecutive_subarray_sum([5, 5]) == 10\n    assert consecutive_subarray_sum([9]) == 9\n    assert consecutive_subarray_sum([]) == 0\n    for text, expected in [('abc', 6), ('abd', 4), ('aba', 5), ('zyx', 6), ('aa', 2), ('', 0)]:\n        assert count_consecutive_substrings(text) == expected\n    assert consecutive_subsequence_sum([1, 2]) == 6\n    assert consecutive_subsequence_sum([1, 4, 2, 3]) == 31\n    assert consecutive_subsequence_sum([1, 1, 2]) == 10\n\n    generator = random.Random(3284)  # 固定随机源 reproducible random generator\n    for _ in range(300):\n        values = [generator.randint(1, 5) for _ in range(generator.randint(0, 9))]\n        assert consecutive_subarray_sum(values) == brute_consecutive_sum(values)\n        substring_count = 0  # 暴力子串数量 brute substring count\n        text = ''.join(chr(97 + value) for value in values)\n        for left in range(len(text)):\n            for right in range(left + 1, len(text) + 1):\n                differences = [ord(text[i]) - ord(text[i - 1]) for i in range(left + 1, right)]\n                if all(step == 1 for step in differences) or all(step == -1 for step in differences):\n                    substring_count += 1\n        assert count_consecutive_substrings(text) == substring_count\n        subsequence_total = 0  # 暴力子序列总和 brute subsequence total\n        for mask in range(1, 1 << len(values)):\n            sequence = [value for i, value in enumerate(values) if mask & (1 << i)]\n            differences = [sequence[i] - sequence[i - 1] for i in range(1, len(sequence))]\n            if all(step == 1 for step in differences) or all(step == -1 for step in differences):\n                subsequence_total += sum(sequence)\n        assert consecutive_subsequence_sum(values) == subsequence_total % MOD\n\n    values = list(range(1, 100001))  # 大规模递增输入 large increasing input\n    expected = sum(value * (i + 1) * (len(values) - i) for i, value in enumerate(values)) % MOD\n    assert consecutive_subarray_sum(values) == expected\n    assert consecutive_subsequence_sum(values) == expected\n    print('ok')\n"};
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const SRC = D.code, LINES = SRC.split('\n');
+const HLL = pyHL(SRC);
+const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { RED.add(i); if (/^\s*#/.test(l) && i + 1 < LINES.length && LINES[i + 1].trim()) RED.add(i + 1); } });
+
+/* ---------- 静态部分 ---------- */
+$('lead').innerHTML = D.lead;
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+$('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
+$('whyT').textContent = D.why.title;
+$('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('whyB').innerHTML = D.why.boxes.map(b => '<div class="box ' + (b.win ? 'win' : 'lose') + '"><span class="tag">' + esc(b.tag) + '</span><h3>' + b.title + '</h3><ol>' + b.items.map(x => '<li>' + x + '</li>').join('') + '</ol></div>').join('');
+
+/* 规模滑块：rows 的 expr 是参数的 JS 表达式 */
+const S = D.scale;
+$('scT').textContent = S.title;
+$('scI').innerHTML = (S.intro || []).map(p => '<p>' + p + '</p>').join('');
+const fmt = n => n >= 1e12 ? (n / 1e12).toFixed(1) + ' 万亿' : n >= 1e8 ? (n / 1e8).toFixed(1) + ' 亿' : n >= 1e4 ? (n / 1e4).toFixed(1) + ' 万' : (Math.round(n * 10) / 10).toString();
+$('scS').innerHTML = S.params.map(p => '<div class="sl"><label for="sp_' + p.id + '">' + esc(p.label) + '</label><input id="sp_' + p.id + '" type="range" min="' + p.min + '" max="' + p.max + '" step="' + (p.step || (p.log ? 0.1 : 1)) + '" value="' + p.val + '"><span class="big" id="spv_' + p.id + '"></span></div>').join('');
+const exprs = S.groups.map(g => g.rows.map(r => new Function(...S.params.map(p => p.id), 'const lg=x=>Math.max(1,Math.log2(Math.max(1,x)));return (' + r[1] + ');')));
+function scaleDraw() {
+  const vals = S.params.map(p => { const raw = +$('sp_' + p.id).value; let v = p.log ? Math.round(10 ** raw) : raw; if (p.min_of) v = Math.min(v, vals_tmp[p.min_of] ?? v); vals_tmp[p.id] = v; return v; });
+  S.params.forEach((p, i) => $('spv_' + p.id).textContent = fmt(vals[i]));
+  $('scB').innerHTML = S.groups.map((g, gi) => {
+    const v = g.rows.map((r, ri) => Math.max(0, exprs[gi][ri](...vals))); const mx = Math.max(...v, 1e-9);
+    return '<div class="bars"><h3>' + esc(g.title) + '</h3>' + g.rows.map((r, ri) => '<div class="row"><span>' + esc(r[0]) + '</span><div class="bar ' + (r[2] || '') + '" style="width:' + Math.max(1.5, v[ri] / mx * 100) + '%"></div><span class="v">' + fmt(v[ri]) + esc(g.unit || '') + '</span></div>').join('') + '</div>';
+  }).join('');
+}
+const vals_tmp = {};
+S.params.forEach(p => $('sp_' + p.id).oninput = scaleDraw); scaleDraw();
+$('scN').textContent = S.note || '';
+
+$('opT').textContent = D.ops.title;
+$('opI').innerHTML = (D.ops.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('opH').innerHTML = '<tr>' + D.ops.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>';
+$('opR').innerHTML = D.ops.rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + c + '</b>' : D.ops.code_col === i ? '<code>' + esc(c) + '</code>' : D.ops.cost_col === i ? '<span class="big">' + c + '</span>' : c) + '</td>').join('') + '</tr>').join('');
+
+/* 解法对比：解析代码里的「===== 解法对比 =====」注释 */
+{
+  const a = LINES.findIndex(l => /^# =+ 解法对比/.test(l)); const out = [];
+  if (a >= 0) {
+    let cur = null;
+    for (let i = a + 1; i < LINES.length && LINES[i].startsWith('#') && !/^# =+/.test(LINES[i]); i++) {
+      const l = LINES[i].replace(/^#\s?/, '');
+      if (/^- /.test(l)) { cur = l.slice(2); out.push(cur); } else if (cur !== null) out[out.length - 1] += ' ' + l.trim();
+    }
+  }
+  const KW = /(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/g;
+  let prevTS = null;
+  const rows = out.map(t => {
+    const ci = t.search(/[：:]/); const name = ci >= 0 ? t.slice(0, ci) : t; const body = ci >= 0 ? t.slice(ci + 1) : '';
+    const fk = body.search(/(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/);
+    const head = (fk >= 0 ? body.slice(0, fk) : body).replace(/[|；;。，,\s]+$/, '');
+    const parts = {}; let m; const re = new RegExp(KW.source, 'g'); const idx = [];
+    while ((m = re.exec(body))) idx.push([m.index, m[1], m.index + m[0].length]);
+    idx.forEach(([i, k, j], n) => { const v = body.slice(j, n + 1 < idx.length ? idx[n + 1][0] : body.length).replace(/[|；;。，,\s]+$/, '').trim(); const key = k === '优势' ? 'a' : k === '劣势' ? 'd' : 'w'; parts[key] = parts[key] ? parts[key] + '；' + v : v; });
+    const spm = head.match(/(额外|辅助)?空间/); const sp = spm ? spm.index : -1;   // 「额外空间」整个算空间列的标签，别把「额外」留在时间列
+    let tm = (sp >= 0 ? head.slice(0, sp) : head).replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim();
+    let spc = sp >= 0 ? head.slice(sp + spm[0].length).replace(/^[\s：:]+/, '').trim() : '';
+    const both = head.match(/时间\s*[\/、和]\s*空间(?:均为|都是|均)?\s*(O\([^)]*\))/);   // 「初始化时间/空间 O(S)，抽样 O(1)」：两列共用 O(S)
+    if (both) { tm = head.replace(both[0], " " + both[1]).replace(/\s+/g, " ").replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim(); spc = both[1]; }
+    if (/^\s*(同样|相同)\s*(时间|复杂度)\s*[、和\/]?\s*(空间)?\s*$/.test(head) && prevTS) { tm = prevTS[0]; spc = prevTS[1]; }   // 「同样时间、空间」：沿用上一行的两列，别把「同样时间、」留在时间列、空间列空着
+    prevTS = [tm, spc];
+    if (!parts.w && parts.d) { let k = parts.d.search(/\s*\|\s*/); if (k < 0) k = parts.d.search(/[；;，,]\s*(?=适合|适用|选用)/); if (k >= 0) { parts.w = parts.d.slice(k).replace(/^[\s|；;，,]+/, ''); parts.d = parts.d.slice(0, k).trim(); } }
+    if (!parts.w && parts.a) { const k = parts.a.search(/[；;]\s*(?=适合|适用)/); if (k >= 0) { parts.w = parts.a.slice(k + 1).trim(); parts.a = parts.a.slice(0, k).trim(); } }
+    parts.w = (parts.w || '').replace(/^(适合|适用|选用)(?:于|在)?[：:]?\s*/, '')   // 「适用于…」要连「于」一起去掉.replace(/[|。\s]+$/, '');
+    return [name, tm, spc, parts.a || '', parts.d || '', parts.w || ''];
+  });
+  $('cmpR').innerHTML = rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + esc(c) + '</b>' : i < 3 ? '<span class="big">' + esc(c) + '</span>' : esc(c)) + '</td>').join('') + '</tr>').join('');
+  $('cmpN').innerHTML = D.cmp_note || '';
+}
+
+$('extra').innerHTML = (D.extra || []).map((x, i) => '<section class="band" id="' + x.id + '"' + (i % 2 ? '' : ' style="background:var(--skyp)"') + '><div class="wrap"><h2>' + esc(x.title) + '</h2><div class="extra">' + x.html + '</div></div></section>').join('');
+$('umlB').innerHTML = D.uml.map((u, i) => '<div><h3>' + esc(u.title) + '</h3><div class="mermaid" id="m' + i + '">' + esc(u.src) + '</div></div>').join('');
+$('full').innerHTML = HLL.map((h, i) => RED.has(i) ? '<span class="red">' + h + '\n</span>' : h + '\n').join('');
+const copyTo = (id, text, label) => { $(id).onclick = async () => { try { await navigator.clipboard.writeText(text); $(id).textContent = '已复制'; setTimeout(() => $(id).textContent = label, 1500); } catch (e) { $(id).textContent = '复制失败，请手动选中'; } }; };
+copyTo('copy', SRC, '复制代码'); copyTo('copymd', '```python\n' + SRC + '\n```\n', '复制 Markdown');
+
+/* ---------- 代码面板：显示当前行所在的顶层函数/类 ---------- */
+const blocks = [];
+for (let i = 0; i < LINES.length; i++) {
+  if (/^(def |class |async def |@)/.test(LINES[i]) && !(i > 0 && /^@/.test(LINES[i - 1]))) {
+    let j = i + 1; while (j < LINES.length && (LINES[j] === '' || /^\s/.test(LINES[j]) || /^@/.test(LINES[j - 1]) && /^(def|class)/.test(LINES[j]))) j++;
+    while (j > i + 1 && LINES[j - 1] === '') j--;
+    blocks.push([i, j]);
+  }
+}
+let shown = null;
+function showCode(line) {
+  const idx = line - 1; let b = blocks.find(([s, e]) => idx >= s && idx < e);
+  if (!b) b = [Math.max(0, idx - 12), Math.min(LINES.length, idx + 13)];
+  const key = b.join(',');
+  if (shown !== key) {
+    shown = key;
+    $('code').innerHTML = LINES.slice(b[0], b[1]).map((l, k) => {
+      const n = b[0] + k; const body = HLL[n];
+      return '<span class="ln' + (RED.has(n) ? ' red' : '') + '" data-n="' + (n + 1) + '">' + (body || ' ') + '</span>';
+    }).join('');
+    const hd = LINES.slice(b[0], b[1]).find(l => /^(?:async )?(?:def|class) /.test(l)) || ''; const m = hd.match(/^(?:async )?(?:def|class) (\w+)/); $('fn').textContent = m ? (hd.startsWith('class') ? 'class ' : 'def ') + m[1] + '  ·  第 ' + (b[0] + 1) + '–' + b[1] + ' 行' : '第 ' + (b[0] + 1) + '–' + b[1] + ' 行';
+  }
+  document.querySelectorAll('.codep .ln').forEach(el => el.classList.toggle('hl', +el.dataset.n === line));
+  const hl = document.querySelector('.codep .ln.hl'); if (hl) { const pre = $('code'); pre.scrollTop = Math.max(0, hl.offsetTop - pre.clientHeight / 2); }
+}
+
+/* ---------- 视图渲染器 ---------- */
+const cls = (v, k) => (v.marks && v.marks[k]) || '';
+const hasHi = (v, k) => (v.hi || []).some(h => String(h) === String(k));
+const R = {
+  array(v) {
+    const ptr = {}; for (const [n, i] of Object.entries(v.ptrs || {})) { if (Array.isArray(i)) (ptr[n] = ptr[n] || []).push(...i); else if (i !== null && i !== undefined) (ptr[i] = ptr[i] || []).push(n); }
+    return '<div class="arr">' + v.items.map((x, i) => '<div class="c ' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '"><span class="i">' + esc(v.labels ? v.labels[i] : i) + '</span><div class="v">' + esc(x) + '</div><span class="p">' + esc((ptr[i] || []).join(' ')) + '</span></div>').join('') + (v.items.length ? '' : '<span class="note">空</span>') + '</div>';
+  },
+  grid(v) {
+    const rl = v.rowlab, cl = v.collab;
+    return '<div class="scroll"><table class="grid">' + (cl ? '<tr>' + (rl ? '<th></th>' : '') + cl.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + v.cells.map((row, r) => '<tr>' + (rl ? '<th>' + esc(rl[r]) + '</th>' : '') + row.map((x, c) => '<td><div class="' + cls(v, r + ',' + c) + (hasHi(v, r + ',' + c) ? ' hi' : '') + '">' + esc(x) + '</div></td>').join('') + '</tr>').join('') + '</table></div>';
+  },
+  list(v) {
+    return '<div class="lst' + (v.vertical ? ' vert' : '') + '">' + (v.items.length ? v.items.map((x, i) => '<span class="' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '">' + esc(x) + '</span>').join('') : '<span class="dim">空</span>') + '</div>';
+  },
+  kv(v) {
+    return '<div class="scroll"><table class="kv">' + (v.cols ? '<tr>' + v.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + (v.rows.length ? v.rows.map(r => '<tr class="' + cls(v, r[0]) + (hasHi(v, r[0]) ? ' cur' : '') + '">' + r.map(c => '<td>' + esc(c) + '</td>').join('') + '</tr>').join('') : '<tr><td class="note">空</td></tr>') + '</table></div>';
+  },
+  intervals(v) {
+    const lo = v.lo, hi = v.hi_x, span = Math.max(1e-9, hi - lo), x = t => (t - lo) / span * 100;
+    const rows = {}; v.bars.forEach(b => (rows[b.row ?? b.label] = rows[b.row ?? b.label] || []).push(b));
+    return '<div class="ivs">' + Object.entries(rows).map(([r, bs]) => '<div class="row"><span>' + esc(r) + '</span><div class="lane">' + bs.map(b => '<div class="b ' + (b.cls || '') + '" style="left:' + x(b.s) + '%;width:' + Math.max(1, x(b.e) - x(b.s)) + '%" title="' + esc(b.s + '–' + b.e) + '">' + esc(b.text ?? (b.s + '–' + b.e)) + '</div>').join('') + (v.cursor !== undefined && v.cursor !== null ? '<div class="cursor" style="left:' + x(v.cursor) + '%"></div>' : '') + '</div></div>').join('') + '<div class="axis"><span>' + esc(lo) + '</span><span>' + esc(hi) + '</span></div></div>';
+  },
+  text(v) { return '<div class="txt">' + v.html + '</div>'; },
+  heap(v) { return svgTree(v.items.map((it, i) => ({id: i, label: Array.isArray(it) ? it[0] : it, sub: Array.isArray(it) ? it[1] : '', parent: i ? (i - 1) >> 1 : null})), v, true); },
+  tree(v) { return svgTree(v.nodes, v, false); },
+  graph(v) {
+    const W = 460, H = v.height || 300, n = v.nodes.length, P = {};
+    v.nodes.forEach((nd, i) => { const a = 2 * Math.PI * i / Math.max(1, n) - Math.PI / 2; P[nd.id] = [(nd.x ?? (.5 + .4 * Math.cos(a))) * (W - 70) + 35, (nd.y ?? (.5 + .4 * Math.sin(a))) * (H - 70) + 35]; });
+    let s = '<defs><marker id="ar" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--mute)"/></marker><marker id="arh" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--coral)"/></marker></defs>';
+    for (const e of v.edges) {
+      const [a, b] = [P[e.a], P[e.b]]; if (!a || !b) continue; const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1, r = 22;
+      const x1 = a[0] + dx / L * r, y1 = a[1] + dy / L * r, x2 = b[0] - dx / L * r, y2 = b[1] - dy / L * r;
+      const col = e.cls === 'hi' || e.cls === 'cur' ? 'var(--coral)' : e.cls === 'ok' ? 'var(--good)' : e.cls === 'dim' ? 'var(--line)' : e.cls === 'bad' ? 'var(--coral)' : 'var(--mute)';
+      s += '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" stroke="' + col + '" stroke-width="' + (e.cls && e.cls !== 'dim' ? 4 : 2) + '"' + (e.cls === 'bad' ? ' stroke-dasharray="6 5"' : '') + (v.directed ? ' marker-end="url(#' + (e.cls === 'hi' || e.cls === 'cur' ? 'arh' : 'ar') + ')"' : '') + '/>';
+      if (e.label !== undefined && e.label !== '') s += '<text x="' + ((x1 + x2) / 2 + 4) + '" y="' + ((y1 + y2) / 2 - 4) + '" font-size="12" fill="var(--ink)">' + esc(e.label) + '</text>';
+    }
+    for (const nd of v.nodes) s += node(P[nd.id][0], P[nd.id][1], nd.label ?? nd.id, nd.sub, cls(v, nd.id), hasHi(v, nd.id), 22);
+    return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="图">' + s + '</svg>';
+  },
+};
+function node(x, y, label, sub, c, h, r) {
+  const fill = {cur: 'var(--sun)', ok: 'var(--good)', bad: 'var(--coral)', done: 'var(--sky)', sel: '#a78bfa', dim: 'var(--card)'}[c] || 'var(--card)';
+  const ink = c === 'done' || c === 'ok' || c === 'bad' ? '#fff' : c === 'cur' || c === 'sel' ? '#14142b' : 'var(--ink)';
+  let s = '<circle cx="' + x + '" cy="' + y + '" r="' + r + '" fill="' + fill + '" stroke="' + (h ? 'var(--coral)' : 'var(--line)') + '" stroke-width="' + (h ? 5 : 2) + '"' + (c === 'dim' ? ' opacity=".45"' : '') + '/>';
+  s += '<text x="' + x + '" y="' + (y + (sub !== undefined && sub !== '' ? -2 : 5)) + '" text-anchor="middle" font-size="' + (String(label).length > 4 ? 11 : 15) + '" font-weight="600" fill="' + ink + '">' + esc(String(label).slice(0, 9)) + '</text>';
+  if (sub !== undefined && sub !== '') s += '<text x="' + x + '" y="' + (y + 13) + '" text-anchor="middle" font-size="10" fill="' + ink + '">' + esc(String(sub).slice(0, 10)) + '</text>';
+  return s;
+}
+function svgTree(nodes, v, isHeap) {
+  if (!nodes.length) return '<p class="note">空</p>';
+  const kids = {}, byId = {}; let root = null;
+  nodes.forEach(n => { byId[n.id] = n; if (n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))) root = root ?? n.id; else (kids[n.parent] = kids[n.parent] || []).push(n.id); });
+  const roots = nodes.filter(n => n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))).map(n => n.id);
+  const pos = {}; let leaf = 0, maxd = 0;
+  const lay = (id, d) => { maxd = Math.max(maxd, d); const ks = kids[id] || []; if (!ks.length) { pos[id] = [leaf++, d]; return; } ks.forEach(k => lay(k, d + 1)); pos[id] = [(pos[ks[0]][0] + pos[ks[ks.length - 1]][0]) / 2, d]; };
+  roots.forEach(r => lay(r, 0));
+  const W = 460, rowH = 74, H = (maxd + 1) * rowH + 30, r = 24, X = i => (i + .5) / Math.max(1, leaf) * W, Y = d => 40 + d * rowH;
+  let s = '';
+  nodes.forEach(n => { if (pos[n.parent] && pos[n.id]) s += '<line x1="' + X(pos[n.parent][0]) + '" y1="' + Y(pos[n.parent][1]) + '" x2="' + X(pos[n.id][0]) + '" y2="' + Y(pos[n.id][1]) + '" stroke="var(--line)" stroke-width="3"/>'; });
+  nodes.forEach(n => { const [i, d] = pos[n.id]; s += node(X(i), Y(d), n.label ?? n.id, n.sub, cls(v, n.id), hasHi(v, n.id), r); if (isHeap) s += '<text x="' + (X(i) + r + 2) + '" y="' + (Y(d) - r + 4) + '" font-size="10" fill="var(--mute)">[' + n.id + ']</text>'; });
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="树">' + s + '</svg>';
+}
+
+/* ---------- 先把题目读懂：白话 + 样例输入输出图 + 易读错的规则 + 先问清 ---------- */
+const U = D.understand;
+const drawViews = vs => Object.entries(vs || {}).map(([lab, v]) => '<div class="lab">' + esc(lab) + '</div><div class="vw">' + (typeof v === 'string' ? '<p>' + v + '</p>' : R[v.type](v)) + '</div>').join('');
+if (U) {
+  let h = '<h2>先把题目读懂</h2>' + (U.plain || []).map(p => '<p>' + p + '</p>').join('');
+  (U.examples || []).forEach(ex => {
+    h += '<h3>' + esc(ex.name || '样例') + '</h3><div class="io"><div class="side"><h4>输入</h4>' + drawViews(ex.input) + '</div><div class="arrow" aria-hidden="true">→</div><div class="side"><h4>输出</h4>' + drawViews(ex.output) + '</div></div>' + (ex.why ? '<div class="why">' + ex.why + '</div>' : '');
+  });
+  const I = U.idea || {}; const ol = xs => '<ol>' + xs.map(x => '<li>' + x + '</li>').join('') + '</ol>';
+  if (I.signals || I.derive) h += '<h3>怎么想到这个算法</h3>' + (I.signals ? '<p><b>题目里的信号：</b></p>' + ol(I.signals) : '') + (I.derive ? '<p><b>从手算一步步推到算法：</b></p>' + ol(I.derive) : '');
+  if (I.why) h += '<h3>为什么这个算法能解这道题</h3>' + ol(I.why);
+  if (I.not) h += '<h3>直觉做法为什么不行</h3>' + ol(I.not);
+  if (U.rules && U.rules.length) h += '<h3>容易读错的规则</h3><table class="rules">' + U.rules.map(r => '<tr><td>' + r.rule + '</td><td>' + (r.eg || '') + '</td></tr>').join('') + '</table>';
+  if (U.ask && U.ask.length) h += '<h3>开写前先问清</h3><ol>' + U.ask.map(a => '<li>' + a + '</li>').join('') + '</ol>';
+  h += '<p class="note">下面第一个动画「' + esc((D.scenes.find(s => s.kind === 'read') || {}).name || '读题') + '」不跑代码，像人一样把样例手算一遍；后面的动画才跑真实代码。</p>';
+  $('und').innerHTML = h; $('und').hidden = false;
+  $('card').innerHTML = U.card || ((U.plain || []).map(p => '<p>' + p + '</p>').join(''));
+}
+
+/* ---------- 动画 ---------- */
+let SC = 0, step = -1, timer = null;
+$('scenes').innerHTML = D.scenes.length > 1 ? D.scenes.map((s, i) => '<button data-i="' + i + '" aria-pressed="' + (i === 0) + '">' + esc(s.name) + '</button>').join('') : '';
+$('scenes').onclick = e => { const b = e.target.closest('button'); if (!b) return; stop(); SC = +b.dataset.i; step = -1; document.querySelectorAll('#scenes button').forEach(x => x.setAttribute('aria-pressed', x === b)); build(); render(); };
+function build() {
+  const sc = D.scenes[SC];
+  $('views').className = 'views' + (sc.panels.length > 1 && sc.panels.every(p => !p.wide) && sc.panels.length % 2 === 0 ? ' two-col' : '');
+  $('views').innerHTML = sc.panels.map(p => '<div class="panel' + (p.wide ? ' wide' : '') + '"><h3>' + esc(p.title) + '</h3><div class="vw" id="v_' + p.id + '"></div>' + (p.note ? '<div class="note">' + esc(p.note) + '</div>' : '') + '</div>').join('');
+  shown = null;
+}
+function render() {
+  const sc = D.scenes[SC], F = sc.frames, st = step < 0 ? sc.start || F[0] : F[step];
+  for (const p of sc.panels) { const v = st.views[p.id]; $('v_' + p.id).innerHTML = v ? R[v.type || p.type](v) : '<p class="note">（这一步没用到）</p>'; }
+  const rd = sc.kind === 'read';
+  $('code').hidden = rd; $('card').hidden = !rd; $('codeT').textContent = rd ? '题目卡（读题，不跑代码）' : '正在执行哪一行';
+  if (rd) { $('fn').textContent = '照题意手算样例'; shown = null; } else showCode(st.line);
+  $('say').innerHTML = step < 0 ? (sc.intro || '点「下一步」开始。') : st.say;
+  $('stats').innerHTML = Object.entries(st.stats || {}).map(([k, v]) => '<span>' + esc(k) + ' <b>' + esc(v) + '</b></span>').join('');
+  $('bar').style.width = ((step + 1) / F.length * 100) + '%';
+}
+const go = d => { step = Math.max(-1, Math.min(D.scenes[SC].frames.length - 1, step + d)); render(); if (step === D.scenes[SC].frames.length - 1) stop(); };
+const stop = () => { clearInterval(timer); timer = null; $('play').textContent = '自动播放'; };
+$('next').onclick = () => go(1); $('prev').onclick = () => go(-1);
+$('reset').onclick = () => { stop(); step = -1; render(); };
+$('play').onclick = () => { if (timer) return stop(); if (step === D.scenes[SC].frames.length - 1) step = -1; $('play').textContent = '暂停'; timer = setInterval(() => go(1), +$('speed').value); };
+$('speed').onchange = () => { if (timer) { stop(); $('play').click(); } };
+document.addEventListener('keydown', e => { if (e.target.closest('input,select')) return; if (e.key === 'ArrowRight') go(1); if (e.key === 'ArrowLeft') go(-1); });
+build(); render();
+window.__viz = {scenes: D.scenes.length, frames: D.scenes.map(s => s.frames.length), go, pick: i => $('scenes').querySelectorAll('button')[i]?.click()};
+
+try { mermaid.initialize({startOnLoad: false, theme: matchMedia('(prefers-color-scheme: dark)').matches || document.documentElement.dataset.theme === 'dark' ? 'dark' : 'default'}); mermaid.run({nodes: document.querySelectorAll('.mermaid')}); } catch (e) {}
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,532 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 26 题 · 单位重量的有界背包</title>
+<meta name="claude:search" content="一个讲解「每种物品 (价值, 件数)、每件重量 1、容量 W，求最大价值」的交互动画页：先用交换论证看穿它就是挑最贵的 W 件，排序贪心整种整种拿；再看加权快速选择（median of medians）按件数找分界价位做到最坏 O(N)，以及面试先给的单调队列 DP O(NW)。对比展开排序、贪心、DP、快速选择，有规模滑块、操作代价表、UML 和完整代码。别名 Bounded Knapsack Variant、unit-weight knapsack、LC 1710 Maximum Units on a Truck。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=ZCOOL+KuaiLe&family=Noto+Sans+SC:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0e1020);--ink:light-dark(#14142b,#f1f1fa);--mute:light-dark(#5b5b78,#a9a9c4);
+--sky:light-dark(#2b6fff,#4d86ff);--skyp:light-dark(#e8efff,#161c3a);--coral:light-dark(#ff4f6d,#ff6b85);--sun:#ffc93c;
+--card:light-dark(#f6f7fb,#171a30);--line:light-dark(#dcdff0,#2a2e4c);--good:light-dark(#0f9d6b,#34d399);--code:light-dark(#0f1226,#0a0c1a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Noto Sans SC",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"ZCOOL KuaiLe","Noto Sans SC",sans-serif;font-weight:400;line-height:1.1;margin:0 0 .4em}
+h1{font-size:clamp(32px,5vw,50px)}h2{font-size:clamp(26px,3.4vw,38px)}h3{font-size:22px}
+p{margin:.3em 0 .8em;max-width:70ch}
+.band{padding-block:clamp(28px,4vw,60px);padding-inline:max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.hero{background:var(--sky);color:#fff}
+.hero p{color:#eaf0ff;font-size:17px}
+.hero b{color:var(--sun)}
+pre,.scroll{overflow-x:auto}
+code,pre{font-family:"JetBrains Mono",ui-monospace,monospace}
+nav.scroll{display:flex;gap:8px;flex-wrap:nowrap;margin-top:14px}
+nav.scroll a{flex:none;color:#fff;background:rgba(255,255,255,.16);padding:8px 14px;border-radius:999px;text-decoration:none;font-size:14px}
+/* stage */
+.stage{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.25fr) minmax(0,1.15fr);gap:14px;margin-top:18px}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.codep{grid-column:1/-1}}
+@media(max-width:640px){.stage{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.panel h3{font-size:19px;margin-bottom:8px}
+.tree div{display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:8px;font-size:14px;transition:background .25s}
+.tree .sz{margin-left:auto;font:600 13px "JetBrains Mono",monospace;padding:1px 7px;border-radius:999px;background:var(--card)}
+.tree .cur{background:var(--sun);color:#14142b}
+.tree .inheap .sz{background:var(--sky);color:#fff}
+.tree .gone{opacity:.45;text-decoration:line-through}
+.tree .queued{outline:2px dashed var(--sky)}
+.q{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;min-height:30px}
+.q span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:2px 8px}
+.qlab{font-size:13px;color:var(--mute);margin-top:10px}
+svg text{font-family:"JetBrains Mono",monospace}
+#heap{width:100%;height:300px;display:block}
+.incoming{display:flex;align-items:center;gap:10px;min-height:46px;font-size:15px}
+.chip{font:600 14px "JetBrains Mono",monospace;padding:6px 12px;border-radius:12px;background:var(--coral);color:#fff}
+.chip.ok{background:var(--good)}.chip.no{background:var(--mute)}
+.codep pre{margin:0;background:var(--code);color:#dfe3ff;border-radius:12px;padding:10px 0;font-size:12.5px;line-height:1.55;max-height:430px}
+.codep .ln{display:block;padding:0 12px;white-space:pre}
+.codep .ln.hl{background:rgba(255,201,60,.28);box-shadow:inset 4px 0 0 var(--sun)}
+.codep .cm{color:#8f97c9}
+.say{grid-column:1/-1;display:grid;grid-template-columns:auto minmax(0,1fr);gap:14px;align-items:center}
+.bubble{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px 18px;font-size:17px;position:relative;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.bubble:before{content:"";position:absolute;left:-12px;top:22px;border:8px solid transparent;border-right:12px solid var(--bg)}
+.ctl{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button,select{font:600 16px "Noto Sans SC",sans-serif;min-height:44px;padding:0 18px;border-radius:12px;border:0;background:#fff;color:#14142b;cursor:pointer}
+button.main{background:var(--sun)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--sun);outline-offset:2px}
+.stats{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}
+.stats span{background:rgba(255,255,255,.16);padding:6px 12px;border-radius:10px;font-size:14px}
+.stats b{font:600 16px "JetBrains Mono",monospace;color:var(--sun)}
+.prog{flex:1 1 160px;height:8px;background:rgba(255,255,255,.25);border-radius:9px;overflow:hidden}
+.prog i{display:block;height:100%;background:var(--sun);width:0}
+/* sections */
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}
+@media(max-width:760px){.two{grid-template-columns:minmax(0,1fr)}}
+.box{background:var(--card);border-radius:18px;padding:18px}
+.box.win{box-shadow:inset 0 0 0 3px var(--good)}
+.box.lose{box-shadow:inset 0 0 0 3px var(--coral)}
+.tag{display:inline-block;font-size:13px;font-weight:800;padding:2px 10px;border-radius:999px;color:#fff;background:var(--good);margin-bottom:8px}
+.box.lose .tag{background:var(--coral)}
+ol,ul{padding-left:1.3em;margin:.3em 0}li{margin:.25em 0}
+.bars .row{display:grid;grid-template-columns:7.5em minmax(0,1fr) 9em;gap:10px;align-items:center;margin:8px 0;font-size:15px}
+.bars .bar{height:22px;border-radius:7px;background:var(--sky);transition:width .3s}
+.bars .bar.c{background:var(--coral)}.bars .bar.g{background:var(--good)}
+.bars .v{font:13px "JetBrains Mono",monospace;color:var(--mute);text-align:right}
+.sl{display:grid;grid-template-columns:7.5em minmax(0,1fr) 6em;gap:10px;align-items:center;margin:10px 0}
+input[type=range]{width:100%;accent-color:var(--sky);height:32px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:800}
+td code{font-size:13px;background:var(--card);padding:1px 6px;border-radius:6px}
+.big{font:600 15px "JetBrains Mono",monospace;color:var(--sky)}
+.mermaid{background:var(--card);border-radius:18px;padding:14px;overflow-x:auto}
+.full pre{background:var(--code);color:#dfe3ff;border-radius:14px;padding:16px;font-size:13px;line-height:1.55;max-height:640px}
+.copy{float:right;margin-bottom:8px}
+.note{font-size:13px;color:var(--mute)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:800}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* Python 高亮配色（深色代码底，两种主题都用同一套） */
+pre .kw{color:#c792ea}pre .bi{color:#82aaff}pre .fn{color:#ffcb6b;font-weight:600}pre .ca{color:#89ddff}
+pre .st{color:#c3e88d}pre .nu{color:#f78c6c}pre .dc{color:#f07178}pre .cm{color:#8f97c9;font-style:italic}
+pre .red{display:block;background:rgba(255,80,80,.16);box-shadow:inset 3px 0 #ff5a5a}
+code,pre{font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0}
+.copyrow{display:flex;gap:8px;margin:0 0 10px}
+
+/* ---- 通用视图 ---- */
+.stage{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr)}}
+.views{display:grid;gap:14px;align-content:start}
+.views.two-col{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+@media(max-width:640px){.views.two-col{grid-template-columns:minmax(0,1fr)}}
+.panel.wide{grid-column:1/-1}
+.panel .note{margin-top:6px}
+.vw svg{width:100%;display:block}
+.arr{display:flex;flex-wrap:wrap;gap:6px 4px}
+.arr .c{display:flex;flex-direction:column;align-items:center;min-width:42px}
+.arr .v{min-width:42px;min-height:40px;padding:0 8px;display:grid;place-items:center;border-radius:10px;background:var(--card);border:2px solid var(--line);font:600 15px "JetBrains Mono",monospace;transition:background .2s}
+.arr .i{font:11px "JetBrains Mono",monospace;color:var(--mute)}
+.arr .p{font:600 11px "Noto Sans SC",sans-serif;color:var(--coral);min-height:15px;text-align:center;line-height:1.2}
+.grid{border-collapse:separate;border-spacing:4px;width:auto}
+.grid td,.grid th{padding:0;border:0;text-align:center;font:600 14px "JetBrains Mono",monospace}
+.grid td>div{min-width:38px;height:38px;padding:0 4px;display:grid;place-items:center;border-radius:9px;background:var(--card);border:2px solid var(--line);transition:background .2s}
+.grid th{font:11px "JetBrains Mono",monospace;color:var(--mute);font-weight:400;padding:0 4px}
+.kv{width:100%;font-size:14px}
+.kv td,.kv th{padding:6px 8px}
+.kv td:first-child{font:600 13px "JetBrains Mono",monospace}
+.kv tr.cur td{background:var(--sun);color:#14142b}
+.kv tr.ok td{background:color-mix(in srgb,var(--good) 22%,transparent)}
+.kv tr.bad td{background:color-mix(in srgb,var(--coral) 22%,transparent)}
+.kv tr.dim td{opacity:.45}
+.lst{display:flex;flex-wrap:wrap;gap:6px;min-height:30px}
+.lst span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:3px 9px;border:2px solid transparent}
+.lst.vert{flex-direction:column;align-items:stretch}
+.ivs .row{display:grid;grid-template-columns:6.5em minmax(0,1fr);gap:8px;align-items:center;margin:5px 0;font-size:13px}
+.ivs .lane{position:relative;height:24px;background:var(--card);border-radius:7px}
+.ivs .b{position:absolute;top:2px;bottom:2px;border-radius:6px;background:var(--sky);color:#fff;font:600 11px "JetBrains Mono",monospace;display:grid;place-items:center;overflow:hidden;white-space:nowrap}
+.ivs .cursor{position:absolute;top:-4px;bottom:-4px;width:3px;background:var(--coral);border-radius:2px}
+.ivs .axis{display:flex;justify-content:space-between;font:11px "JetBrains Mono",monospace;color:var(--mute);margin-left:calc(6.5em + 8px)}
+.txt{font-size:15px}
+/* 标记颜色 */
+.cur{--mk:var(--sun)}.ok{--mk:var(--good)}.bad{--mk:var(--coral)}.done{--mk:var(--sky)}.sel{--mk:#a78bfa}
+.arr .cur .v,.arr .ok .v,.arr .bad .v,.arr .done .v,.arr .sel .v,.grid td>div.cur,.grid td>div.ok,.grid td>div.bad,.grid td>div.done,.grid td>div.sel,.lst span.cur,.lst span.ok,.lst span.bad,.lst span.done,.lst span.sel{background:var(--mk);border-color:var(--mk);color:#14142b}
+.arr .done .v,.grid td>div.done,.lst span.done,.ivs .b.done{color:#fff}
+.arr .hi .v,.grid td>div.hi,.lst span.hi{border-color:var(--coral);box-shadow:0 0 0 3px color-mix(in srgb,var(--coral) 35%,transparent)}
+.arr .dim,.grid td>div.dim,.lst span.dim{opacity:.4}
+.ivs .b.ok{background:var(--good)}.ivs .b.bad{background:var(--coral)}.ivs .b.cur{background:var(--sun);color:#14142b}.ivs .b.dim{opacity:.35}.ivs .b.sel{background:#a78bfa}
+.scenes{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.scenes button{background:rgba(255,255,255,.16);color:#fff}
+.scenes button[aria-pressed=true]{background:#fff;color:#14142b}
+.fnname{font:600 12px "JetBrains Mono",monospace;color:var(--mute);margin:-4px 0 6px}
+.extra{max-width:900px}
+.codep pre{position:relative}
+.und{background:var(--bg);color:var(--ink);border-radius:22px;padding:18px 20px;margin:16px 0 18px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.und h2{margin:0 0 8px;font-size:22px}.und h3{margin:16px 0 8px;font-size:17px}
+.und p,.und li{color:var(--ink);font-size:15.5px;line-height:1.7}.und p{margin:4px 0}
+.und .io{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:12px;align-items:center;margin:8px 0}
+.und .io .side{background:var(--card);border-radius:14px;padding:10px 12px;min-width:0}
+.und .io .side h4{margin:0 0 6px;font-size:13px;color:var(--mute);letter-spacing:.04em}
+.und .io .arrow{font-size:28px;font-weight:700;color:var(--sky)}
+.und .io .lab{font-size:12.5px;color:var(--mute);margin:6px 0 2px}
+.und .why{background:color-mix(in srgb,var(--sun) 22%,transparent);border-radius:12px;padding:8px 12px;margin:6px 0 4px}
+.und table.rules{width:100%;border-collapse:collapse;font-size:14.5px}.und table.rules td{border-top:1px solid var(--line);padding:7px 6px;vertical-align:top}
+.und table.rules td:first-child{width:46%;font-weight:600}
+@media(max-width:640px){.und .io{grid-template-columns:minmax(0,1fr)}.und .io .arrow{transform:rotate(90deg);justify-self:center}.und table.rules td{display:block;width:auto!important}}
+.codep .card{background:var(--bg);color:var(--ink);border-radius:12px;padding:12px 14px;font-size:14px;line-height:1.7;max-height:430px;overflow:auto}
+.codep .card p{margin:4px 0;color:var(--ink)}
+.und b,.codep .card b{color:var(--ink);background:color-mix(in srgb,var(--sun) 45%,transparent);padding:0 3px;border-radius:4px}
+td code{overflow-wrap:anywhere;word-break:break-all}
+.kv tr.sel td{background:color-mix(in srgb,#a78bfa 30%,transparent)}
+.kv tr.done td{background:color-mix(in srgb,var(--sky) 25%,transparent)}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<section class="band hero" id="top">
+<div class="wrap">
+<h1 id="h1">第 26 题 · 单位重量的有界背包</h1>
+<p id="lead"></p>
+<div class="und" id="und" hidden></div>
+<nav class="scroll" id="nav"></nav>
+<div class="scenes" id="scenes"></div>
+<div class="stage" id="stage">
+  <div class="views" id="views"></div>
+  <div class="panel codep">
+    <h3 id="codeT">正在执行哪一行</h3>
+    <div class="fnname" id="fn"></div>
+    <pre id="code"></pre>
+    <div class="card" id="card" hidden></div>
+  </div>
+  <div class="say">
+    <svg width="74" height="84" viewBox="0 0 74 84" aria-hidden="true">
+      <ellipse cx="37" cy="80" rx="22" ry="4" fill="rgba(0,0,0,.18)"/>
+      <path d="M14 70 Q37 46 60 70 Z" fill="#ff4f6d"/>
+      <circle cx="37" cy="36" r="24" fill="#ffe1cf"/>
+      <path d="M13 34 Q14 10 37 9 Q61 10 61 34 Q52 22 37 24 Q22 22 13 34Z" fill="#2a2350"/>
+      <path d="M24 8 L30 0 L37 7 L44 0 L50 8 Z" fill="#ffc93c"/>
+      <circle cx="28" cy="38" r="4.5" fill="#2a2350"/><circle cx="46" cy="38" r="4.5" fill="#2a2350"/>
+      <circle cx="29.5" cy="36.5" r="1.6" fill="#fff"/><circle cx="47.5" cy="36.5" r="1.6" fill="#fff"/>
+      <ellipse cx="22" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/><ellipse cx="52" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/>
+      <path d="M32 48 Q37 52 42 48" stroke="#2a2350" stroke-width="2" fill="none" stroke-linecap="round"/>
+    </svg>
+    <div class="bubble" id="say">点「下一步」开始。</div>
+  </div>
+  <div class="ctl">
+    <button id="prev">上一步</button>
+    <button id="next" class="main">下一步</button>
+    <button id="play">自动播放</button>
+    <select id="speed" aria-label="播放速度"><option value="1700">慢</option><option value="1050" selected>中</option><option value="550">快</option></select>
+    <button id="reset">重来</button>
+    <div class="prog" aria-hidden="true"><i id="bar"></i></div>
+    <div class="stats" id="stats"></div>
+  </div>
+</div>
+</div>
+</section>
+
+<section class="band" id="why">
+<div class="wrap">
+<h2 id="whyT"></h2>
+<div id="whyI"></div>
+<div class="two" id="whyB"></div>
+</div>
+</section>
+
+<section class="band" id="scale">
+<div class="wrap">
+<h2 id="scT"></h2>
+<div id="scI"></div>
+<div id="scS"></div>
+<div id="scB"></div>
+<p class="note" id="scN"></p>
+</div>
+</section>
+
+<section class="band" id="ops" style="background:var(--skyp)">
+<div class="wrap">
+<h2 id="opT"></h2>
+<div id="opI"></div>
+<table class="stack"><thead id="opH"></thead><tbody id="opR"></tbody></table>
+</div>
+</section>
+
+<section class="band" id="cmp">
+<div class="wrap">
+<h2>各解法的优势和劣势</h2>
+<p>下表直接取自题解文件里的「解法对比」注释，和代码同一处维护。</p>
+<table class="stack">
+<thead><tr><th>做法</th><th>时间</th><th>空间</th><th>优势</th><th>劣势</th><th>什么时候选</th></tr></thead>
+<tbody id="cmpR"></tbody>
+</table>
+<p class="note" id="cmpN"></p>
+</div>
+</section>
+
+<div id="extra"></div>
+
+<section class="band" id="uml" style="background:var(--card)">
+<div class="wrap">
+<h2>UML 与流程图</h2>
+<div class="two" id="umlB"></div>
+</div>
+</section>
+
+<section class="band full" id="code-all">
+<div class="wrap">
+<h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
+<div class="copyrow"><button class="copy" id="copy">复制代码</button><button class="copy" id="copymd">复制 Markdown</button></div>
+<pre id="full"></pre>
+</div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<script>
+{
+/* 12-14 用户要求「我要高亮的」：Python 语法高亮。整段源码一次切 token（三引号字符串可跨行），再按行拆，
+   这样逐行渲染的代码框和完整代码共用同一套。返回每行一段 HTML。🔴 所在行整行加红底。 */
+function pyHL(src) {
+  const KW = 'False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case';
+  const BI = 'abs all any bool dict enumerate filter float frozenset getattr hasattr heapq int isinstance len list map max min next object print range repr reversed round self set sorted str sum super tuple type zip deque defaultdict Counter bisect_left bisect_right heappush heappop heapify heappushpop heapreplace cls';
+  const kw = new Set(KW.split(' ')), bi = new Set(BI.split(' '));
+  const re = /(#[^\n]*)|([rRbBuUfF]{0,2}(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'))|(@[\w.]+)|\b(\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)\b|([A-Za-z_]\w*)/g;
+  const out = []; let last = 0, m, prevWord = '';
+  const push = (cls, t) => out.push([cls, t]);
+  while ((m = re.exec(src))) {
+    if (m.index > last) push('', src.slice(last, m.index));
+    if (m[1]) push('cm', m[1]);
+    else if (m[2]) push('st', m[2]);
+    else if (m[3]) push('dc', m[3]);
+    else if (m[4]) push('nu', m[4]);
+    else {
+      const w = m[5];
+      if (prevWord === 'def' || prevWord === 'class') push('fn', w);
+      else if (kw.has(w)) push('kw', w);
+      else if (bi.has(w)) push('bi', w);
+      else if (src[re.lastIndex] === '(') push('ca', w);
+      else push('', w);
+      prevWord = w;
+      last = re.lastIndex; continue;
+    }
+    prevWord = '';
+    last = re.lastIndex;
+  }
+  if (last < src.length) push('', src.slice(last));
+  const e = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const lines = [''];
+  for (const [cls, t] of out) {
+    t.split('\n').forEach((piece, i) => {
+      if (i > 0) lines.push('');
+      if (piece) lines[lines.length - 1] += cls ? '<span class="' + cls + '">' + e(piece) + '</span>' : e(piece);
+    });
+  }
+  return lines;
+}
+
+const D = {"sol": "p_knapsack", "title": "第 26 题 · 单位重量的有界背包", "search": "一个讲解「每种物品 (价值, 件数)、每件重量 1、容量 W，求最大价值」的交互动画页：先用交换论证看穿它就是挑最贵的 W 件，排序贪心整种整种拿；再看加权快速选择（median of medians）按件数找分界价位做到最坏 O(N)，以及面试先给的单调队列 DP O(NW)。对比展开排序、贪心、DP、快速选择，有规模滑块、操作代价表、UML 和完整代码。别名 Bounded Knapsack Variant、unit-weight knapsack、LC 1710 Maximum Units on a Truck。", "lead": "骨架一句话：<b>重量全是 1 就没有「搭配」，交换论证说明最优解就是最贵的 W 件<\/b>——按价值降序整种整种拿；追问最优复杂度就按件数做加权快速选择。下面的动画跑的是 Codex 写的真实代码，每一步都是执行时记录下来的。", "scenes": [{"name": "读题：手算样例 1", "kind": "read", "intro": "先不看代码，像人一样把样例 1 手算一遍。点「下一步」开始。", "panels": [{"id": "table", "type": "array", "title": "桌上摊开的每一件（格子里是这件的价值；绿 = 放进背包，黄 = 正在拿，红 = 留在桌上）", "wide": true, "note": "格子上面的小字：属于第几种。(5, 2) 摊开成两件 5，(3, 4) 摊开成四件 3。"}, {"id": "bag", "type": "array", "title": "背包的 3 格（每件占 1 格）", "wide": true, "note": "绿 = 已放入，黄 = 刚放入，半透明 = 还空着。"}], "frames": [{"line": 0, "say": "先看题目给了什么：两种东西。第 1 种 <b>一件值 5、有 2 件<\/b>；第 2 种 <b>一件值 3、有 4 件<\/b>。背包有 <b>3 格<\/b>，每件都只占 1 格。问：最多装走多少钱？", "stats": {"背包格数": 3}, "views": {"table": {"type": "array", "items": ["5", "5", "3", "3", "3", "3"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["第 1 种", "第 1 种", "第 2 种", "第 2 种", "第 2 种", "第 2 种"]}, "bag": {"type": "array", "items": ["空", "空", "空"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "dim"}, "ptrs": {}, "labels": ["第 1 格", "第 2 格", "第 3 格"]}}}, {"line": 0, "say": "把东西一件件摊在桌上：5、5、3、3、3、3，一共 6 件。注意 (5, 2) 的意思是「每件 5，有 2 件」，不是「一共 5 块」。", "stats": {"桌上件数": 6}, "views": {"table": {"type": "array", "items": ["5", "5", "3", "3", "3", "3"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["第 1 种", "第 1 种", "第 2 种", "第 2 种", "第 2 种", "第 2 种"]}, "bag": {"type": "array", "items": ["空", "空", "空"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "dim"}, "ptrs": {}, "labels": ["第 1 格", "第 2 格", "第 3 格"]}}}, {"line": 0, "say": "背包只有 3 格，6 件装不下，只能挑 3 件。关键：<b>每件占的地方一样<\/b>，所以挑谁只看价格。", "stats": {"还能放": 3}, "views": {"table": {"type": "array", "items": ["5", "5", "3", "3", "3", "3"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["第 1 种", "第 1 种", "第 2 种", "第 2 种", "第 2 种", "第 2 种"]}, "bag": {"type": "array", "items": ["空", "空", "空"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "dim"}, "ptrs": {}, "labels": ["第 1 格", "第 2 格", "第 3 格"]}}}, {"line": 0, "say": "第 1 格：桌上最贵的是 5，放进去。", "stats": {"还能放": 2, "已装价值": 5}, "views": {"table": {"type": "array", "items": ["5", "5", "3", "3", "3", "3"], "hi": [0], "marks": {"0": "cur"}, "ptrs": {}, "labels": ["第 1 种", "第 1 种", "第 2 种", "第 2 种", "第 2 种", "第 2 种"]}, "bag": {"type": "array", "items": ["5", "空", "空"], "hi": [], "marks": {"0": "cur", "1": "dim", "2": "dim"}, "ptrs": {}, "labels": ["第 1 格", "第 2 格", "第 3 格"]}}}, {"line": 0, "say": "第 2 格：还剩一件 5，还是最贵，放进去。价值 5 的 2 件都拿完了。", "stats": {"还能放": 1, "已装价值": 10}, "views": {"table": {"type": "array", "items": ["5", "5", "3", "3", "3", "3"], "hi": [1], "marks": {"0": "ok", "1": "cur"}, "ptrs": {}, "labels": ["第 1 种", "第 1 种", "第 2 种", "第 2 种", "第 2 种", "第 2 种"]}, "bag": {"type": "array", "items": ["5", "5", "空"], "hi": [], "marks": {"0": "ok", "1": "cur", "2": "dim"}, "ptrs": {}, "labels": ["第 1 格", "第 2 格", "第 3 格"]}}}, {"line": 0, "say": "第 3 格：桌上只剩价值 3 的，拿一件。同一种的件价格都一样，拿哪件都行。", "stats": {"还能放": 0, "已装价值": 13}, "views": {"table": {"type": "array", "items": ["5", "5", "3", "3", "3", "3"], "hi": [2], "marks": {"0": "ok", "1": "ok", "2": "cur"}, "ptrs": {}, "labels": ["第 1 种", "第 1 种", "第 2 种", "第 2 种", "第 2 种", "第 2 种"]}, "bag": {"type": "array", "items": ["5", "5", "3"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "cur"}, "ptrs": {}, "labels": ["第 1 格", "第 2 格", "第 3 格"]}}}, {"line": 0, "say": "背包满了，剩下 3 件价值 3 的留在桌上（红）。题目不要求把每种都拿到，也不要求装满（这里正好装满）。", "stats": {"已装价值": 13}, "views": {"table": {"type": "array", "items": ["5", "5", "3", "3", "3", "3"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "bad", "4": "bad", "5": "bad"}, "ptrs": {}, "labels": ["第 1 种", "第 1 种", "第 2 种", "第 2 种", "第 2 种", "第 2 种"]}, "bag": {"type": "array", "items": ["5", "5", "3"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok"}, "ptrs": {}, "labels": ["第 1 格", "第 2 格", "第 3 格"]}}}, {"line": 0, "say": "能不能更多？把一件 5 换成 3：占的格子不变，钱少 2 -> 更差。只要「便宜的进了包、贵的还在桌上」，换一下就更好，所以最贵的 3 件就是最优。", "stats": {"已装价值": 13}, "views": {"table": {"type": "array", "items": ["5", "5", "3", "3", "3", "3"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "bad", "4": "bad", "5": "bad"}, "ptrs": {}, "labels": ["第 1 种", "第 1 种", "第 2 种", "第 2 种", "第 2 种", "第 2 种"]}, "bag": {"type": "array", "items": ["5", "5", "3"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok"}, "ptrs": {}, "labels": ["第 1 格", "第 2 格", "第 3 格"]}}}, {"line": 0, "say": "读错的两种算法：当成「每种只拿一件」得 5 + 3 = <b>8<\/b>；按「单价 × 件数」排、先拿 (3, 4) 得 3 + 3 + 3 = <b>9<\/b>。都不是 13。", "stats": {"当 0/1 背包": 8, "按总价排": 9}, "views": {"table": {"type": "array", "items": ["5", "5", "3", "3", "3", "3"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "bad", "4": "bad", "5": "bad"}, "ptrs": {}, "labels": ["第 1 种", "第 1 种", "第 2 种", "第 2 种", "第 2 种", "第 2 种"]}, "bag": {"type": "array", "items": ["5", "5", "3"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok"}, "ptrs": {}, "labels": ["第 1 格", "第 2 格", "第 3 格"]}}}, {"line": 0, "say": "答案 = 5 + 5 + 3 = <b>13<\/b>。手算的套路：<b>从最贵的往下拿，一种拿完再拿下一种，拿满 W 件为止<\/b>。真实代码不摊开（件数能到 10^12），而是按单价排好「种」，每种整块拿 min(件数, 剩余格数)。后面的动画看代码怎么做。", "stats": {"答案": 13}, "views": {"table": {"type": "array", "items": ["5", "5", "3", "3", "3", "3"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "bad", "4": "bad", "5": "bad"}, "ptrs": {}, "labels": ["第 1 种", "第 1 种", "第 2 种", "第 2 种", "第 2 种", "第 2 种"]}, "bag": {"type": "array", "items": ["5", "5", "3"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok"}, "ptrs": {}, "labels": ["第 1 格", "第 2 格", "第 3 格"]}}}]}, {"name": "主解：排序贪心", "intro": "items = [(5,2), (3,4), (1,10), (8,1), (4,3), (9,2), (2,5)]，W = 9。点「下一步」开始。", "panels": [{"id": "items", "type": "array", "title": "ordered_items（价值×件数，已按价值降序）", "note": "黄色 = 正在处理，绿色 = 整种全拿，紫色 = 分界价位只拿一部分，半透明 = 一件不拿。"}, {"id": "bag", "type": "array", "title": "背包的 W 个位置（每格一件）", "note": "格子里是那件的价值；全部重量为 1，所以每件正好占一格。"}], "frames": [{"line": 46, "say": "按单件价值<b>降序<\/b>排好：9×2、8×1、5×2、4×3、3×4、2×5、1×10（价值×件数）。为什么能贪心：每件重量都是 1，如果拿了一件便宜的却留下一件贵的，把它俩<b>交换<\/b>，占的位置不变、总价值变大——所以最优解一定是「最贵的 W 件」。", "stats": {"remaining": 9, "answer": 0, "处理的种类": 0}, "views": {"items": {"type": "array", "items": ["9×2", "8×1", "5×2", "4×3", "3×4", "2×5", "1×10"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["第 1 贵", "第 2 贵", "第 3 贵", "第 4 贵", "第 5 贵", "第 6 贵", "第 7 贵"]}, "bag": {"type": "array", "items": ["·", "·", "·", "·", "·", "·", "·", "·", "·"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["位 1", "位 2", "位 3", "位 4", "位 5", "位 6", "位 7", "位 8", "位 9"]}}}, {"line": 51, "say": "价值 <b>9<\/b> 有 2 件，剩余容量 9 够，<b>整种全拿<\/b>：+9×2 = 18。按<b>种类<\/b>整块拿，一次 O(1)，不展开成一件件——count 可以是 10¹²。", "stats": {"remaining": 7, "answer": 18, "处理的种类": 1}, "views": {"items": {"type": "array", "items": ["9×2", "8×1", "5×2", "4×3", "3×4", "2×5", "1×10"], "hi": [0], "marks": {"0": "cur"}, "ptrs": {}, "labels": ["拿 2 件", "第 2 贵", "第 3 贵", "第 4 贵", "第 5 贵", "第 6 贵", "第 7 贵"]}, "bag": {"type": "array", "items": ["9", "9", "·", "·", "·", "·", "·", "·", "·"], "hi": [], "marks": {"0": "ok", "1": "ok"}, "ptrs": {}, "labels": ["位 1", "位 2", "位 3", "位 4", "位 5", "位 6", "位 7", "位 8", "位 9"]}}}, {"line": 51, "say": "价值 <b>8<\/b> 有 1 件，剩余容量 7 够，<b>整种全拿<\/b>：+8×1 = 8。", "stats": {"remaining": 6, "answer": 26, "处理的种类": 2}, "views": {"items": {"type": "array", "items": ["9×2", "8×1", "5×2", "4×3", "3×4", "2×5", "1×10"], "hi": [1], "marks": {"0": "ok", "1": "cur"}, "ptrs": {}, "labels": ["拿 2 件", "拿 1 件", "第 3 贵", "第 4 贵", "第 5 贵", "第 6 贵", "第 7 贵"]}, "bag": {"type": "array", "items": ["9", "9", "8", "·", "·", "·", "·", "·", "·"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok"}, "ptrs": {}, "labels": ["位 1", "位 2", "位 3", "位 4", "位 5", "位 6", "位 7", "位 8", "位 9"]}}}, {"line": 51, "say": "价值 <b>5<\/b> 有 2 件，剩余容量 6 够，<b>整种全拿<\/b>：+5×2 = 10。", "stats": {"remaining": 4, "answer": 36, "处理的种类": 3}, "views": {"items": {"type": "array", "items": ["9×2", "8×1", "5×2", "4×3", "3×4", "2×5", "1×10"], "hi": [2], "marks": {"0": "ok", "1": "ok", "2": "cur"}, "ptrs": {}, "labels": ["拿 2 件", "拿 1 件", "拿 2 件", "第 4 贵", "第 5 贵", "第 6 贵", "第 7 贵"]}, "bag": {"type": "array", "items": ["9", "9", "8", "5", "5", "·", "·", "·", "·"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok", "4": "ok"}, "ptrs": {}, "labels": ["位 1", "位 2", "位 3", "位 4", "位 5", "位 6", "位 7", "位 8", "位 9"]}}}, {"line": 51, "say": "价值 <b>4<\/b> 有 3 件，剩余容量 4 够，<b>整种全拿<\/b>：+4×3 = 12。", "stats": {"remaining": 1, "answer": 48, "处理的种类": 4}, "views": {"items": {"type": "array", "items": ["9×2", "8×1", "5×2", "4×3", "3×4", "2×5", "1×10"], "hi": [3], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "cur"}, "ptrs": {}, "labels": ["拿 2 件", "拿 1 件", "拿 2 件", "拿 3 件", "第 5 贵", "第 6 贵", "第 7 贵"]}, "bag": {"type": "array", "items": ["9", "9", "8", "5", "5", "4", "4", "4", "·"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok", "4": "ok", "5": "ok", "6": "ok", "7": "ok"}, "ptrs": {}, "labels": ["位 1", "位 2", "位 3", "位 4", "位 5", "位 6", "位 7", "位 8", "位 9"]}}}, {"line": 51, "say": "价值 <b>3<\/b> 有 4 件，但只剩 1 个位置：take = min(4, 1) = <b>1<\/b>，+3。这一种就是「分界价位」，拿一部分。", "stats": {"remaining": 0, "answer": 51, "处理的种类": 5}, "views": {"items": {"type": "array", "items": ["9×2", "8×1", "5×2", "4×3", "3×4", "2×5", "1×10"], "hi": [4], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok", "4": "cur"}, "ptrs": {}, "labels": ["拿 2 件", "拿 1 件", "拿 2 件", "拿 3 件", "拿 1 件", "第 6 贵", "第 7 贵"]}, "bag": {"type": "array", "items": ["9", "9", "8", "5", "5", "4", "4", "4", "3"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok", "4": "ok", "5": "ok", "6": "ok", "7": "ok", "8": "ok"}, "ptrs": {}, "labels": ["位 1", "位 2", "位 3", "位 4", "位 5", "位 6", "位 7", "位 8", "位 9"]}}}, {"line": 50, "say": "remaining = 0，背包满了，<b>break<\/b>：后面 2×5、1×10 都比已经拿的便宜，一件也不该拿。", "stats": {"remaining": 0, "answer": 51, "处理的种类": 5}, "views": {"items": {"type": "array", "items": ["9×2", "8×1", "5×2", "4×3", "3×4", "2×5", "1×10"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok", "4": "sel", "5": "dim", "6": "dim"}, "ptrs": {}, "labels": ["拿 2 件", "拿 1 件", "拿 2 件", "拿 3 件", "拿 1 件", "第 6 贵", "第 7 贵"]}, "bag": {"type": "array", "items": ["9", "9", "8", "5", "5", "4", "4", "4", "3"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok", "4": "ok", "5": "ok", "6": "ok", "7": "ok", "8": "ok"}, "ptrs": {}, "labels": ["位 1", "位 2", "位 3", "位 4", "位 5", "位 6", "位 7", "位 8", "位 9"]}}}, {"line": 54, "say": "返回 <b>51<\/b>。时间花在排序上：<b>O(N log N)<\/b>（N 是种类数），循环 O(N)；空间 O(N) 存排序结果。和容量 W、件数都无关。", "stats": {"remaining": 0, "answer": 51, "处理的种类": 5}, "views": {"items": {"type": "array", "items": ["9×2", "8×1", "5×2", "4×3", "3×4", "2×5", "1×10"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok", "4": "sel", "5": "dim", "6": "dim"}, "ptrs": {}, "labels": ["拿 2 件", "拿 1 件", "拿 2 件", "拿 3 件", "拿 1 件", "第 6 贵", "第 7 贵"]}, "bag": {"type": "array", "items": ["9", "9", "8", "5", "5", "4", "4", "4", "3"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok", "4": "ok", "5": "ok", "6": "ok", "7": "ok", "8": "ok"}, "ptrs": {}, "labels": ["位 1", "位 2", "位 3", "位 4", "位 5", "位 6", "位 7", "位 8", "位 9"]}}}]}, {"name": "Follow-up 2：加权快速选择", "intro": "items = [(5,2), (3,4), (1,10), (8,1), (4,3), (9,2), (2,5)]，W = 4。不排序，只找「第 W 件的价格」这条分界线。", "panels": [{"id": "pend", "type": "array", "title": "pending（本轮待定的物品）", "note": "黄色 = 正在分类，绿色 = higher（比 pivot 贵），紫色 = 等于 pivot，红色 = lower（比 pivot 便宜）。"}, {"id": "part", "type": "kv", "title": "本轮三分的结果", "note": "决定往哪边走的是 higher 的总件数，不是种类数。"}], "frames": [{"line": 121, "say": "第 1 轮：pending 有 7 种，_select_value 用 median of medians 选出价格的中位数 <b>pivot = 4<\/b>。它保证最坏线性，而且按<b>种类数<\/b>取中位数，下一轮最多剩一半种类。", "stats": {"轮数": 1, "扫描种类": 0, "remaining": 4, "answer": 0}, "views": {"pend": {"type": "array", "items": ["5×2", "3×4", "1×10", "8×1", "4×3", "9×2", "2×5"], "hi": [], "marks": {}, "ptrs": {}}, "part": {"type": "kv", "rows": [["pivot（中位价格）", "4"], ["higher 总件数", "0"], ["equal 总件数", "0"], ["remaining", "4"], ["answer", "0"]], "hi": ["pivot（中位价格）"], "marks": {}, "cols": ["变量", "值"]}}}, {"line": 127, "say": "5×2：比 pivot 贵 → <b>higher<\/b>。", "stats": {"轮数": 1, "扫描种类": 1, "remaining": 4, "answer": 0}, "views": {"pend": {"type": "array", "items": ["5×2", "3×4", "1×10", "8×1", "4×3", "9×2", "2×5"], "hi": [0], "marks": {"0": "cur"}, "ptrs": {}}, "part": {"type": "kv", "rows": [["pivot（中位价格）", "4"], ["higher 总件数", "2"], ["equal 总件数", "0"], ["remaining", "4"], ["answer", "0"]], "hi": [], "marks": {}, "cols": ["变量", "值"]}}}, {"line": 127, "say": "3×4：比 pivot 便宜 → <b>lower<\/b>。", "stats": {"轮数": 1, "扫描种类": 2, "remaining": 4, "answer": 0}, "views": {"pend": {"type": "array", "items": ["5×2", "3×4", "1×10", "8×1", "4×3", "9×2", "2×5"], "hi": [1], "marks": {"0": "ok", "1": "cur"}, "ptrs": {}}, "part": {"type": "kv", "rows": [["pivot（中位价格）", "4"], ["higher 总件数", "2"], ["equal 总件数", "0"], ["remaining", "4"], ["answer", "0"]], "hi": [], "marks": {}, "cols": ["变量", "值"]}}}, {"line": 127, "say": "1×10：比 pivot 便宜 → <b>lower<\/b>。", "stats": {"轮数": 1, "扫描种类": 3, "remaining": 4, "answer": 0}, "views": {"pend": {"type": "array", "items": ["5×2", "3×4", "1×10", "8×1", "4×3", "9×2", "2×5"], "hi": [2], "marks": {"0": "ok", "1": "bad", "2": "cur"}, "ptrs": {}}, "part": {"type": "kv", "rows": [["pivot（中位价格）", "4"], ["higher 总件数", "2"], ["equal 总件数", "0"], ["remaining", "4"], ["answer", "0"]], "hi": [], "marks": {}, "cols": ["变量", "值"]}}}, {"line": 127, "say": "8×1：比 pivot 贵 → <b>higher<\/b>。", "stats": {"轮数": 1, "扫描种类": 4, "remaining": 4, "answer": 0}, "views": {"pend": {"type": "array", "items": ["5×2", "3×4", "1×10", "8×1", "4×3", "9×2", "2×5"], "hi": [3], "marks": {"0": "ok", "1": "bad", "2": "bad", "3": "cur"}, "ptrs": {}}, "part": {"type": "kv", "rows": [["pivot（中位价格）", "4"], ["higher 总件数", "3"], ["equal 总件数", "0"], ["remaining", "4"], ["answer", "0"]], "hi": [], "marks": {}, "cols": ["变量", "值"]}}}, {"line": 127, "say": "4×3：等于 pivot → 只记 <b>equal 件数<\/b>。", "stats": {"轮数": 1, "扫描种类": 5, "remaining": 4, "answer": 0}, "views": {"pend": {"type": "array", "items": ["5×2", "3×4", "1×10", "8×1", "4×3", "9×2", "2×5"], "hi": [4], "marks": {"0": "ok", "1": "bad", "2": "bad", "3": "ok", "4": "cur"}, "ptrs": {}}, "part": {"type": "kv", "rows": [["pivot（中位价格）", "4"], ["higher 总件数", "3"], ["equal 总件数", "3"], ["remaining", "4"], ["answer", "0"]], "hi": [], "marks": {}, "cols": ["变量", "值"]}}}, {"line": 127, "say": "9×2：比 pivot 贵 → <b>higher<\/b>。", "stats": {"轮数": 1, "扫描种类": 6, "remaining": 4, "answer": 0}, "views": {"pend": {"type": "array", "items": ["5×2", "3×4", "1×10", "8×1", "4×3", "9×2", "2×5"], "hi": [5], "marks": {"0": "ok", "1": "bad", "2": "bad", "3": "ok", "4": "sel", "5": "cur"}, "ptrs": {}}, "part": {"type": "kv", "rows": [["pivot（中位价格）", "4"], ["higher 总件数", "5"], ["equal 总件数", "3"], ["remaining", "4"], ["answer", "0"]], "hi": [], "marks": {}, "cols": ["变量", "值"]}}}, {"line": 127, "say": "2×5：比 pivot 便宜 → <b>lower<\/b>。", "stats": {"轮数": 1, "扫描种类": 7, "remaining": 4, "answer": 0}, "views": {"pend": {"type": "array", "items": ["5×2", "3×4", "1×10", "8×1", "4×3", "9×2", "2×5"], "hi": [6], "marks": {"0": "ok", "1": "bad", "2": "bad", "3": "ok", "4": "sel", "5": "ok", "6": "cur"}, "ptrs": {}}, "part": {"type": "kv", "rows": [["pivot（中位价格）", "4"], ["higher 总件数", "5"], ["equal 总件数", "3"], ["remaining", "4"], ["answer", "0"]], "hi": [], "marks": {}, "cols": ["变量", "值"]}}}, {"line": 136, "say": "higher 共 <b>5 件<\/b> &gt; remaining 4：分界线在 higher 里面，比 pivot 便宜的全都轮不到。下一轮 pending = higher。注意比的是<b>件数<\/b>不是种类数：higher 可能只有 1 种却有很多件。", "stats": {"轮数": 1, "扫描种类": 7, "remaining": 4, "answer": 0}, "views": {"pend": {"type": "array", "items": ["5×2", "3×4", "1×10", "8×1", "4×3", "9×2", "2×5"], "hi": [], "marks": {"0": "ok", "1": "bad", "2": "bad", "3": "ok", "4": "sel", "5": "ok", "6": "bad"}, "ptrs": {}}, "part": {"type": "kv", "rows": [["pivot（中位价格）", "4"], ["higher 总件数", "5"], ["equal 总件数", "3"], ["remaining", "4"], ["answer", "0"]], "hi": ["higher 总件数"], "marks": {}, "cols": ["变量", "值"]}}}, {"line": 121, "say": "第 2 轮：pending 有 3 种，_select_value 用 median of medians 选出价格的中位数 <b>pivot = 8<\/b>。", "stats": {"轮数": 2, "扫描种类": 7, "remaining": 4, "answer": 0}, "views": {"pend": {"type": "array", "items": ["5×2", "8×1", "9×2"], "hi": [], "marks": {}, "ptrs": {}}, "part": {"type": "kv", "rows": [["pivot（中位价格）", "8"], ["higher 总件数", "5"], ["equal 总件数", "3"], ["remaining", "4"], ["answer", "0"]], "hi": ["pivot（中位价格）"], "marks": {}, "cols": ["变量", "值"]}}}, {"line": 127, "say": "5×2：比 pivot 便宜 → <b>lower<\/b>。", "stats": {"轮数": 2, "扫描种类": 8, "remaining": 4, "answer": 0}, "views": {"pend": {"type": "array", "items": ["5×2", "8×1", "9×2"], "hi": [0], "marks": {"0": "cur"}, "ptrs": {}}, "part": {"type": "kv", "rows": [["pivot（中位价格）", "8"], ["higher 总件数", "0"], ["equal 总件数", "0"], ["remaining", "4"], ["answer", "0"]], "hi": [], "marks": {}, "cols": ["变量", "值"]}}}, {"line": 127, "say": "8×1：等于 pivot → 只记 <b>equal 件数<\/b>。", "stats": {"轮数": 2, "扫描种类": 9, "remaining": 4, "answer": 0}, "views": {"pend": {"type": "array", "items": ["5×2", "8×1", "9×2"], "hi": [1], "marks": {"0": "bad", "1": "cur"}, "ptrs": {}}, "part": {"type": "kv", "rows": [["pivot（中位价格）", "8"], ["higher 总件数", "0"], ["equal 总件数", "1"], ["remaining", "4"], ["answer", "0"]], "hi": [], "marks": {}, "cols": ["变量", "值"]}}}, {"line": 127, "say": "9×2：比 pivot 贵 → <b>higher<\/b>。", "stats": {"轮数": 2, "扫描种类": 10, "remaining": 4, "answer": 0}, "views": {"pend": {"type": "array", "items": ["5×2", "8×1", "9×2"], "hi": [2], "marks": {"0": "bad", "1": "sel", "2": "cur"}, "ptrs": {}}, "part": {"type": "kv", "rows": [["pivot（中位价格）", "8"], ["higher 总件数", "2"], ["equal 总件数", "1"], ["remaining", "4"], ["answer", "0"]], "hi": [], "marks": {}, "cols": ["变量", "值"]}}}, {"line": 136, "say": "higher 共 <b>2 件<\/b> ≤ remaining 4：贵的<b>全拿<\/b>，分界线在 pivot 价位或更便宜的里面。", "stats": {"轮数": 2, "扫描种类": 10, "remaining": 4, "answer": 0}, "views": {"pend": {"type": "array", "items": ["5×2", "8×1", "9×2"], "hi": [], "marks": {"0": "bad", "1": "sel", "2": "ok"}, "ptrs": {}}, "part": {"type": "kv", "rows": [["pivot（中位价格）", "8"], ["higher 总件数", "2"], ["equal 总件数", "1"], ["remaining", "4"], ["answer", "0"]], "hi": ["higher 总件数"], "marks": {}, "cols": ["变量", "值"]}}}, {"line": 141, "say": "higher 已全拿（answer = 18，remaining = 2）。pivot 价位 8 有 1 件，拿 min(1, 2) = <b>1<\/b> 件，+8。", "stats": {"轮数": 2, "扫描种类": 10, "remaining": 1, "answer": 26}, "views": {"pend": {"type": "array", "items": ["5×2", "8×1", "9×2"], "hi": [], "marks": {"0": "bad", "1": "sel", "2": "ok"}, "ptrs": {}}, "part": {"type": "kv", "rows": [["pivot（中位价格）", "8"], ["higher 总件数", "2"], ["equal 总件数", "1"], ["remaining", "1"], ["answer", "26"]], "hi": ["answer"], "marks": {}, "cols": ["变量", "值"]}}}, {"line": 144, "say": "还剩 1 个位置，下一轮只看比 pivot 便宜的 lower：5×2。", "stats": {"轮数": 2, "扫描种类": 10, "remaining": 1, "answer": 26}, "views": {"pend": {"type": "array", "items": ["5×2", "8×1", "9×2"], "hi": [], "marks": {"0": "bad", "1": "sel", "2": "ok"}, "ptrs": {}}, "part": {"type": "kv", "rows": [["pivot（中位价格）", "8"], ["higher 总件数", "2"], ["equal 总件数", "1"], ["remaining", "1"], ["answer", "26"]], "hi": [], "marks": {}, "cols": ["变量", "值"]}}}, {"line": 121, "say": "第 3 轮：pending 有 1 种，_select_value 用 median of medians 选出价格的中位数 <b>pivot = 5<\/b>。", "stats": {"轮数": 3, "扫描种类": 10, "remaining": 1, "answer": 26}, "views": {"pend": {"type": "array", "items": ["5×2"], "hi": [], "marks": {}, "ptrs": {}}, "part": {"type": "kv", "rows": [["pivot（中位价格）", "5"], ["higher 总件数", "2"], ["equal 总件数", "1"], ["remaining", "1"], ["answer", "26"]], "hi": ["pivot（中位价格）"], "marks": {}, "cols": ["变量", "值"]}}}, {"line": 127, "say": "5×2：等于 pivot → 只记 <b>equal 件数<\/b>。", "stats": {"轮数": 3, "扫描种类": 11, "remaining": 1, "answer": 26}, "views": {"pend": {"type": "array", "items": ["5×2"], "hi": [0], "marks": {"0": "cur"}, "ptrs": {}}, "part": {"type": "kv", "rows": [["pivot（中位价格）", "5"], ["higher 总件数", "0"], ["equal 总件数", "2"], ["remaining", "1"], ["answer", "26"]], "hi": [], "marks": {}, "cols": ["变量", "值"]}}}, {"line": 136, "say": "higher 共 <b>0 件<\/b> ≤ remaining 1：贵的<b>全拿<\/b>，分界线在 pivot 价位或更便宜的里面。", "stats": {"轮数": 3, "扫描种类": 11, "remaining": 1, "answer": 26}, "views": {"pend": {"type": "array", "items": ["5×2"], "hi": [], "marks": {"0": "sel"}, "ptrs": {}}, "part": {"type": "kv", "rows": [["pivot（中位价格）", "5"], ["higher 总件数", "0"], ["equal 总件数", "2"], ["remaining", "1"], ["answer", "26"]], "hi": ["higher 总件数"], "marks": {}, "cols": ["变量", "值"]}}}, {"line": 141, "say": "higher 已全拿（answer = 26，remaining = 1）。pivot 价位 5 有 2 件，拿 min(2, 1) = <b>1<\/b> 件，+5。", "stats": {"轮数": 3, "扫描种类": 11, "remaining": 0, "answer": 31}, "views": {"pend": {"type": "array", "items": ["5×2"], "hi": [], "marks": {"0": "sel"}, "ptrs": {}}, "part": {"type": "kv", "rows": [["pivot（中位价格）", "5"], ["higher 总件数", "0"], ["equal 总件数", "2"], ["remaining", "0"], ["answer", "31"]], "hi": ["answer"], "marks": {}, "cols": ["变量", "值"]}}}, {"line": 144, "say": "背包已满，pending = lower 之后 while 条件 remaining &gt; 0 不成立，结束。", "stats": {"轮数": 3, "扫描种类": 11, "remaining": 0, "answer": 31}, "views": {"pend": {"type": "array", "items": ["5×2"], "hi": [], "marks": {"0": "sel"}, "ptrs": {}}, "part": {"type": "kv", "rows": [["pivot（中位价格）", "5"], ["higher 总件数", "0"], ["equal 总件数", "2"], ["remaining", "0"], ["answer", "31"]], "hi": [], "marks": {}, "cols": ["变量", "值"]}}}, {"line": 145, "say": "返回 <b>31<\/b>，和排序贪心一致。每轮扫一遍 pending、种类数至少减半：N + N/2 + N/4 + … = <b>O(N)<\/b>，加上 median of medians 的最坏线性选择，整体<b>最坏 O(N)<\/b>；空间 O(N)。代价是常数大、代码长。", "stats": {"轮数": 3, "扫描种类": 11, "remaining": 0, "answer": 31}, "views": {"pend": {"type": "array", "items": [], "hi": [], "marks": {}, "ptrs": {}}, "part": {"type": "kv", "rows": [["pivot（中位价格）", "5"], ["higher 总件数", "0"], ["equal 总件数", "2"], ["remaining", "0"], ["answer", "31"]], "hi": ["answer"], "marks": {}, "cols": ["变量", "值"]}}}]}, {"name": "Follow-up 1：单调队列 DP", "intro": "面试先给的通用解：样例 items = [(5,2), (3,4)]，W = 3，答案 13。", "panels": [{"id": "prev", "type": "array", "title": "previous（上一种物品处理完的 f[cap]）", "note": "紫色 = 当前窗口里的 t，绿色 = 队头（最优的 t），红框 = 队列里的候选。"}, {"id": "cur", "type": "array", "title": "current（本种物品处理后的 f[cap]）", "note": "黄色 = 刚算出来的，蓝色 = 本轮已经算完的。"}, {"id": "dq", "type": "list", "title": "candidates 单调队列（括号里是 previous[t] − value·t）", "wide": true}], "frames": [{"line": 68, "say": "处理物品 <b>5×2<\/b>。转移：new[cap] = max over t ∈ [cap−2, cap] 的 previous[t] + 5·(cap − t)，t 是「之前的物品占了几个位置」。拆开写成 5·cap + max(previous[t] − 5·t)：括号里只跟 t 有关，t 的范围是一个往右滑的窗口——这就是<b>滑动窗口最大值<\/b>，用单调队列维护。", "stats": {"状态数": 0, "入队": 0, "出队": 0}, "views": {"prev": {"type": "array", "items": ["0", "0", "0", "0"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["cap 0", "cap 1", "cap 2", "cap 3"]}, "cur": {"type": "array", "items": ["?", "?", "?", "?"], "hi": [], "marks": {}, "ptrs": {}}, "dq": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": false}}}, {"line": 80, "say": "cap = <b>0<\/b>：窗口 t ∈ [0, 0]，单调队列 [0]（变换值递减），队头 t = <b>0<\/b> 最好：previous[0] = 0 再本种拿 0 件，= <b>0<\/b>。", "stats": {"状态数": 1, "入队": 1, "出队": 0}, "views": {"prev": {"type": "array", "items": ["0", "0", "0", "0"], "hi": [0], "marks": {"0": "ok"}, "ptrs": {}, "labels": ["cap 0", "cap 1", "cap 2", "cap 3"]}, "cur": {"type": "array", "items": ["0", "?", "?", "?"], "hi": [], "marks": {"0": "cur"}, "ptrs": {}}, "dq": {"type": "list", "items": ["t=0 (0)"], "hi": [0], "marks": {"0": "ok"}, "vertical": false}}}, {"line": 80, "say": "cap = <b>1<\/b>：窗口 t ∈ [0, 1]，单调队列 [0, 1]（变换值递减），队头 t = <b>0<\/b> 最好：previous[0] = 0 再本种拿 1 件，= <b>5<\/b>。", "stats": {"状态数": 2, "入队": 2, "出队": 0}, "views": {"prev": {"type": "array", "items": ["0", "0", "0", "0"], "hi": [0, 1], "marks": {"0": "ok", "1": "sel"}, "ptrs": {}, "labels": ["cap 0", "cap 1", "cap 2", "cap 3"]}, "cur": {"type": "array", "items": ["0", "5", "?", "?"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {}}, "dq": {"type": "list", "items": ["t=0 (0)", "t=1 (-5)"], "hi": [0], "marks": {"0": "ok"}, "vertical": false}}}, {"line": 80, "say": "cap = <b>2<\/b>：窗口 t ∈ [0, 2]，单调队列 [0, 1, 2]（变换值递减），队头 t = <b>0<\/b> 最好：previous[0] = 0 再本种拿 2 件，= <b>10<\/b>。", "stats": {"状态数": 3, "入队": 3, "出队": 0}, "views": {"prev": {"type": "array", "items": ["0", "0", "0", "0"], "hi": [0, 1, 2], "marks": {"0": "ok", "1": "sel", "2": "sel"}, "ptrs": {}, "labels": ["cap 0", "cap 1", "cap 2", "cap 3"]}, "cur": {"type": "array", "items": ["0", "5", "10", "?"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {}}, "dq": {"type": "list", "items": ["t=0 (0)", "t=1 (-5)", "t=2 (-10)"], "hi": [0], "marks": {"0": "ok"}, "vertical": false}}}, {"line": 80, "say": "cap = <b>3<\/b>：窗口 t ∈ [1, 3]，单调队列 [1, 2, 3]（变换值递减），队头 t = <b>1<\/b> 最好：previous[1] = 0 再本种拿 2 件，= <b>10<\/b>。 t = 0 滑出窗口（popleft）。", "stats": {"状态数": 4, "入队": 4, "出队": 1}, "views": {"prev": {"type": "array", "items": ["0", "0", "0", "0"], "hi": [1, 2, 3], "marks": {"1": "ok", "2": "sel", "3": "sel"}, "ptrs": {}, "labels": ["cap 0", "cap 1", "cap 2", "cap 3"]}, "cur": {"type": "array", "items": ["0", "5", "10", "10"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "cur"}, "ptrs": {}}, "dq": {"type": "list", "items": ["t=1 (-5)", "t=2 (-10)", "t=3 (-15)"], "hi": [0], "marks": {"0": "ok"}, "vertical": false}}}, {"line": 68, "say": "处理物品 <b>3×4<\/b>。转移：new[cap] = max over t ∈ [cap−4, cap] 的 previous[t] + 3·(cap − t)，t 是「之前的物品占了几个位置」。", "stats": {"状态数": 4, "入队": 4, "出队": 1}, "views": {"prev": {"type": "array", "items": ["0", "5", "10", "10"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["cap 0", "cap 1", "cap 2", "cap 3"]}, "cur": {"type": "array", "items": ["?", "?", "?", "?"], "hi": [], "marks": {}, "ptrs": {}}, "dq": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": false}}}, {"line": 80, "say": "cap = <b>0<\/b>：窗口 t ∈ [0, 0]，单调队列 [0]（变换值递减），队头 t = <b>0<\/b> 最好：previous[0] = 0 再本种拿 0 件，= <b>0<\/b>。", "stats": {"状态数": 5, "入队": 5, "出队": 1}, "views": {"prev": {"type": "array", "items": ["0", "5", "10", "10"], "hi": [0], "marks": {"0": "ok"}, "ptrs": {}, "labels": ["cap 0", "cap 1", "cap 2", "cap 3"]}, "cur": {"type": "array", "items": ["0", "?", "?", "?"], "hi": [], "marks": {"0": "cur"}, "ptrs": {}}, "dq": {"type": "list", "items": ["t=0 (0)"], "hi": [0], "marks": {"0": "ok"}, "vertical": false}}}, {"line": 80, "say": "cap = <b>1<\/b>：窗口 t ∈ [0, 1]，单调队列 [1]（变换值递减），队头 t = <b>1<\/b> 最好：previous[1] = 5 再本种拿 0 件，= <b>5<\/b>。 t = 0 的变换值不比新来的 t = 1 大、又更老，<b>永远不会再当最优<\/b>，从队尾 pop 掉。", "stats": {"状态数": 6, "入队": 6, "出队": 2}, "views": {"prev": {"type": "array", "items": ["0", "5", "10", "10"], "hi": [1], "marks": {"1": "ok", "0": "sel"}, "ptrs": {}, "labels": ["cap 0", "cap 1", "cap 2", "cap 3"]}, "cur": {"type": "array", "items": ["0", "5", "?", "?"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {}}, "dq": {"type": "list", "items": ["t=1 (2)"], "hi": [0], "marks": {"0": "ok"}, "vertical": false}}}, {"line": 80, "say": "cap = <b>2<\/b>：窗口 t ∈ [0, 2]，单调队列 [2]（变换值递减），队头 t = <b>2<\/b> 最好：previous[2] = 10 再本种拿 0 件，= <b>10<\/b>。 t = 1 的变换值不比新来的 t = 2 大、又更老，<b>永远不会再当最优<\/b>，从队尾 pop 掉。", "stats": {"状态数": 7, "入队": 7, "出队": 3}, "views": {"prev": {"type": "array", "items": ["0", "5", "10", "10"], "hi": [2], "marks": {"2": "ok", "0": "sel", "1": "sel"}, "ptrs": {}, "labels": ["cap 0", "cap 1", "cap 2", "cap 3"]}, "cur": {"type": "array", "items": ["0", "5", "10", "?"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {}}, "dq": {"type": "list", "items": ["t=2 (4)"], "hi": [0], "marks": {"0": "ok"}, "vertical": false}}}, {"line": 80, "say": "cap = <b>3<\/b>：窗口 t ∈ [0, 3]，单调队列 [2, 3]（变换值递减），队头 t = <b>2<\/b> 最好：previous[2] = 10 再本种拿 1 件，= <b>13<\/b>。 每个 cap 最多入队、出队各一次，所以一种物品 O(W)，全部 <b>O(N·W)<\/b>；不用再枚举拿几件。", "stats": {"状态数": 8, "入队": 8, "出队": 3}, "views": {"prev": {"type": "array", "items": ["0", "5", "10", "10"], "hi": [2, 3], "marks": {"2": "ok", "0": "sel", "1": "sel", "3": "sel"}, "ptrs": {}, "labels": ["cap 0", "cap 1", "cap 2", "cap 3"]}, "cur": {"type": "array", "items": ["0", "5", "10", "13"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "cur"}, "ptrs": {}}, "dq": {"type": "list", "items": ["t=2 (4)", "t=3 (1)"], "hi": [0], "marks": {"0": "ok"}, "vertical": false}}}, {"line": 84, "say": "返回 previous[3] = <b>13<\/b>，和贪心一致。DP 是通用有界背包，没用到「重量都是 1」，所以 W 大时 O(N·W) 远不如贪心的 O(N log N)。", "stats": {"状态数": 8, "入队": 8, "出队": 3}, "views": {"prev": {"type": "array", "items": ["0", "5", "10", "13"], "hi": [], "marks": {"3": "ok"}, "ptrs": {}, "labels": ["cap 0", "cap 1", "cap 2", "cap 3"]}, "dq": {"type": "list", "items": [], "hi": [], "marks": {}, "vertical": false}, "cur": {"type": "array", "items": ["0", "5", "10", "13"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "cur"}, "ptrs": {}}}}]}], "why": {"title": "为什么能贪心，而不是写背包 DP", "nav": "为什么能贪心", "intro": ["看到「背包」第一反应是 DP：f[cap] = 最多装 cap 件的最大价值，有界背包要枚举每种拿几件。它对，但它解的是<b>通用<\/b>问题——没用到「每件重量都是 1」这个条件。", "重量全是 1 时没有「搭配」：拿了一件便宜的、留着一件贵的，把它们<b>交换<\/b>，占的位置不变、价值变大。所以最优解就是所有件里最贵的 min(W, 总件数) 件——这是 Top-W 问题，不是背包。"], "boxes": [{"win": true, "tag": "主解：排序贪心", "title": "按价值降序，整种整种拿", "items": ["交换论证：最优解里不可能「便宜的拿了、贵的剩着」，否则交换后更优。", "每种拿 min(count, remaining) 件，一次 O(1)；count = 10¹² 也不用展开。", "不变量：处理完前 t 种后，answer = 已拿的 W − remaining 件之和，它们不比后面任何一件便宜。", "时间 O(N log N)（排序），空间 O(N)，和 W、件数都无关。"]}, {"win": false, "tag": "最自然的做法：有界背包 DP", "title": "对，但慢，而且没看穿", "items": ["朴素转移每个 cap 枚举拿 t 件：O(N·W·min(C, W))。", "单调队列去掉 t 这层：O(N·W)，空间 O(W)（场景 3）。", "W 可以很大，O(N·W) 直接超时；贪心根本不看 W。", "价值：重量不全是 1 时（Follow-up 3）交换论证失效，只能回到 DP。"]}, {"win": false, "tag": "展开成一件件再排序", "title": "直观但内存爆", "items": ["把每种展开成 count 件，排序后取前 W 件：O(M log M)，M 是总件数。", "测试里有 count = 10¹²，展开不可能。", "适合当小数据对拍：sol 的随机测试就这么验证。"]}, {"win": true, "tag": "Follow-up 2：加权快速选择", "title": "只找分界价位，最坏 O(N)", "items": ["我们只关心「第 W 件的价格」：比它贵的全拿、等于它的拿一部分、便宜的不拿。", "每轮按价格中位数三分，按 higher 的<b>件数<\/b>决定往哪走；种类数每轮至少减半。", "median of medians 保证 pivot 不偏，最坏 O(N)；随机 pivot 只是期望 O(N)。", "常数大、代码长，面试里作为追问的最优答案讲。"]}]}, "scale": {"title": "规模一变，谁先扛不住", "intro": ["滑块调种类数 N、容量 W 和总件数 M。条长是基本操作数（log 以 2 为底），每组按最大的那条画满。"], "params": [{"id": "N", "label": "种类数 N", "min": 1, "max": 7, "val": 4, "log": true}, {"id": "W", "label": "容量 W", "min": 0, "max": 9, "val": 5, "log": true}, {"id": "M", "label": "总件数 M", "min": 1, "max": 12, "val": 7, "log": true}], "groups": [{"title": "时间：基本操作数", "unit": " 步", "rows": [["快速选择：N（常数约 10）", "10*N", "g"], ["排序贪心：N·log N", "N*lg(N)", "g"], ["单调队列 DP：N·W", "N*(W+1)", "c"], ["展开排序：M·log M", "M*lg(M)", "c"]]}, {"title": "额外空间", "unit": " 个", "rows": [["排序贪心 / 快速选择：N", "N", "g"], ["单调队列 DP：W", "W+1", ""], ["展开排序：M", "M", "c"]]}], "note": "快速选择按 median of medians 的常数约 10 估；DP 每个容量入队出队各一次。M 和 W 可以远大于 N（测试里有 10¹² 件），这时只有贪心和快速选择不受影响。"}, "ops": {"title": "每个操作到底花多少", "intro": ["N 是种类数。贪心和选择法都按「种类」整块处理，永远不展开成一件件；DP 按「容量」逐格处理。"], "cols": ["操作", "代码", "做了什么", "代价", "动画里在哪"], "code_col": 1, "cost_col": 3, "rows": [["排序", "sorted(items, key=..., reverse=True)", "按单件价值降序排种类", "O(N log N)", "场景 1 第 1 帧"], ["整种拿", "take = min(count, remaining)", "一种物品能拿几件一次算完", "O(1)", "场景 1 绿色 / 紫色"], ["提前停", "break", "背包满了，后面都更便宜", "O(1)", "场景 1 半透明"], ["选 pivot", "_select_value(..., len(pending) // 2)", "median of medians 找价格中位数", "最坏 O(当前种类数)", "场景 2 每轮第 1 帧"], ["三分一遍", "if value > pivot: ...", "分 higher / equal / lower，累计件数", "O(当前种类数)", "场景 2 逐个上色"], ["按件数定方向", "if higher_count > remaining", "分界线在 higher 里，还是更便宜那边", "O(1)，种类数每轮减半", "场景 2 判断帧"], ["DP 一个状态", "current[capacity] = value * capacity + (...)", "取窗口最大值作转移", "均摊 O(1)", "场景 3 黄色格"], ["单调队列进出", "candidates.pop / popleft / append", "维护窗口里变换值递减", "每个 cap 各至多一次", "场景 3 队列"]]}, "cmp_note": "N 种类数、W 容量、M 总件数。面试可以先给 DP 表示会做背包，马上说「重量全是 1 → 交换论证 → 就是 Top-W」换成 O(N log N) 贪心；追问再给加权快速选择 O(N)。三步走就是面试官想听的 trade-off。", "extra": [{"id": "proof", "title": "为什么答案一定对（不变量）", "nav": "为什么一定对", "html": "<ol><li><b>交换论证<\/b>：任取一个最优方案，若它拿了价值 a 的一件、留下价值 b &gt; a 的一件，交换后件数不变、价值 +（b − a）&gt; 0，矛盾。所以最优方案 = 最贵的 min(W, M) 件（同价可任意取）。<\/li><li><b>贪心不变量<\/b>：处理完前 t 种（按价值降序）后，answer 是已拿 W − remaining 件之和，且它们是全部件里最贵的那么多件。下一种整块或部分拿，仍保持；remaining = 0 时 break，后面都不该拿。<\/li><li><b>选择法不变量<\/b>：每轮开始时，answer 已经计入了所有「一定要拿」的件，pending 恰好是「分界线可能落在其中」的种类，remaining 是还要从 pending 里拿的件数。按 higher 件数分情况：&gt; remaining 则 pivot 及更便宜的都拿不到，丢掉；否则 higher 全拿、pivot 价位拿 min(equal, remaining)，只剩 lower 待定。<\/li><li><b>选择法复杂度<\/b>：pivot 是种类价格的中位数，higher 和 lower 各至多约一半种类，所以每轮种类数减半，总扫描 N + N/2 + … = O(N)。<\/li><li><b>DP 不变量<\/b>：处理完前 k 种后 previous[cap] = 前 k 种在最多装 cap 件时的最大价值；单调队列里存的 t 按 previous[t] − value·t 递减，队头就是窗口 [cap − count, cap] 里的最大值。<\/li><\/ol>"}, {"id": "bugs", "title": "易错现场", "nav": "易错现场", "html": "<p>以下都来自 notes 的实跑记录：<\/p><table><tr><th>写错的地方<\/th><th>输入<\/th><th>错误<\/th><th>正确<\/th><\/tr><tr><td>排序方向反了（升序）<\/td><td>[(5,2), (3,4)]，W = 3<\/td><td>9<\/td><td>13<\/td><\/tr><tr><td>选择法按种类数判断 len(higher) &gt; remaining<\/td><td>[(9,5), (8,5), (1,5)]，W = 3<\/td><td>29（超载，remaining 变 −2）<\/td><td>27<\/td><\/tr><tr><td>pivot 价位按 1 件算 equal_count += 1<\/td><td>[(3,4)]，W = 4<\/td><td>3<\/td><td>12<\/td><\/tr><tr><td>take = count 忘了和 remaining 取 min<\/td><td>[(5,10)]，W = 3<\/td><td>50<\/td><td>15<\/td><\/tr><tr><td>单调队列过期条件多了等号 &lt;= capacity − count<\/td><td>样例<\/td><td>11（最多只能拿 count − 1 件）<\/td><td>13<\/td><\/tr><\/table>"}], "uml": [{"title": "类图：四个函数的关系", "src": "classDiagram\n  class KnapsackModule {\n    +best_sort(items, W) int\n    +best_select(items, W) int\n    +best_dp(items, W) int\n    -_select_value(values, rank) int\n  }\n  class Item {\n    +value int\n    +count int\n  }\n  class SelectRound {\n    +pending list\n    +pivot int\n    +higher list\n    +lower list\n    +higher_count int\n    +equal_count int\n  }\n  KnapsackModule ..> Item : 按种类处理\n  KnapsackModule *-- SelectRound : best_select 每轮\n  SelectRound ..> KnapsackModule : 调 _select_value 选 pivot"}, {"title": "主解流程", "src": "flowchart TD\n  A[按 value 降序排序] --> B[remaining = W, answer = 0]\n  B --> C{还有物品?}\n  C -- 否 --> R[返回 answer]\n  C -- 是 --> D{remaining = 0?}\n  D -- 是 --> R\n  D -- 否 --> E[take = min count, remaining]\n  E --> F[answer 加 value 乘 take]\n  F --> G[remaining 减 take]\n  G --> C"}, {"title": "选择法一轮", "src": "flowchart TD\n  A[pending 里选价格中位数 pivot] --> B[三分 higher, equal, lower]\n  B --> C{higher 总件数 大于 remaining?}\n  C -- 是 --> D[pending = higher]\n  C -- 否 --> E[higher 全拿]\n  E --> F[pivot 价位拿 min equal, remaining]\n  F --> G[pending = lower]\n  D --> H{pending 非空 且 remaining 大于 0?}\n  G --> H\n  H -- 是 --> A\n  H -- 否 --> I[返回 answer]"}], "understand": {"plain": ["给你 <b>items<\/b>：每一种东西是 (<b>单件价值 value<\/b>, <b>件数 count<\/b>)；还有背包容量 <b>W<\/b>。", "每件东西都只占背包 <b>1 格<\/b>，背包一共 W 格。同一种可以拿好几件（不超过 count），不要求装满。", "要你求：最多能装走的<b>总价值<\/b>。"], "examples": [{"name": "样例 1", "input": {"items（单价, 件数）": {"type": "array", "items": ["5×2", "3×4"], "hi": [], "marks": {}, "ptrs": {}}, "W（背包格数）": {"type": "array", "items": ["3"], "hi": [], "marks": {}, "ptrs": {}}}, "output": {"最大总价值": {"type": "array", "items": ["13"], "hi": [], "marks": {"0": "ok"}, "ptrs": {}}}, "why": "摊开是 5、5、3、3、3、3，只能拿 3 件，挑最贵的 5、5、3 = <b>13<\/b>。"}, {"name": "样例 2", "input": {"items（单价, 件数）": {"type": "array", "items": ["5×2", "3×4", "1×10"], "hi": [], "marks": {}, "ptrs": {}}, "W（背包格数）": {"type": "array", "items": ["5"], "hi": [], "marks": {}, "ptrs": {}}}, "output": {"最大总价值": {"type": "array", "items": ["19"], "hi": [], "marks": {"0": "ok"}, "ptrs": {}}}, "why": "最贵的 5 件是 5、5、3、3、3，价值 1 的一件不拿，合计 <b>19<\/b>。"}], "rules": [{"rule": "count 是件数，一种可以拿好几件，不是 0/1 背包。", "eg": "样例 1 当成「每种只拿一件」得 8，正确是 13。"}, {"rule": "不要求装满，件数不够就全拿。", "eg": "items = [(5, 2)]，W = 10 -> 10。"}, {"rule": "件数可以是 0，那种一件都没有。", "eg": "items = [(100, 0), (2, 3)]，W = 2 -> 4。"}, {"rule": "value 是单件价值，不是这一种的总价。", "eg": "按「单价 × 件数」排、先拿 (3, 4)，样例 1 得 9，正确是 13。"}], "idea": {"signals": ["「每件重量都是 1」：所有件占地一样 -> 背包的「搭配」难处没了，只比价格 -> 贪心挑最贵的。", "「有界背包、最大价值」：面试官先想看背包 DP，写出 O(NW) 再看穿它。", "count 能到 10^12、W 也可能很大：不能摊开成一件件，也不能按容量做 DP -> 要按「种」整块处理。", "「挑最贵的 W 件」是 Top-K：只要知道第 W 件的价格就够 -> 排序 O(N log N)，再追到快速选择 O(N)。"], "derive": ["手算时我们做的是：把件摊开，从最贵的往下拿，拿满 W 件。", "同一种的件价格一样，一定连着被拿 -> 按单价降序排「种」，每种整块拿 min(count, remaining)，这就是 best_sort。", "其实只关心第 W 件的价格这一条线：比它贵的全拿、等于它的拿一部分 -> 按件数加权的快速选择 best_select。", "重量一旦不是 1，「只看价格」不成立，只能回到 DP（follow-up 3）。"], "why": ["<b>便宜的拿了、贵的剩着，一定不是最优<\/b>：把那件换成贵的，占地不变（都是 1 格），总价变大。", "<b>所以最优解 = 最贵的 min(W, 总件数) 件<\/b>；按单价降序整块拿，拿到的正好是这些件。", "<b>整块拿不会出错<\/b>：同一种的件价格相同，拿哪几件都一样，只有件数要紧。"], "not": ["当成 0/1 背包（每种只拿一件）：样例 1 得 <b>8<\/b>，正确 13。", "按「单价 × 件数」这一种的总价排：先拿 (3, 4)，样例 1 得 <b>9<\/b>，正确 13。", "把每件展开再排序：答案对，但 count = 10^12 时内存直接爆（sol 测试里就有这一条）。"]}, "ask": ["每件重量真的都是 1 吗？（是，整题的钥匙）", "价值会是 0 或负数吗？（sol 假设正整数）", "件数不到 W 怎么办？（全拿，不要求装满）", "N、W、count 多大？（count 可到 10^12，不能展开）"], "card": "<p><b>题目<\/b>：每种东西 (单件价值, 件数)，每件占背包 1 格，背包 W 格。<\/p><p><b>求<\/b>：最多装走多少钱（同一种可拿多件，不必装满）。<\/p><p><b>样例 1<\/b>：items = [(5, 2), (3, 4)]，W = 3 -> <b>13<\/b>。<\/p><p>左边先像人一样手算一遍，不看代码。<\/p>"}, "code": "# ===== 题目理解 =====\n# 每种物品给出（单件价值 value，数量 count），每件重量都是 1。\n# 在总件数不超过容量 W 的条件下，求能拿到的最大总价值。\n# 假设：W 和数量为非负整数，价值为正整数；总件数不足 W 就全拿。\n# ===== 样例答案 =====\n# 输入 items = [(5, 2), (3, 4)], W = 3 -> 输出 13。\n# 拿两件价值 5 的物品，再拿一件价值 3 的物品。\n# ===== 核心思路（分步骤）=====\n# 1. 因为每件重量相同，若拿了便宜物品却留下贵物品，交换后价值会提高。\n# 2. 因此按价值降序，每种尽量拿，直到容量用完；不需要展开所有物品。\n# 3. DP 也可求解：处理每种物品，用滑动窗口最大值优化数量枚举。\n# 4. 快速选择按价格分成贵、相等、便宜三组，用各组总件数确定分界。\n#    用 median-of-medians 选枢轴，保证最坏 O(N)，而非随机选择的期望 O(N)。\n# ===== 代码结构 =====\n# - best_sort(items, W)：排序贪心；无需建图。\n# - best_dp(items, W)：单调队列优化的有界背包，作为独立对拍实现。\n# - _select_value(values, rank)：确定性选择第 rank 小的价格，rank 从 0 开始。\n# - best_select(items, W)：按数量加权选择价格分界。\n# - main：初始化样例，运行边界测试和随机对拍。\n# ===== 复杂度 =====\n# N 为种类数，W 为容量，M 为总件数，C 为单种最大数量，D 为不同价格数。\n# 排序法时间 O(N log(N+1))，因为按种类排序；空间 O(N)，因为保存排序结果。\n# DP 时间 O(N(W+1))，因为各容量只入队出队一次；空间 O(W+1)，保存状态和队列。\n# 选择法最坏时间 O(N)，因为每轮种类数减半；空间 O(N)，保存分区和递归列表。\n# 对比：朴素展开排序时间 O(M log(M+1))、空间 O(M)；主解不展开数量，M 很大时更好。\n# 朴素 DP 枚举拿取数量需 O(N(W+1)(min(C,W)+1)) 时间；单调队列去掉数量循环。\n# 合同规定参数名 W，不可改名；函数内立即转成完整名称 capacity_limit。\n# ===== 解法对比 =====\n# - 朴素展开排序：时间 O(M log(M+1))，空间 O(M) | 优势：直观，易对拍。\n#   劣势：数量大时内存开销大 | 什么时候选它：小数据验证正确性。\n# - 排序贪心（主解）：时间 O(N log(N+1))，空间 O(N) | 优势：简单，不依赖容量大小。\n#   劣势：仍需全排序 | 什么时候选它：单位重量问题的默认面试解法。\n# - 单调队列 DP：时间 O(N(W+1))，空间 O(W+1) | 优势：展示有界背包状态转移。\n#   劣势：容量大时慢 | 什么时候选它：容量小或需要独立实现进行对拍。\n# - 确定性快速选择：时间 O(N)，空间 O(N) | 优势：最坏线性，不需全排序。\n#   劣势：实现更复杂、常数较大 | 什么时候选它：追问最优渐进复杂度。\n\nfrom collections import deque\n\n\ndef best_sort(items: list[tuple[int, int]], W: int) -> int:\n    # 🔴 改动4：保留合同参数 W，内部使用完整名称，兼容 W=... 关键字调用。\n    capacity_limit = W  # 容量上限 capacity limit，W 是合同要求的唯一单字母参数\n    # 按价格降序的物品 sorted items，每项是（价值 value，数量 count）。\n    ordered_items = sorted(items, key=lambda item: item[0], reverse=True)\n    remaining = capacity_limit  # 剩余容量 remaining capacity\n    answer = 0  # 已拿物品总价值 total value\n    for value, count in ordered_items:\n        if remaining == 0:\n            break\n        take = min(count, remaining)  # 本种拿取数量 quantity taken\n        answer += value * take\n        remaining -= take\n    return answer\n\n\n# ===== Follow-up 1：面试先给的 O(NW) DP =====\n# 复杂度：时间 O(N(W+1))，因为每种遍历各容量且队列操作均摊 O(1)；\n# 空间 O(W+1)，因为保存两轮状态和一个候选队列。\ndef best_dp(items, W):\n    # 🔴 改动4：合同参数 W 不变，内部容量统一使用完整名称。\n    capacity_limit = W  # 容量上限 capacity limit\n    # 🔴 改动1：以容量状态代替价格排序，支持按种类逐步决策。\n    previous = [0] * (capacity_limit + 1)  # 上一轮最优值 previous optimal values\n    for value, count in items:\n        # 🔴 改动2：转移写成 value*capacity + max(previous[t]-value*t)。\n        # t 在 [capacity-count, capacity] 中，单调队列让每个状态只处理常数次。\n        current = [0] * (capacity_limit + 1)  # 本轮最优值 current optimal values\n        candidates = deque()  # 候选下标 candidate indices，变换后的值单调递减\n        for capacity in range(capacity_limit + 1):\n            while candidates and candidates[0] < capacity - count:\n                candidates.popleft()\n            adjusted = previous[capacity] - value * capacity  # 变换值 adjusted value\n            while candidates:\n                last_index = candidates[-1]  # 队尾容量 last candidate capacity\n                if previous[last_index] - value * last_index > adjusted:\n                    break\n                candidates.pop()\n            candidates.append(capacity)\n            current[capacity] = value * capacity + (\n                previous[candidates[0]] - value * candidates[0]\n            )\n        previous = current\n    return previous[capacity_limit]\n\n\n# ===== Follow-up 2：最坏 O(N) 的快速选择 =====\n# 复杂度：时间 O(N)，因为五元组中位数保证递归分区按固定比例缩小；\n# 空间 O(N)，因为各层价格列表的大小之和为几何级数，递归栈 O(log(N+1))。\ndef _select_value(values, rank):\n    # 价格列表 values；目标下标 target rank。所有递归输入均非空。\n    if len(values) <= 5:\n        return sorted(values)[rank]\n    medians = []  # 每五个价格一组的中位数 group medians\n    for start in range(0, len(values), 5):\n        group = sorted(values[start:start + 5])  # 当前小组 current group\n        medians.append(group[len(group) // 2])\n    pivot = _select_value(medians, len(medians) // 2)  # 枢轴 pivot value\n    lower = [value for value in values if value < pivot]  # 更小价格 lower values\n    higher = [value for value in values if value > pivot]  # 更大价格 higher values\n    equal_count = len(values) - len(lower) - len(higher)  # 相等种类数 equal count\n    if rank < len(lower):\n        return _select_value(lower, rank)\n    if rank < len(lower) + equal_count:\n        return pivot\n    return _select_value(higher, rank - len(lower) - equal_count)\n\n\n# 复杂度：时间 O(N)，因为每轮线性选中位数且待选种类数至少减半；\n# 空间 O(N)，因为保存待选列表、分区和中位数选择的递归列表。\ndef best_select(items: list[tuple[int, int]], W: int) -> int:\n    # 🔴 改动4：合同参数 W 不变，内部容量统一使用完整名称。\n    capacity_limit = W  # 容量上限 capacity limit\n    # 🔴 改动1：复制物品列表代替全排序，通过分区缩小搜索范围，避免 O(N log N)。\n    pending = list(items)  # 尚待选择的物品 pending items\n    remaining = capacity_limit  # 剩余容量 remaining capacity\n    answer = 0  # 已确定的总价值 accumulated value\n    while pending and remaining > 0:\n        # 🔴 改动2：按种类数选中位价格，使每轮留下的种类数至多约一半。\n        pivot = _select_value([value for value, count in pending], len(pending) // 2)\n        higher = []  # 比枢轴贵的物品 higher-value items\n        lower = []  # 比枢轴便宜的物品 lower-value items\n        higher_count = 0  # 贵物品总件数 higher item quantity\n        higher_total = 0  # 贵物品总价值 higher item total value\n        equal_count = 0  # 枢轴价格的总件数 equal-value item quantity\n        for value, count in pending:\n            if value > pivot:\n                higher.append((value, count))\n                higher_count += count\n                higher_total += value * count\n            elif value < pivot:\n                lower.append((value, count))\n            else:\n                equal_count += count\n        # 🔴 改动3：按总件数判断容量落在哪组，而非按种类数判断。\n        if higher_count > remaining:\n            pending = higher\n            continue\n        answer += higher_total\n        remaining -= higher_count\n        take = min(equal_count, remaining)  # 分界价格拿取数量 boundary quantity\n        answer += pivot * take\n        remaining -= take\n        pending = lower\n    return answer\n\n\n# ===== Follow-up 3：重量不再都是 1（仅思路） =====\n# 复杂度：二进制拆分后时间 O(N log(C+1)(W+1))，因为每个拆分块遍历容量；\n# 空间 O(W+1)，因为可逐个生成拆分块并倒序更新一维 DP。\n# 交换论证失效：单件更贵可能占更多容量。改用按重量转移的有界背包 DP，\n# 或把数量二进制拆分，转成 0/1 背包；上面的单位重量队列转移不能直接套用。\n# ===== Follow-up 4：价值可以为负（仅思路） =====\n# 复杂度：过滤加排序时间 O(N log(N+1))，因为排序占主导；空间 O(N)，保存过滤结果。\n# 若过滤后用选择法，时间 O(N)、空间 O(N)，因为过滤和选择均线性。\n# 先过滤 value <= 0 的物品再求解，因为不要求装满，不拿这些物品更优或等价。\n# ===== Follow-up 5：输出具体拿了哪些（仅思路） =====\n# 复杂度：排序版时间 O(N log(N+1))、选择版 O(N)，因为记录每种数量只需 O(1)；\n# 两版空间均 O(N)，因为额外保存每种拿取数量，不逐件展开输出。\n# 排序时保留原种类下标，在 answer += value * take 处记录每种拿取数量。\n# 选择法在确定整组全拿或确定分界价格数量时，同样记录原下标和数量。\n# ===== 常见追问：流式数据 =====\n# 复杂度：时间 O(M log(W+1))，因为每件至多操作一次堆；空间 O(W)，因为只存 W 件。\n# 流式：按单件维护大小不超过 W 的小根堆，只替换更便宜的堆顶。\n# 设 M 为总件数，时间 O(M log(W+1))、空间 O(W)，不是按种类数 N 计时。\n# W 也很大时按价格桶累计数量；空间取决于不同价格数，需能容纳这些桶。\n# 桶方案时间 O(N + D log(D+1))，因为累计后按价格排序；空间 O(D)，因为每种价格一个桶。\n# ===== 常见追问：多线程 =====\n# 设 P 为线程数，K 为合并后的压缩候选种类数，K <= N。\n# 复杂度：均衡分片时并行时间 O(N/P + K)，因为本地选择后还需合并选择；\n# 总工作量 O(N + K)、总空间 O(N)，因为各分片和压缩候选总大小不超过线性规模。\n# 多线程：每个分片先选本地 top-W，再合并候选选全局 top-W。\n# 每种数量仍可压缩存储；本地未入选的物品不会成为全局必需的更优候选。\n\n\nif __name__ == '__main__':\n    import random\n\n    # 初始化输入 init input\n    sample_items = [(5, 2), (3, 4)]  # 样例物品 sample items\n    sample_capacity = 3  # 样例容量 sample capacity\n    # 测试用例 test cases：样例、空输入、零容量、不足容量、重复价格与零数量。\n    test_cases = [\n        (sample_items, sample_capacity, 13),\n        ([], 4, 0),\n        (sample_items, 0, 0),\n        ([(5, 2), (3, 1)], 10, 13),\n        ([(7, 2), (7, 3), (1, 9)], 4, 28),\n        ([(100, 0), (2, 3)], 2, 4),\n        ([(8, 0), (4, 0)], 5, 0),\n        ([(9, 10**12), (2, 1)], 2, 18),\n    ]\n    for test_items, test_capacity, expected in test_cases:\n        for solver in (best_sort, best_select, best_dp):\n            assert solver(test_items, test_capacity) == expected\n\n    generator = random.Random(0)  # 固定随机数生成器 seeded random generator\n    for iteration in range(500):\n        random_items = [\n            (generator.randint(1, 20), generator.randint(0, 5))\n            for index in range(generator.randint(0, 15))\n        ]  # 随机物品 random items\n        random_capacity = generator.randint(0, 30)  # 随机容量 random capacity\n        expanded_values = []  # 小规模暴力展开 single-item values for brute force\n        for value, count in random_items:\n            expanded_values.extend([value] * count)\n        expected = sum(sorted(expanded_values, reverse=True)[:random_capacity])\n        for solver in (best_sort, best_select, best_dp):\n            assert solver(random_items, random_capacity) == expected\n    print('ok')\n"};
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const SRC = D.code, LINES = SRC.split('\n');
+const HLL = pyHL(SRC);
+const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { RED.add(i); if (/^\s*#/.test(l) && i + 1 < LINES.length && LINES[i + 1].trim()) RED.add(i + 1); } });
+
+/* ---------- 静态部分 ---------- */
+$('lead').innerHTML = D.lead;
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+$('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
+$('whyT').textContent = D.why.title;
+$('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('whyB').innerHTML = D.why.boxes.map(b => '<div class="box ' + (b.win ? 'win' : 'lose') + '"><span class="tag">' + esc(b.tag) + '</span><h3>' + b.title + '</h3><ol>' + b.items.map(x => '<li>' + x + '</li>').join('') + '</ol></div>').join('');
+
+/* 规模滑块：rows 的 expr 是参数的 JS 表达式 */
+const S = D.scale;
+$('scT').textContent = S.title;
+$('scI').innerHTML = (S.intro || []).map(p => '<p>' + p + '</p>').join('');
+const fmt = n => n >= 1e12 ? (n / 1e12).toFixed(1) + ' 万亿' : n >= 1e8 ? (n / 1e8).toFixed(1) + ' 亿' : n >= 1e4 ? (n / 1e4).toFixed(1) + ' 万' : (Math.round(n * 10) / 10).toString();
+$('scS').innerHTML = S.params.map(p => '<div class="sl"><label for="sp_' + p.id + '">' + esc(p.label) + '</label><input id="sp_' + p.id + '" type="range" min="' + p.min + '" max="' + p.max + '" step="' + (p.step || (p.log ? 0.1 : 1)) + '" value="' + p.val + '"><span class="big" id="spv_' + p.id + '"></span></div>').join('');
+const exprs = S.groups.map(g => g.rows.map(r => new Function(...S.params.map(p => p.id), 'const lg=x=>Math.max(1,Math.log2(Math.max(1,x)));return (' + r[1] + ');')));
+function scaleDraw() {
+  const vals = S.params.map(p => { const raw = +$('sp_' + p.id).value; let v = p.log ? Math.round(10 ** raw) : raw; if (p.min_of) v = Math.min(v, vals_tmp[p.min_of] ?? v); vals_tmp[p.id] = v; return v; });
+  S.params.forEach((p, i) => $('spv_' + p.id).textContent = fmt(vals[i]));
+  $('scB').innerHTML = S.groups.map((g, gi) => {
+    const v = g.rows.map((r, ri) => Math.max(0, exprs[gi][ri](...vals))); const mx = Math.max(...v, 1e-9);
+    return '<div class="bars"><h3>' + esc(g.title) + '</h3>' + g.rows.map((r, ri) => '<div class="row"><span>' + esc(r[0]) + '</span><div class="bar ' + (r[2] || '') + '" style="width:' + Math.max(1.5, v[ri] / mx * 100) + '%"></div><span class="v">' + fmt(v[ri]) + esc(g.unit || '') + '</span></div>').join('') + '</div>';
+  }).join('');
+}
+const vals_tmp = {};
+S.params.forEach(p => $('sp_' + p.id).oninput = scaleDraw); scaleDraw();
+$('scN').textContent = S.note || '';
+
+$('opT').textContent = D.ops.title;
+$('opI').innerHTML = (D.ops.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('opH').innerHTML = '<tr>' + D.ops.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>';
+$('opR').innerHTML = D.ops.rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + c + '</b>' : D.ops.code_col === i ? '<code>' + esc(c) + '</code>' : D.ops.cost_col === i ? '<span class="big">' + c + '</span>' : c) + '</td>').join('') + '</tr>').join('');
+
+/* 解法对比：解析代码里的「===== 解法对比 =====」注释 */
+{
+  const a = LINES.findIndex(l => /^# =+ 解法对比/.test(l)); const out = [];
+  if (a >= 0) {
+    let cur = null;
+    for (let i = a + 1; i < LINES.length && LINES[i].startsWith('#') && !/^# =+/.test(LINES[i]); i++) {
+      const l = LINES[i].replace(/^#\s?/, '');
+      if (/^- /.test(l)) { cur = l.slice(2); out.push(cur); } else if (cur !== null) out[out.length - 1] += ' ' + l.trim();
+    }
+  }
+  const KW = /(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/g;
+  const rows = out.map(t => {
+    const ci = t.search(/[：:]/); const name = ci >= 0 ? t.slice(0, ci) : t; const body = ci >= 0 ? t.slice(ci + 1) : '';
+    const fk = body.search(/(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/);
+    const head = (fk >= 0 ? body.slice(0, fk) : body).replace(/[|；;。，,\s]+$/, '');
+    const parts = {}; let m; const re = new RegExp(KW.source, 'g'); const idx = [];
+    while ((m = re.exec(body))) idx.push([m.index, m[1], m.index + m[0].length]);
+    idx.forEach(([i, k, j], n) => { const v = body.slice(j, n + 1 < idx.length ? idx[n + 1][0] : body.length).replace(/[|；;。，,\s]+$/, '').trim(); const key = k === '优势' ? 'a' : k === '劣势' ? 'd' : 'w'; parts[key] = parts[key] ? parts[key] + '；' + v : v; });
+    const spm = head.match(/(额外|辅助)?空间/); const sp = spm ? spm.index : -1;   // 「额外空间」整个算空间列的标签，别把「额外」留在时间列
+    let tm = (sp >= 0 ? head.slice(0, sp) : head).replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim();
+    let spc = sp >= 0 ? head.slice(sp + spm[0].length).replace(/^[\s：:]+/, '').trim() : '';
+    const both = head.match(/时间\s*[\/、和]\s*空间(?:均为|都是|均)?\s*(O\([^)]*\))/);   // 「初始化时间/空间 O(S)，抽样 O(1)」：两列共用 O(S)
+    if (both) { tm = head.replace(both[0], " " + both[1]).replace(/\s+/g, " ").replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim(); spc = both[1]; }
+    if (!parts.w && parts.d) { let k = parts.d.search(/\s*\|\s*/); if (k < 0) k = parts.d.search(/[；;，,]\s*(?=适合|适用|选用)/); if (k >= 0) { parts.w = parts.d.slice(k).replace(/^[\s|；;，,]+/, ''); parts.d = parts.d.slice(0, k).trim(); } }
+    if (!parts.w && parts.a) { const k = parts.a.search(/[；;]\s*(?=适合|适用)/); if (k >= 0) { parts.w = parts.a.slice(k + 1).trim(); parts.a = parts.a.slice(0, k).trim(); } }
+    parts.w = (parts.w || '').replace(/^(适合|适用|选用)(?:于|在)?[：:]?\s*/, '')   // 「适用于…」要连「于」一起去掉.replace(/[|。\s]+$/, '');
+    return [name, tm, spc, parts.a || '', parts.d || '', parts.w || ''];
+  });
+  $('cmpR').innerHTML = rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + esc(c) + '</b>' : i < 3 ? '<span class="big">' + esc(c) + '</span>' : esc(c)) + '</td>').join('') + '</tr>').join('');
+  $('cmpN').innerHTML = D.cmp_note || '';
+}
+
+$('extra').innerHTML = (D.extra || []).map((x, i) => '<section class="band" id="' + x.id + '"' + (i % 2 ? '' : ' style="background:var(--skyp)"') + '><div class="wrap"><h2>' + esc(x.title) + '</h2><div class="extra">' + x.html + '</div></div></section>').join('');
+$('umlB').innerHTML = D.uml.map((u, i) => '<div><h3>' + esc(u.title) + '</h3><div class="mermaid" id="m' + i + '">' + esc(u.src) + '</div></div>').join('');
+$('full').innerHTML = HLL.map((h, i) => RED.has(i) ? '<span class="red">' + h + '\n</span>' : h + '\n').join('');
+const copyTo = (id, text, label) => { $(id).onclick = async () => { try { await navigator.clipboard.writeText(text); $(id).textContent = '已复制'; setTimeout(() => $(id).textContent = label, 1500); } catch (e) { $(id).textContent = '复制失败，请手动选中'; } }; };
+copyTo('copy', SRC, '复制代码'); copyTo('copymd', '```python\n' + SRC + '\n```\n', '复制 Markdown');
+
+/* ---------- 代码面板：显示当前行所在的顶层函数/类 ---------- */
+const blocks = [];
+for (let i = 0; i < LINES.length; i++) {
+  if (/^(def |class |async def |@)/.test(LINES[i]) && !(i > 0 && /^@/.test(LINES[i - 1]))) {
+    let j = i + 1; while (j < LINES.length && (LINES[j] === '' || /^\s/.test(LINES[j]) || /^@/.test(LINES[j - 1]) && /^(def|class)/.test(LINES[j]))) j++;
+    while (j > i + 1 && LINES[j - 1] === '') j--;
+    blocks.push([i, j]);
+  }
+}
+let shown = null;
+function showCode(line) {
+  const idx = line - 1; let b = blocks.find(([s, e]) => idx >= s && idx < e);
+  if (!b) b = [Math.max(0, idx - 12), Math.min(LINES.length, idx + 13)];
+  const key = b.join(',');
+  if (shown !== key) {
+    shown = key;
+    $('code').innerHTML = LINES.slice(b[0], b[1]).map((l, k) => {
+      const n = b[0] + k; const body = HLL[n];
+      return '<span class="ln' + (RED.has(n) ? ' red' : '') + '" data-n="' + (n + 1) + '">' + (body || ' ') + '</span>';
+    }).join('');
+    const hd = LINES.slice(b[0], b[1]).find(l => /^(?:async )?(?:def|class) /.test(l)) || ''; const m = hd.match(/^(?:async )?(?:def|class) (\w+)/); $('fn').textContent = m ? (hd.startsWith('class') ? 'class ' : 'def ') + m[1] + '  ·  第 ' + (b[0] + 1) + '–' + b[1] + ' 行' : '第 ' + (b[0] + 1) + '–' + b[1] + ' 行';
+  }
+  document.querySelectorAll('.codep .ln').forEach(el => el.classList.toggle('hl', +el.dataset.n === line));
+  const hl = document.querySelector('.codep .ln.hl'); if (hl) { const pre = $('code'); pre.scrollTop = Math.max(0, hl.offsetTop - pre.clientHeight / 2); }
+}
+
+/* ---------- 视图渲染器 ---------- */
+const cls = (v, k) => (v.marks && v.marks[k]) || '';
+const hasHi = (v, k) => (v.hi || []).some(h => String(h) === String(k));
+const R = {
+  array(v) {
+    const ptr = {}; for (const [n, i] of Object.entries(v.ptrs || {})) { if (Array.isArray(i)) (ptr[n] = ptr[n] || []).push(...i); else if (i !== null && i !== undefined) (ptr[i] = ptr[i] || []).push(n); }
+    return '<div class="arr">' + v.items.map((x, i) => '<div class="c ' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '"><span class="i">' + esc(v.labels ? v.labels[i] : i) + '</span><div class="v">' + esc(x) + '</div><span class="p">' + esc((ptr[i] || []).join(' ')) + '</span></div>').join('') + (v.items.length ? '' : '<span class="note">空</span>') + '</div>';
+  },
+  grid(v) {
+    const rl = v.rowlab, cl = v.collab;
+    return '<div class="scroll"><table class="grid">' + (cl ? '<tr>' + (rl ? '<th></th>' : '') + cl.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + v.cells.map((row, r) => '<tr>' + (rl ? '<th>' + esc(rl[r]) + '</th>' : '') + row.map((x, c) => '<td><div class="' + cls(v, r + ',' + c) + (hasHi(v, r + ',' + c) ? ' hi' : '') + '">' + esc(x) + '</div></td>').join('') + '</tr>').join('') + '</table></div>';
+  },
+  list(v) {
+    return '<div class="lst' + (v.vertical ? ' vert' : '') + '">' + (v.items.length ? v.items.map((x, i) => '<span class="' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '">' + esc(x) + '</span>').join('') : '<span class="dim">空</span>') + '</div>';
+  },
+  kv(v) {
+    return '<div class="scroll"><table class="kv">' + (v.cols ? '<tr>' + v.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + (v.rows.length ? v.rows.map(r => '<tr class="' + cls(v, r[0]) + (hasHi(v, r[0]) ? ' cur' : '') + '">' + r.map(c => '<td>' + esc(c) + '</td>').join('') + '</tr>').join('') : '<tr><td class="note">空</td></tr>') + '</table></div>';
+  },
+  intervals(v) {
+    const lo = v.lo, hi = v.hi_x, span = Math.max(1e-9, hi - lo), x = t => (t - lo) / span * 100;
+    const rows = {}; v.bars.forEach(b => (rows[b.row ?? b.label] = rows[b.row ?? b.label] || []).push(b));
+    return '<div class="ivs">' + Object.entries(rows).map(([r, bs]) => '<div class="row"><span>' + esc(r) + '</span><div class="lane">' + bs.map(b => '<div class="b ' + (b.cls || '') + '" style="left:' + x(b.s) + '%;width:' + Math.max(1, x(b.e) - x(b.s)) + '%" title="' + esc(b.s + '–' + b.e) + '">' + esc(b.text ?? (b.s + '–' + b.e)) + '</div>').join('') + (v.cursor !== undefined && v.cursor !== null ? '<div class="cursor" style="left:' + x(v.cursor) + '%"></div>' : '') + '</div></div>').join('') + '<div class="axis"><span>' + esc(lo) + '</span><span>' + esc(hi) + '</span></div></div>';
+  },
+  text(v) { return '<div class="txt">' + v.html + '</div>'; },
+  heap(v) { return svgTree(v.items.map((it, i) => ({id: i, label: Array.isArray(it) ? it[0] : it, sub: Array.isArray(it) ? it[1] : '', parent: i ? (i - 1) >> 1 : null})), v, true); },
+  tree(v) { return svgTree(v.nodes, v, false); },
+  graph(v) {
+    const W = 460, H = v.height || 300, n = v.nodes.length, P = {};
+    v.nodes.forEach((nd, i) => { const a = 2 * Math.PI * i / Math.max(1, n) - Math.PI / 2; P[nd.id] = [(nd.x ?? (.5 + .4 * Math.cos(a))) * (W - 70) + 35, (nd.y ?? (.5 + .4 * Math.sin(a))) * (H - 70) + 35]; });
+    let s = '<defs><marker id="ar" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--mute)"/></marker><marker id="arh" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--coral)"/></marker></defs>';
+    for (const e of v.edges) {
+      const [a, b] = [P[e.a], P[e.b]]; if (!a || !b) continue; const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1, r = 22;
+      const x1 = a[0] + dx / L * r, y1 = a[1] + dy / L * r, x2 = b[0] - dx / L * r, y2 = b[1] - dy / L * r;
+      const col = e.cls === 'hi' || e.cls === 'cur' ? 'var(--coral)' : e.cls === 'ok' ? 'var(--good)' : e.cls === 'dim' ? 'var(--line)' : e.cls === 'bad' ? 'var(--coral)' : 'var(--mute)';
+      s += '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" stroke="' + col + '" stroke-width="' + (e.cls && e.cls !== 'dim' ? 4 : 2) + '"' + (e.cls === 'bad' ? ' stroke-dasharray="6 5"' : '') + (v.directed ? ' marker-end="url(#' + (e.cls === 'hi' || e.cls === 'cur' ? 'arh' : 'ar') + ')"' : '') + '/>';
+      if (e.label !== undefined && e.label !== '') s += '<text x="' + ((x1 + x2) / 2 + 4) + '" y="' + ((y1 + y2) / 2 - 4) + '" font-size="12" fill="var(--ink)">' + esc(e.label) + '</text>';
+    }
+    for (const nd of v.nodes) s += node(P[nd.id][0], P[nd.id][1], nd.label ?? nd.id, nd.sub, cls(v, nd.id), hasHi(v, nd.id), 22);
+    return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="图">' + s + '</svg>';
+  },
+};
+function node(x, y, label, sub, c, h, r) {
+  const fill = {cur: 'var(--sun)', ok: 'var(--good)', bad: 'var(--coral)', done: 'var(--sky)', sel: '#a78bfa', dim: 'var(--card)'}[c] || 'var(--card)';
+  const ink = c === 'done' || c === 'ok' || c === 'bad' ? '#fff' : c === 'cur' || c === 'sel' ? '#14142b' : 'var(--ink)';
+  let s = '<circle cx="' + x + '" cy="' + y + '" r="' + r + '" fill="' + fill + '" stroke="' + (h ? 'var(--coral)' : 'var(--line)') + '" stroke-width="' + (h ? 5 : 2) + '"' + (c === 'dim' ? ' opacity=".45"' : '') + '/>';
+  s += '<text x="' + x + '" y="' + (y + (sub !== undefined && sub !== '' ? -2 : 5)) + '" text-anchor="middle" font-size="' + (String(label).length > 4 ? 11 : 15) + '" font-weight="600" fill="' + ink + '">' + esc(String(label).slice(0, 9)) + '</text>';
+  if (sub !== undefined && sub !== '') s += '<text x="' + x + '" y="' + (y + 13) + '" text-anchor="middle" font-size="10" fill="' + ink + '">' + esc(String(sub).slice(0, 10)) + '</text>';
+  return s;
+}
+function svgTree(nodes, v, isHeap) {
+  if (!nodes.length) return '<p class="note">空</p>';
+  const kids = {}, byId = {}; let root = null;
+  nodes.forEach(n => { byId[n.id] = n; if (n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))) root = root ?? n.id; else (kids[n.parent] = kids[n.parent] || []).push(n.id); });
+  const roots = nodes.filter(n => n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))).map(n => n.id);
+  const pos = {}; let leaf = 0, maxd = 0;
+  const lay = (id, d) => { maxd = Math.max(maxd, d); const ks = kids[id] || []; if (!ks.length) { pos[id] = [leaf++, d]; return; } ks.forEach(k => lay(k, d + 1)); pos[id] = [(pos[ks[0]][0] + pos[ks[ks.length - 1]][0]) / 2, d]; };
+  roots.forEach(r => lay(r, 0));
+  const W = 460, rowH = 74, H = (maxd + 1) * rowH + 30, r = 24, X = i => (i + .5) / Math.max(1, leaf) * W, Y = d => 40 + d * rowH;
+  let s = '';
+  nodes.forEach(n => { if (pos[n.parent] && pos[n.id]) s += '<line x1="' + X(pos[n.parent][0]) + '" y1="' + Y(pos[n.parent][1]) + '" x2="' + X(pos[n.id][0]) + '" y2="' + Y(pos[n.id][1]) + '" stroke="var(--line)" stroke-width="3"/>'; });
+  nodes.forEach(n => { const [i, d] = pos[n.id]; s += node(X(i), Y(d), n.label ?? n.id, n.sub, cls(v, n.id), hasHi(v, n.id), r); if (isHeap) s += '<text x="' + (X(i) + r + 2) + '" y="' + (Y(d) - r + 4) + '" font-size="10" fill="var(--mute)">[' + n.id + ']</text>'; });
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="树">' + s + '</svg>';
+}
+
+/* ---------- 先把题目读懂：白话 + 样例输入输出图 + 易读错的规则 + 先问清 ---------- */
+const U = D.understand;
+const drawViews = vs => Object.entries(vs || {}).map(([lab, v]) => '<div class="lab">' + esc(lab) + '</div><div class="vw">' + (typeof v === 'string' ? '<p>' + v + '</p>' : R[v.type](v)) + '</div>').join('');
+if (U) {
+  let h = '<h2>先把题目读懂</h2>' + (U.plain || []).map(p => '<p>' + p + '</p>').join('');
+  (U.examples || []).forEach(ex => {
+    h += '<h3>' + esc(ex.name || '样例') + '</h3><div class="io"><div class="side"><h4>输入</h4>' + drawViews(ex.input) + '</div><div class="arrow" aria-hidden="true">→</div><div class="side"><h4>输出</h4>' + drawViews(ex.output) + '</div></div>' + (ex.why ? '<div class="why">' + ex.why + '</div>' : '');
+  });
+  const I = U.idea || {}; const ol = xs => '<ol>' + xs.map(x => '<li>' + x + '</li>').join('') + '</ol>';
+  if (I.signals || I.derive) h += '<h3>怎么想到这个算法</h3>' + (I.signals ? '<p><b>题目里的信号：</b></p>' + ol(I.signals) : '') + (I.derive ? '<p><b>从手算一步步推到算法：</b></p>' + ol(I.derive) : '');
+  if (I.why) h += '<h3>为什么这个算法能解这道题</h3>' + ol(I.why);
+  if (I.not) h += '<h3>直觉做法为什么不行</h3>' + ol(I.not);
+  if (U.rules && U.rules.length) h += '<h3>容易读错的规则</h3><table class="rules">' + U.rules.map(r => '<tr><td>' + r.rule + '</td><td>' + (r.eg || '') + '</td></tr>').join('') + '</table>';
+  if (U.ask && U.ask.length) h += '<h3>开写前先问清</h3><ol>' + U.ask.map(a => '<li>' + a + '</li>').join('') + '</ol>';
+  h += '<p class="note">下面第一个动画「' + esc((D.scenes.find(s => s.kind === 'read') || {}).name || '读题') + '」不跑代码，像人一样把样例手算一遍；后面的动画才跑真实代码。</p>';
+  $('und').innerHTML = h; $('und').hidden = false;
+  $('card').innerHTML = U.card || ((U.plain || []).map(p => '<p>' + p + '</p>').join(''));
+}
+
+/* ---------- 动画 ---------- */
+let SC = 0, step = -1, timer = null;
+$('scenes').innerHTML = D.scenes.length > 1 ? D.scenes.map((s, i) => '<button data-i="' + i + '" aria-pressed="' + (i === 0) + '">' + esc(s.name) + '</button>').join('') : '';
+$('scenes').onclick = e => { const b = e.target.closest('button'); if (!b) return; stop(); SC = +b.dataset.i; step = -1; document.querySelectorAll('#scenes button').forEach(x => x.setAttribute('aria-pressed', x === b)); build(); render(); };
+function build() {
+  const sc = D.scenes[SC];
+  $('views').className = 'views' + (sc.panels.length > 1 && sc.panels.every(p => !p.wide) && sc.panels.length % 2 === 0 ? ' two-col' : '');
+  $('views').innerHTML = sc.panels.map(p => '<div class="panel' + (p.wide ? ' wide' : '') + '"><h3>' + esc(p.title) + '</h3><div class="vw" id="v_' + p.id + '"></div>' + (p.note ? '<div class="note">' + esc(p.note) + '</div>' : '') + '</div>').join('');
+  shown = null;
+}
+function render() {
+  const sc = D.scenes[SC], F = sc.frames, st = step < 0 ? sc.start || F[0] : F[step];
+  for (const p of sc.panels) { const v = st.views[p.id]; $('v_' + p.id).innerHTML = v ? R[v.type || p.type](v) : '<p class="note">（这一步没用到）</p>'; }
+  const rd = sc.kind === 'read';
+  $('code').hidden = rd; $('card').hidden = !rd; $('codeT').textContent = rd ? '题目卡（读题，不跑代码）' : '正在执行哪一行';
+  if (rd) { $('fn').textContent = '照题意手算样例'; shown = null; } else showCode(st.line);
+  $('say').innerHTML = step < 0 ? (sc.intro || '点「下一步」开始。') : st.say;
+  $('stats').innerHTML = Object.entries(st.stats || {}).map(([k, v]) => '<span>' + esc(k) + ' <b>' + esc(v) + '</b></span>').join('');
+  $('bar').style.width = ((step + 1) / F.length * 100) + '%';
+}
+const go = d => { step = Math.max(-1, Math.min(D.scenes[SC].frames.length - 1, step + d)); render(); if (step === D.scenes[SC].frames.length - 1) stop(); };
+const stop = () => { clearInterval(timer); timer = null; $('play').textContent = '自动播放'; };
+$('next').onclick = () => go(1); $('prev').onclick = () => go(-1);
+$('reset').onclick = () => { stop(); step = -1; render(); };
+$('play').onclick = () => { if (timer) return stop(); if (step === D.scenes[SC].frames.length - 1) step = -1; $('play').textContent = '暂停'; timer = setInterval(() => go(1), +$('speed').value); };
+$('speed').onchange = () => { if (timer) { stop(); $('play').click(); } };
+document.addEventListener('keydown', e => { if (e.target.closest('input,select')) return; if (e.key === 'ArrowRight') go(1); if (e.key === 'ArrowLeft') go(-1); });
+build(); render();
+window.__viz = {scenes: D.scenes.length, frames: D.scenes.map(s => s.frames.length), go, pick: i => $('scenes').querySelectorAll('button')[i]?.click()};
+
+try { mermaid.initialize({startOnLoad: false, theme: matchMedia('(prefers-color-scheme: dark)').matches || document.documentElement.dataset.theme === 'dark' ? 'dark' : 'default'}); mermaid.run({nodes: document.querySelectorAll('.mermaid')}); } catch (e) {}
+}
+</script>
+</body>
+</html>

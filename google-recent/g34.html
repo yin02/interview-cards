@@ -1,0 +1,532 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 34 题 · 买卖股票返回下标</title>
+<meta name="claude:search" content="一个讲解 Best Time to Buy and Sell Stock 返回下标版（LC 121 变体）的交互动画页：一格一格看枚举卖出日、带着「之前最便宜且最早的那天」走，min 用 &lt; 留最早、答案用 &gt; 留最先，平局规则全靠两个严格不等号；再用同一组输入看暴力枚举 N(N−1)/2 对。有规模滑块、操作代价表、易错现场、流程图和类图、完整 Python 代码。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=ZCOOL+KuaiLe&family=Noto+Sans+SC:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0e1020);--ink:light-dark(#14142b,#f1f1fa);--mute:light-dark(#5b5b78,#a9a9c4);
+--sky:light-dark(#2b6fff,#4d86ff);--skyp:light-dark(#e8efff,#161c3a);--coral:light-dark(#ff4f6d,#ff6b85);--sun:#ffc93c;
+--card:light-dark(#f6f7fb,#171a30);--line:light-dark(#dcdff0,#2a2e4c);--good:light-dark(#0f9d6b,#34d399);--code:light-dark(#0f1226,#0a0c1a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Noto Sans SC",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"ZCOOL KuaiLe","Noto Sans SC",sans-serif;font-weight:400;line-height:1.1;margin:0 0 .4em}
+h1{font-size:clamp(32px,5vw,50px)}h2{font-size:clamp(26px,3.4vw,38px)}h3{font-size:22px}
+p{margin:.3em 0 .8em;max-width:70ch}
+.band{padding-block:clamp(28px,4vw,60px);padding-inline:max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.hero{background:var(--sky);color:#fff}
+.hero p{color:#eaf0ff;font-size:17px}
+.hero b{color:var(--sun)}
+pre,.scroll{overflow-x:auto}
+code,pre{font-family:"JetBrains Mono",ui-monospace,monospace}
+nav.scroll{display:flex;gap:8px;flex-wrap:nowrap;margin-top:14px}
+nav.scroll a{flex:none;color:#fff;background:rgba(255,255,255,.16);padding:8px 14px;border-radius:999px;text-decoration:none;font-size:14px}
+/* stage */
+.stage{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.25fr) minmax(0,1.15fr);gap:14px;margin-top:18px}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.codep{grid-column:1/-1}}
+@media(max-width:640px){.stage{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.panel h3{font-size:19px;margin-bottom:8px}
+.tree div{display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:8px;font-size:14px;transition:background .25s}
+.tree .sz{margin-left:auto;font:600 13px "JetBrains Mono",monospace;padding:1px 7px;border-radius:999px;background:var(--card)}
+.tree .cur{background:var(--sun);color:#14142b}
+.tree .inheap .sz{background:var(--sky);color:#fff}
+.tree .gone{opacity:.45;text-decoration:line-through}
+.tree .queued{outline:2px dashed var(--sky)}
+.q{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;min-height:30px}
+.q span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:2px 8px}
+.qlab{font-size:13px;color:var(--mute);margin-top:10px}
+svg text{font-family:"JetBrains Mono",monospace}
+#heap{width:100%;height:300px;display:block}
+.incoming{display:flex;align-items:center;gap:10px;min-height:46px;font-size:15px}
+.chip{font:600 14px "JetBrains Mono",monospace;padding:6px 12px;border-radius:12px;background:var(--coral);color:#fff}
+.chip.ok{background:var(--good)}.chip.no{background:var(--mute)}
+.codep pre{margin:0;background:var(--code);color:#dfe3ff;border-radius:12px;padding:10px 0;font-size:12.5px;line-height:1.55;max-height:430px}
+.codep .ln{display:block;padding:0 12px;white-space:pre}
+.codep .ln.hl{background:rgba(255,201,60,.28);box-shadow:inset 4px 0 0 var(--sun)}
+.codep .cm{color:#8f97c9}
+.say{grid-column:1/-1;display:grid;grid-template-columns:auto minmax(0,1fr);gap:14px;align-items:center}
+.bubble{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px 18px;font-size:17px;position:relative;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.bubble:before{content:"";position:absolute;left:-12px;top:22px;border:8px solid transparent;border-right:12px solid var(--bg)}
+.ctl{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button,select{font:600 16px "Noto Sans SC",sans-serif;min-height:44px;padding:0 18px;border-radius:12px;border:0;background:#fff;color:#14142b;cursor:pointer}
+button.main{background:var(--sun)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--sun);outline-offset:2px}
+.stats{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}
+.stats span{background:rgba(255,255,255,.16);padding:6px 12px;border-radius:10px;font-size:14px}
+.stats b{font:600 16px "JetBrains Mono",monospace;color:var(--sun)}
+.prog{flex:1 1 160px;height:8px;background:rgba(255,255,255,.25);border-radius:9px;overflow:hidden}
+.prog i{display:block;height:100%;background:var(--sun);width:0}
+/* sections */
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}
+@media(max-width:760px){.two{grid-template-columns:minmax(0,1fr)}}
+.box{background:var(--card);border-radius:18px;padding:18px}
+.box.win{box-shadow:inset 0 0 0 3px var(--good)}
+.box.lose{box-shadow:inset 0 0 0 3px var(--coral)}
+.tag{display:inline-block;font-size:13px;font-weight:800;padding:2px 10px;border-radius:999px;color:#fff;background:var(--good);margin-bottom:8px}
+.box.lose .tag{background:var(--coral)}
+ol,ul{padding-left:1.3em;margin:.3em 0}li{margin:.25em 0}
+.bars .row{display:grid;grid-template-columns:7.5em minmax(0,1fr) 9em;gap:10px;align-items:center;margin:8px 0;font-size:15px}
+.bars .bar{height:22px;border-radius:7px;background:var(--sky);transition:width .3s}
+.bars .bar.c{background:var(--coral)}.bars .bar.g{background:var(--good)}
+.bars .v{font:13px "JetBrains Mono",monospace;color:var(--mute);text-align:right}
+.sl{display:grid;grid-template-columns:7.5em minmax(0,1fr) 6em;gap:10px;align-items:center;margin:10px 0}
+input[type=range]{width:100%;accent-color:var(--sky);height:32px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:800}
+td code{font-size:13px;background:var(--card);padding:1px 6px;border-radius:6px}
+.big{font:600 15px "JetBrains Mono",monospace;color:var(--sky)}
+.mermaid{background:var(--card);border-radius:18px;padding:14px;overflow-x:auto}
+.full pre{background:var(--code);color:#dfe3ff;border-radius:14px;padding:16px;font-size:13px;line-height:1.55;max-height:640px}
+.copy{float:right;margin-bottom:8px}
+.note{font-size:13px;color:var(--mute)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:800}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* Python 高亮配色（深色代码底，两种主题都用同一套） */
+pre .kw{color:#c792ea}pre .bi{color:#82aaff}pre .fn{color:#ffcb6b;font-weight:600}pre .ca{color:#89ddff}
+pre .st{color:#c3e88d}pre .nu{color:#f78c6c}pre .dc{color:#f07178}pre .cm{color:#8f97c9;font-style:italic}
+pre .red{display:block;background:rgba(255,80,80,.16);box-shadow:inset 3px 0 #ff5a5a}
+code,pre{font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0}
+.copyrow{display:flex;gap:8px;margin:0 0 10px}
+
+/* ---- 通用视图 ---- */
+.stage{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr)}}
+.views{display:grid;gap:14px;align-content:start}
+.views.two-col{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+@media(max-width:640px){.views.two-col{grid-template-columns:minmax(0,1fr)}}
+.panel.wide{grid-column:1/-1}
+.panel .note{margin-top:6px}
+.vw svg{width:100%;display:block}
+.arr{display:flex;flex-wrap:wrap;gap:6px 4px}
+.arr .c{display:flex;flex-direction:column;align-items:center;min-width:42px}
+.arr .v{min-width:42px;min-height:40px;padding:0 8px;display:grid;place-items:center;border-radius:10px;background:var(--card);border:2px solid var(--line);font:600 15px "JetBrains Mono",monospace;transition:background .2s}
+.arr .i{font:11px "JetBrains Mono",monospace;color:var(--mute)}
+.arr .p{font:600 11px "Noto Sans SC",sans-serif;color:var(--coral);min-height:15px;text-align:center;line-height:1.2}
+.grid{border-collapse:separate;border-spacing:4px;width:auto}
+.grid td,.grid th{padding:0;border:0;text-align:center;font:600 14px "JetBrains Mono",monospace}
+.grid td>div{min-width:38px;height:38px;padding:0 4px;display:grid;place-items:center;border-radius:9px;background:var(--card);border:2px solid var(--line);transition:background .2s}
+.grid th{font:11px "JetBrains Mono",monospace;color:var(--mute);font-weight:400;padding:0 4px}
+.kv{width:100%;font-size:14px}
+.kv td,.kv th{padding:6px 8px}
+.kv td:first-child{font:600 13px "JetBrains Mono",monospace}
+.kv tr.cur td{background:var(--sun);color:#14142b}
+.kv tr.ok td{background:color-mix(in srgb,var(--good) 22%,transparent)}
+.kv tr.bad td{background:color-mix(in srgb,var(--coral) 22%,transparent)}
+.kv tr.dim td{opacity:.45}
+.lst{display:flex;flex-wrap:wrap;gap:6px;min-height:30px}
+.lst span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:3px 9px;border:2px solid transparent}
+.lst.vert{flex-direction:column;align-items:stretch}
+.ivs .row{display:grid;grid-template-columns:6.5em minmax(0,1fr);gap:8px;align-items:center;margin:5px 0;font-size:13px}
+.ivs .lane{position:relative;height:24px;background:var(--card);border-radius:7px}
+.ivs .b{position:absolute;top:2px;bottom:2px;border-radius:6px;background:var(--sky);color:#fff;font:600 11px "JetBrains Mono",monospace;display:grid;place-items:center;overflow:hidden;white-space:nowrap}
+.ivs .cursor{position:absolute;top:-4px;bottom:-4px;width:3px;background:var(--coral);border-radius:2px}
+.ivs .axis{display:flex;justify-content:space-between;font:11px "JetBrains Mono",monospace;color:var(--mute);margin-left:calc(6.5em + 8px)}
+.txt{font-size:15px}
+/* 标记颜色 */
+.cur{--mk:var(--sun)}.ok{--mk:var(--good)}.bad{--mk:var(--coral)}.done{--mk:var(--sky)}.sel{--mk:#a78bfa}
+.arr .cur .v,.arr .ok .v,.arr .bad .v,.arr .done .v,.arr .sel .v,.grid td>div.cur,.grid td>div.ok,.grid td>div.bad,.grid td>div.done,.grid td>div.sel,.lst span.cur,.lst span.ok,.lst span.bad,.lst span.done,.lst span.sel{background:var(--mk);border-color:var(--mk);color:#14142b}
+.arr .done .v,.grid td>div.done,.lst span.done,.ivs .b.done{color:#fff}
+.arr .hi .v,.grid td>div.hi,.lst span.hi{border-color:var(--coral);box-shadow:0 0 0 3px color-mix(in srgb,var(--coral) 35%,transparent)}
+.arr .dim,.grid td>div.dim,.lst span.dim{opacity:.4}
+.ivs .b.ok{background:var(--good)}.ivs .b.bad{background:var(--coral)}.ivs .b.cur{background:var(--sun);color:#14142b}.ivs .b.dim{opacity:.35}.ivs .b.sel{background:#a78bfa}
+.scenes{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.scenes button{background:rgba(255,255,255,.16);color:#fff}
+.scenes button[aria-pressed=true]{background:#fff;color:#14142b}
+.fnname{font:600 12px "JetBrains Mono",monospace;color:var(--mute);margin:-4px 0 6px}
+.extra{max-width:900px}
+.codep pre{position:relative}
+.und{background:var(--bg);color:var(--ink);border-radius:22px;padding:18px 20px;margin:16px 0 18px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.und h2{margin:0 0 8px;font-size:22px}.und h3{margin:16px 0 8px;font-size:17px}
+.und p,.und li{color:var(--ink);font-size:15.5px;line-height:1.7}.und p{margin:4px 0}
+.und .io{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:12px;align-items:center;margin:8px 0}
+.und .io .side{background:var(--card);border-radius:14px;padding:10px 12px;min-width:0}
+.und .io .side h4{margin:0 0 6px;font-size:13px;color:var(--mute);letter-spacing:.04em}
+.und .io .arrow{font-size:28px;font-weight:700;color:var(--sky)}
+.und .io .lab{font-size:12.5px;color:var(--mute);margin:6px 0 2px}
+.und .why{background:color-mix(in srgb,var(--sun) 22%,transparent);border-radius:12px;padding:8px 12px;margin:6px 0 4px}
+.und table.rules{width:100%;border-collapse:collapse;font-size:14.5px}.und table.rules td{border-top:1px solid var(--line);padding:7px 6px;vertical-align:top}
+.und table.rules td:first-child{width:46%;font-weight:600}
+@media(max-width:640px){.und .io{grid-template-columns:minmax(0,1fr)}.und .io .arrow{transform:rotate(90deg);justify-self:center}.und table.rules td{display:block;width:auto!important}}
+.codep .card{background:var(--bg);color:var(--ink);border-radius:12px;padding:12px 14px;font-size:14px;line-height:1.7;max-height:430px;overflow:auto}
+.codep .card p{margin:4px 0;color:var(--ink)}
+.und b,.codep .card b{color:var(--ink);background:color-mix(in srgb,var(--sun) 45%,transparent);padding:0 3px;border-radius:4px}
+td code{overflow-wrap:anywhere;word-break:break-all}
+.kv tr.sel td{background:color-mix(in srgb,#a78bfa 30%,transparent)}
+.kv tr.done td{background:color-mix(in srgb,var(--sky) 25%,transparent)}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<section class="band hero" id="top">
+<div class="wrap">
+<h1 id="h1">第 34 题 · 买卖股票返回下标</h1>
+<p id="lead"></p>
+<div class="und" id="und" hidden></div>
+<nav class="scroll" id="nav"></nav>
+<div class="scenes" id="scenes"></div>
+<div class="stage" id="stage">
+  <div class="views" id="views"></div>
+  <div class="panel codep">
+    <h3 id="codeT">正在执行哪一行</h3>
+    <div class="fnname" id="fn"></div>
+    <pre id="code"></pre>
+    <div class="card" id="card" hidden></div>
+  </div>
+  <div class="say">
+    <svg width="74" height="84" viewBox="0 0 74 84" aria-hidden="true">
+      <ellipse cx="37" cy="80" rx="22" ry="4" fill="rgba(0,0,0,.18)"/>
+      <path d="M14 70 Q37 46 60 70 Z" fill="#ff4f6d"/>
+      <circle cx="37" cy="36" r="24" fill="#ffe1cf"/>
+      <path d="M13 34 Q14 10 37 9 Q61 10 61 34 Q52 22 37 24 Q22 22 13 34Z" fill="#2a2350"/>
+      <path d="M24 8 L30 0 L37 7 L44 0 L50 8 Z" fill="#ffc93c"/>
+      <circle cx="28" cy="38" r="4.5" fill="#2a2350"/><circle cx="46" cy="38" r="4.5" fill="#2a2350"/>
+      <circle cx="29.5" cy="36.5" r="1.6" fill="#fff"/><circle cx="47.5" cy="36.5" r="1.6" fill="#fff"/>
+      <ellipse cx="22" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/><ellipse cx="52" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/>
+      <path d="M32 48 Q37 52 42 48" stroke="#2a2350" stroke-width="2" fill="none" stroke-linecap="round"/>
+    </svg>
+    <div class="bubble" id="say">点「下一步」开始。</div>
+  </div>
+  <div class="ctl">
+    <button id="prev">上一步</button>
+    <button id="next" class="main">下一步</button>
+    <button id="play">自动播放</button>
+    <select id="speed" aria-label="播放速度"><option value="1700">慢</option><option value="1050" selected>中</option><option value="550">快</option></select>
+    <button id="reset">重来</button>
+    <div class="prog" aria-hidden="true"><i id="bar"></i></div>
+    <div class="stats" id="stats"></div>
+  </div>
+</div>
+</div>
+</section>
+
+<section class="band" id="why">
+<div class="wrap">
+<h2 id="whyT"></h2>
+<div id="whyI"></div>
+<div class="two" id="whyB"></div>
+</div>
+</section>
+
+<section class="band" id="scale">
+<div class="wrap">
+<h2 id="scT"></h2>
+<div id="scI"></div>
+<div id="scS"></div>
+<div id="scB"></div>
+<p class="note" id="scN"></p>
+</div>
+</section>
+
+<section class="band" id="ops" style="background:var(--skyp)">
+<div class="wrap">
+<h2 id="opT"></h2>
+<div id="opI"></div>
+<table class="stack"><thead id="opH"></thead><tbody id="opR"></tbody></table>
+</div>
+</section>
+
+<section class="band" id="cmp">
+<div class="wrap">
+<h2>各解法的优势和劣势</h2>
+<p>下表直接取自题解文件里的「解法对比」注释，和代码同一处维护。</p>
+<table class="stack">
+<thead><tr><th>做法</th><th>时间</th><th>空间</th><th>优势</th><th>劣势</th><th>什么时候选</th></tr></thead>
+<tbody id="cmpR"></tbody>
+</table>
+<p class="note" id="cmpN"></p>
+</div>
+</section>
+
+<div id="extra"></div>
+
+<section class="band" id="uml" style="background:var(--card)">
+<div class="wrap">
+<h2>UML 与流程图</h2>
+<div class="two" id="umlB"></div>
+</div>
+</section>
+
+<section class="band full" id="code-all">
+<div class="wrap">
+<h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
+<div class="copyrow"><button class="copy" id="copy">复制代码</button><button class="copy" id="copymd">复制 Markdown</button></div>
+<pre id="full"></pre>
+</div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<script>
+{
+/* 12-14 用户要求「我要高亮的」：Python 语法高亮。整段源码一次切 token（三引号字符串可跨行），再按行拆，
+   这样逐行渲染的代码框和完整代码共用同一套。返回每行一段 HTML。🔴 所在行整行加红底。 */
+function pyHL(src) {
+  const KW = 'False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case';
+  const BI = 'abs all any bool dict enumerate filter float frozenset getattr hasattr heapq int isinstance len list map max min next object print range repr reversed round self set sorted str sum super tuple type zip deque defaultdict Counter bisect_left bisect_right heappush heappop heapify heappushpop heapreplace cls';
+  const kw = new Set(KW.split(' ')), bi = new Set(BI.split(' '));
+  const re = /(#[^\n]*)|([rRbBuUfF]{0,2}(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'))|(@[\w.]+)|\b(\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)\b|([A-Za-z_]\w*)/g;
+  const out = []; let last = 0, m, prevWord = '';
+  const push = (cls, t) => out.push([cls, t]);
+  while ((m = re.exec(src))) {
+    if (m.index > last) push('', src.slice(last, m.index));
+    if (m[1]) push('cm', m[1]);
+    else if (m[2]) push('st', m[2]);
+    else if (m[3]) push('dc', m[3]);
+    else if (m[4]) push('nu', m[4]);
+    else {
+      const w = m[5];
+      if (prevWord === 'def' || prevWord === 'class') push('fn', w);
+      else if (kw.has(w)) push('kw', w);
+      else if (bi.has(w)) push('bi', w);
+      else if (src[re.lastIndex] === '(') push('ca', w);
+      else push('', w);
+      prevWord = w;
+      last = re.lastIndex; continue;
+    }
+    prevWord = '';
+    last = re.lastIndex;
+  }
+  if (last < src.length) push('', src.slice(last));
+  const e = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const lines = [''];
+  for (const [cls, t] of out) {
+    t.split('\n').forEach((piece, i) => {
+      if (i > 0) lines.push('');
+      if (piece) lines[lines.length - 1] += cls ? '<span class="' + cls + '">' + e(piece) + '</span>' : e(piece);
+    });
+  }
+  return lines;
+}
+
+const D = {"sol": "p_stock_index", "title": "第 34 题 · 买卖股票返回下标", "search": "一个讲解 Best Time to Buy and Sell Stock 返回下标版（LC 121 变体）的交互动画页：一格一格看枚举卖出日、带着「之前最便宜且最早的那天」走，min 用 < 留最早、答案用 > 留最先，平局规则全靠两个严格不等号；再用同一组输入看暴力枚举 N(N−1)/2 对。有规模滑块、操作代价表、易错现场、流程图和类图、完整 Python 代码。", "lead": "骨架一句话：<b>枚举卖出日，带着「之前最便宜、价格相同取最早」的那天走<\/b>；先用旧的 min 算利润，再更新 min。平局规则全靠两个严格不等号：min 用 &lt;，答案用 &gt;。下面的动画跑的是 Codex 写的真实代码，每一步都是执行时记录下来的。", "scenes": [{"name": "读题：手算样例 1", "kind": "read", "intro": "先不看代码，像人一样把每天当一次卖出日手算一遍。点「下一步」开始。", "panels": [{"id": "bars", "type": "intervals", "title": "每天的价格（黄 = 今天当卖出日，紫 = 之前最便宜的那天，绿 = 目前最好的一买一卖，红 = 今天卖会亏，半透明 = 还没看到）", "wide": true, "note": "红竖线 = 今天之前的最低价。条越长越贵。"}, {"id": "log", "type": "kv", "title": "每个卖出日算一次", "wide": true}], "frames": [{"line": 0, "say": "题目给 6 天的股价：<b>7, 1, 5, 3, 6, 4<\/b>（每天一根条，越长越贵）。只能做<b>一笔<\/b>：某天买、之后某天卖。要你返回<b>哪天买、哪天卖<\/b>，让赚的最多。", "stats": {}, "views": {"bars": {"type": "intervals", "bars": [{"s": 0, "e": 7, "row": "第 0 天", "text": "7 块", "cls": "done"}, {"s": 0, "e": 1, "row": "第 1 天", "text": "1 块", "cls": "done"}, {"s": 0, "e": 5, "row": "第 2 天", "text": "5 块", "cls": "done"}, {"s": 0, "e": 3, "row": "第 3 天", "text": "3 块", "cls": "done"}, {"s": 0, "e": 6, "row": "第 4 天", "text": "6 块", "cls": "done"}, {"s": 0, "e": 4, "row": "第 5 天", "text": "4 块", "cls": "done"}], "lo": 0, "hi_x": 8, "cursor": null}, "log": {"type": "kv", "rows": [["-", "-", "-", "-"]], "hi": [], "marks": {}, "cols": ["卖出日", "之前最便宜", "赚多少", "目前最好"]}}}, {"line": 0, "say": "人怎么想：把每一天都当一次「卖出日」，问一句<b>「这天之前最便宜是哪天？」<\/b>在那天买、今天卖，看赚多少。红竖线 = 之前的最低价。", "stats": {}, "views": {"bars": {"type": "intervals", "bars": [{"s": 0, "e": 7, "row": "第 0 天", "text": "7 块", "cls": "done"}, {"s": 0, "e": 1, "row": "第 1 天", "text": "1 块", "cls": "done"}, {"s": 0, "e": 5, "row": "第 2 天", "text": "5 块", "cls": "done"}, {"s": 0, "e": 3, "row": "第 3 天", "text": "3 块", "cls": "done"}, {"s": 0, "e": 6, "row": "第 4 天", "text": "6 块", "cls": "done"}, {"s": 0, "e": 4, "row": "第 5 天", "text": "4 块", "cls": "done"}], "lo": 0, "hi_x": 8, "cursor": null}, "log": {"type": "kv", "rows": [["-", "-", "-", "-"]], "hi": [], "marks": {}, "cols": ["卖出日", "之前最便宜", "赚多少", "目前最好"]}}}, {"line": 0, "say": "第 0 天（7 块）：之前没有日子，买都没买，不能卖。它先当「目前见过最便宜的」，给后面的日子用。", "stats": {}, "views": {"bars": {"type": "intervals", "bars": [{"s": 0, "e": 7, "row": "第 0 天", "text": "7 块", "cls": "cur"}, {"s": 0, "e": 1, "row": "第 1 天", "text": "1 块", "cls": "dim"}, {"s": 0, "e": 5, "row": "第 2 天", "text": "5 块", "cls": "dim"}, {"s": 0, "e": 3, "row": "第 3 天", "text": "3 块", "cls": "dim"}, {"s": 0, "e": 6, "row": "第 4 天", "text": "6 块", "cls": "dim"}, {"s": 0, "e": 4, "row": "第 5 天", "text": "4 块", "cls": "dim"}], "lo": 0, "hi_x": 8, "cursor": null}, "log": {"type": "kv", "rows": [["-", "-", "-", "-"]], "hi": [], "marks": {}, "cols": ["卖出日", "之前最便宜", "赚多少", "目前最好"]}}}, {"line": 0, "say": "第 1 天（1 块）：之前最便宜是第 0 天 7 块，<b>1 − 7 = −6<\/b>，亏钱不要。但 1 块比 7 块便宜，第 1 天变成<b>新的最便宜<\/b>。", "stats": {}, "views": {"bars": {"type": "intervals", "bars": [{"s": 0, "e": 7, "row": "第 0 天", "text": "7 块", "cls": "sel"}, {"s": 0, "e": 1, "row": "第 1 天", "text": "1 块", "cls": "bad"}, {"s": 0, "e": 5, "row": "第 2 天", "text": "5 块", "cls": "dim"}, {"s": 0, "e": 3, "row": "第 3 天", "text": "3 块", "cls": "dim"}, {"s": 0, "e": 6, "row": "第 4 天", "text": "6 块", "cls": "dim"}, {"s": 0, "e": 4, "row": "第 5 天", "text": "4 块", "cls": "dim"}], "lo": 0, "hi_x": 8, "cursor": 7}, "log": {"type": "kv", "rows": [["第 1 天（1）", "第 0 天（7）", "1 − 7 = −6，亏", "还没有"]], "hi": [], "marks": {}, "cols": ["卖出日", "之前最便宜", "赚多少", "目前最好"]}}}, {"line": 0, "say": "第 2 天（5 块）当卖出日：之前最便宜还是第 1 天的 1 块，赚 4，比「还没有」好，记下 <b>(1, 2)<\/b>。", "stats": {}, "views": {"bars": {"type": "intervals", "bars": [{"s": 0, "e": 7, "row": "第 0 天", "text": "7 块", "cls": "done"}, {"s": 0, "e": 1, "row": "第 1 天", "text": "1 块", "cls": "sel"}, {"s": 0, "e": 5, "row": "第 2 天", "text": "5 块", "cls": "cur"}, {"s": 0, "e": 3, "row": "第 3 天", "text": "3 块", "cls": "dim"}, {"s": 0, "e": 6, "row": "第 4 天", "text": "6 块", "cls": "dim"}, {"s": 0, "e": 4, "row": "第 5 天", "text": "4 块", "cls": "dim"}], "lo": 0, "hi_x": 8, "cursor": 1}, "log": {"type": "kv", "rows": [["第 1 天（1）", "第 0 天（7）", "1 − 7 = −6，亏", "还没有"], ["第 2 天（5）", "第 1 天（1）", "5 − 1 = 4", "(1, 2) 赚 4"]], "hi": [], "marks": {}, "cols": ["卖出日", "之前最便宜", "赚多少", "目前最好"]}}}, {"line": 0, "say": "第 3 天（3 块）当卖出日：之前最便宜还是第 1 天的 1 块，赚 2，不如 4，不换。", "stats": {}, "views": {"bars": {"type": "intervals", "bars": [{"s": 0, "e": 7, "row": "第 0 天", "text": "7 块", "cls": "done"}, {"s": 0, "e": 1, "row": "第 1 天", "text": "1 块", "cls": "sel"}, {"s": 0, "e": 5, "row": "第 2 天", "text": "5 块", "cls": "ok"}, {"s": 0, "e": 3, "row": "第 3 天", "text": "3 块", "cls": "cur"}, {"s": 0, "e": 6, "row": "第 4 天", "text": "6 块", "cls": "dim"}, {"s": 0, "e": 4, "row": "第 5 天", "text": "4 块", "cls": "dim"}], "lo": 0, "hi_x": 8, "cursor": 1}, "log": {"type": "kv", "rows": [["第 1 天（1）", "第 0 天（7）", "1 − 7 = −6，亏", "还没有"], ["第 2 天（5）", "第 1 天（1）", "5 − 1 = 4", "(1, 2) 赚 4"], ["第 3 天（3）", "第 1 天（1）", "3 − 1 = 2", "(1, 2) 赚 4"]], "hi": [], "marks": {}, "cols": ["卖出日", "之前最便宜", "赚多少", "目前最好"]}}}, {"line": 0, "say": "第 4 天（6 块）当卖出日：之前最便宜还是第 1 天的 1 块，赚 <b>5<\/b>，比 4 多，换成 <b>(1, 4)<\/b>。", "stats": {}, "views": {"bars": {"type": "intervals", "bars": [{"s": 0, "e": 7, "row": "第 0 天", "text": "7 块", "cls": "done"}, {"s": 0, "e": 1, "row": "第 1 天", "text": "1 块", "cls": "sel"}, {"s": 0, "e": 5, "row": "第 2 天", "text": "5 块", "cls": "done"}, {"s": 0, "e": 3, "row": "第 3 天", "text": "3 块", "cls": "done"}, {"s": 0, "e": 6, "row": "第 4 天", "text": "6 块", "cls": "cur"}, {"s": 0, "e": 4, "row": "第 5 天", "text": "4 块", "cls": "dim"}], "lo": 0, "hi_x": 8, "cursor": 1}, "log": {"type": "kv", "rows": [["第 1 天（1）", "第 0 天（7）", "1 − 7 = −6，亏", "还没有"], ["第 2 天（5）", "第 1 天（1）", "5 − 1 = 4", "(1, 2) 赚 4"], ["第 3 天（3）", "第 1 天（1）", "3 − 1 = 2", "(1, 2) 赚 4"], ["第 4 天（6）", "第 1 天（1）", "6 − 1 = 5", "(1, 4) 赚 5"]], "hi": [], "marks": {}, "cols": ["卖出日", "之前最便宜", "赚多少", "目前最好"]}}}, {"line": 0, "say": "第 5 天（4 块）当卖出日：之前最便宜还是第 1 天的 1 块，赚 3，不如 5，不换。", "stats": {}, "views": {"bars": {"type": "intervals", "bars": [{"s": 0, "e": 7, "row": "第 0 天", "text": "7 块", "cls": "done"}, {"s": 0, "e": 1, "row": "第 1 天", "text": "1 块", "cls": "sel"}, {"s": 0, "e": 5, "row": "第 2 天", "text": "5 块", "cls": "done"}, {"s": 0, "e": 3, "row": "第 3 天", "text": "3 块", "cls": "done"}, {"s": 0, "e": 6, "row": "第 4 天", "text": "6 块", "cls": "ok"}, {"s": 0, "e": 4, "row": "第 5 天", "text": "4 块", "cls": "cur"}], "lo": 0, "hi_x": 8, "cursor": 1}, "log": {"type": "kv", "rows": [["第 1 天（1）", "第 0 天（7）", "1 − 7 = −6，亏", "还没有"], ["第 2 天（5）", "第 1 天（1）", "5 − 1 = 4", "(1, 2) 赚 4"], ["第 3 天（3）", "第 1 天（1）", "3 − 1 = 2", "(1, 2) 赚 4"], ["第 4 天（6）", "第 1 天（1）", "6 − 1 = 5", "(1, 4) 赚 5"], ["第 5 天（4）", "第 1 天（1）", "4 − 1 = 3", "(1, 4) 赚 5"]], "hi": [], "marks": {}, "cols": ["卖出日", "之前最便宜", "赚多少", "目前最好"]}}}, {"line": 0, "say": "6 天看完，最好的是 <b>(1, 4)<\/b>：第 1 天 1 块买，第 4 天 6 块卖，赚 5。返回的是<b>下标 (1, 4)<\/b>，不是 5。", "stats": {"答案": "(1, 4)", "利润": 5}, "views": {"bars": {"type": "intervals", "bars": [{"s": 0, "e": 7, "row": "第 0 天", "text": "7 块", "cls": "done"}, {"s": 0, "e": 1, "row": "第 1 天", "text": "1 块", "cls": "ok"}, {"s": 0, "e": 5, "row": "第 2 天", "text": "5 块", "cls": "done"}, {"s": 0, "e": 3, "row": "第 3 天", "text": "3 块", "cls": "done"}, {"s": 0, "e": 6, "row": "第 4 天", "text": "6 块", "cls": "ok"}, {"s": 0, "e": 4, "row": "第 5 天", "text": "4 块", "cls": "done"}], "lo": 0, "hi_x": 8, "cursor": 1}, "log": {"type": "kv", "rows": [["第 1 天（1）", "第 0 天（7）", "1 − 7 = −6，亏", "还没有"], ["第 2 天（5）", "第 1 天（1）", "5 − 1 = 4", "(1, 2) 赚 4"], ["第 3 天（3）", "第 1 天（1）", "3 − 1 = 2", "(1, 2) 赚 4"], ["第 4 天（6）", "第 1 天（1）", "6 − 1 = 5", "(1, 4) 赚 5"], ["第 5 天（4）", "第 1 天（1）", "4 − 1 = 3", "(1, 4) 赚 5"]], "hi": [], "marks": {}, "cols": ["卖出日", "之前最便宜", "赚多少", "目前最好"]}}}, {"line": 0, "say": "手算的套路：<b>每个卖出日只配「之前最便宜的那天」<\/b>，所以不用两层循环；最低价边走边记，答案只在赚得更多时才换。后面的动画看代码怎么用两三个变量一遍扫完，还有平局时为什么用 &lt; 和 &gt;。", "stats": {"答案": "(1, 4)"}, "views": {"bars": {"type": "intervals", "bars": [{"s": 0, "e": 7, "row": "第 0 天", "text": "7 块", "cls": "done"}, {"s": 0, "e": 1, "row": "第 1 天", "text": "1 块", "cls": "sel"}, {"s": 0, "e": 5, "row": "第 2 天", "text": "5 块", "cls": "done"}, {"s": 0, "e": 3, "row": "第 3 天", "text": "3 块", "cls": "done"}, {"s": 0, "e": 6, "row": "第 4 天", "text": "6 块", "cls": "ok"}, {"s": 0, "e": 4, "row": "第 5 天", "text": "4 块", "cls": "done"}], "lo": 0, "hi_x": 8, "cursor": 1}, "log": {"type": "kv", "rows": [["第 1 天（1）", "第 0 天（7）", "1 − 7 = −6，亏", "还没有"], ["第 2 天（5）", "第 1 天（1）", "5 − 1 = 4", "(1, 2) 赚 4"], ["第 3 天（3）", "第 1 天（1）", "3 − 1 = 2", "(1, 2) 赚 4"], ["第 4 天（6）", "第 1 天（1）", "6 − 1 = 5", "(1, 4) 赚 5"], ["第 5 天（4）", "第 1 天（1）", "4 − 1 = 3", "(1, 4) 赚 5"]], "hi": [], "marks": {}, "cols": ["卖出日", "之前最便宜", "赚多少", "目前最好"]}}}]}, {"name": "主解：一次遍历", "intro": "prices = [4, 1, 1, 3, 3, 0, 2]。这组故意放了同价最低点（第 1、2 天都是 1）和三种同利润 2 的交易，答案应是 (1, 3)。", "panels": [{"id": "arr", "type": "array", "title": "价格 prices（下面写 min / sell / 当前答案的买、卖）", "wide": true, "note": "蓝色是 minimum_index（之前最便宜的那天），黄色是当前卖出日 sell_index，绿色是当前答案 best_pair，半透明是还没扫到的天。红框是算利润时用的买入日。"}, {"id": "state", "type": "kv", "title": "四个状态变量", "note": "高亮的是这一步刚改的。"}, {"id": "prof", "type": "array", "title": "每个卖出日的最佳利润 profit = price − minimum_price", "note": "黄色是正在算的，绿色是答案所在的卖出日。"}], "frames": [{"line": 57, "say": "初始：把第 0 天当成目前最便宜的 <b>min = 4@0<\/b>，还没有交易，best_pair = (-1, -1)、best_profit = 0。接下来<b>枚举卖出日<\/b> sell = 1..6。为什么只枚举卖出日？卖在 j 时 prices[j] 定了，想赚最多，买入就该是 [0, j) 里<b>最便宜<\/b>的那天，这个值一路带着走就行，不用再套一层循环。", "stats": {"比较次数": 0, "答案更新": 0, "min 更新": 0}, "views": {"arr": {"type": "array", "items": ["4", "1", "1", "3", "3", "0", "2"], "hi": [], "marks": {"0": "done"}, "ptrs": {"min": 0}}, "state": {"type": "kv", "rows": [["minimum_price", "4"], ["minimum_index", "0"], ["best_profit", "0"], ["best_pair", "(-1, -1)"]], "hi": [], "marks": {}, "cols": ["变量", "值"]}, "prof": {"type": "array", "items": ["·", "·", "·", "·", "·", "·", "·"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["卖在0", "卖在1", "卖在2", "卖在3", "卖在4", "卖在5", "卖在6"]}}}, {"line": 60, "say": "卖出日 <b>1<\/b>，价格 1。先用<b>旧的<\/b> min = 4@0 算：profit = 1 − 4 = <b>-3<\/b>（买入日 0 一定在 1 之前，不会同一天买卖）。不是正利润，不动答案。", "stats": {"比较次数": 1, "答案更新": 0, "min 更新": 0}, "views": {"arr": {"type": "array", "items": ["4", "1", "1", "3", "3", "0", "2"], "hi": [0], "marks": {"2": "dim", "3": "dim", "4": "dim", "5": "dim", "6": "dim", "0": "done", "1": "cur"}, "ptrs": {"min": 0, "sell": 1}}, "state": {"type": "kv", "rows": [["minimum_price", "4"], ["minimum_index", "0"], ["best_profit", "0"], ["best_pair", "(-1, -1)"]], "hi": [], "marks": {}, "cols": ["变量", "值"]}, "prof": {"type": "array", "items": ["·", "-3", "·", "·", "·", "·", "·"], "hi": [], "marks": {"1": "cur"}, "ptrs": {}, "labels": ["卖在0", "卖在1", "卖在2", "卖在3", "卖在4", "卖在5", "卖在6"]}}}, {"line": 63, "say": "再看今天能不能当以后的买入日：1 &lt; 4，<b>min 换成 1@1<\/b>，给 sell = 2 以后用。顺序不能反：先更新 min 再算利润，就可能同一天买卖。", "stats": {"比较次数": 2, "答案更新": 0, "min 更新": 1}, "views": {"arr": {"type": "array", "items": ["4", "1", "1", "3", "3", "0", "2"], "hi": [], "marks": {"2": "dim", "3": "dim", "4": "dim", "5": "dim", "6": "dim", "1": "cur"}, "ptrs": {"min/sell": 1}}, "state": {"type": "kv", "rows": [["minimum_price", "1"], ["minimum_index", "1"], ["best_profit", "0"], ["best_pair", "(-1, -1)"]], "hi": ["minimum_price", "minimum_index"], "marks": {}, "cols": ["变量", "值"]}, "prof": {"type": "array", "items": ["·", "-3", "·", "·", "·", "·", "·"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["卖在0", "卖在1", "卖在2", "卖在3", "卖在4", "卖在5", "卖在6"]}}}, {"line": 60, "say": "卖出日 <b>2<\/b>，价格 1。先用<b>旧的<\/b> min = 1@1 算：profit = 1 − 1 = <b>0<\/b>（买入日 1 一定在 2 之前，不会同一天买卖）。不是正利润，不动答案。", "stats": {"比较次数": 3, "答案更新": 0, "min 更新": 1}, "views": {"arr": {"type": "array", "items": ["4", "1", "1", "3", "3", "0", "2"], "hi": [1], "marks": {"3": "dim", "4": "dim", "5": "dim", "6": "dim", "1": "done", "2": "cur"}, "ptrs": {"min": 1, "sell": 2}}, "state": {"type": "kv", "rows": [["minimum_price", "1"], ["minimum_index", "1"], ["best_profit", "0"], ["best_pair", "(-1, -1)"]], "hi": [], "marks": {}, "cols": ["变量", "值"]}, "prof": {"type": "array", "items": ["·", "-3", "0", "·", "·", "·", "·"], "hi": [], "marks": {"2": "cur"}, "ptrs": {}, "labels": ["卖在0", "卖在1", "卖在2", "卖在3", "卖在4", "卖在5", "卖在6"]}}}, {"line": 63, "say": "今天价格 1 <b>和 min 一样<\/b>。用的是严格 &lt;，<b>不换<\/b>，min 留在更早的第 1 天。这样以后用它当买入日时买入最早。写成 &lt;= 会换到第 2 天，这一组答案就变成 (2, 3)（实跑）。", "stats": {"比较次数": 4, "答案更新": 0, "min 更新": 1}, "views": {"arr": {"type": "array", "items": ["4", "1", "1", "3", "3", "0", "2"], "hi": [], "marks": {"3": "dim", "4": "dim", "5": "dim", "6": "dim", "1": "done", "2": "cur"}, "ptrs": {"min": 1, "sell": 2}}, "state": {"type": "kv", "rows": [["minimum_price", "1"], ["minimum_index", "1"], ["best_profit", "0"], ["best_pair", "(-1, -1)"]], "hi": [], "marks": {}, "cols": ["变量", "值"]}, "prof": {"type": "array", "items": ["·", "-3", "0", "·", "·", "·", "·"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["卖在0", "卖在1", "卖在2", "卖在3", "卖在4", "卖在5", "卖在6"]}}}, {"line": 60, "say": "卖出日 <b>3<\/b>，价格 3。先用<b>旧的<\/b> min = 1@1 算：profit = 3 − 1 = <b>2<\/b>（买入日 1 一定在 3 之前，不会同一天买卖）。2 &gt; best_profit = 0，<b>更新答案为 (1, 3)<\/b>。", "stats": {"比较次数": 5, "答案更新": 1, "min 更新": 1}, "views": {"arr": {"type": "array", "items": ["4", "1", "1", "3", "3", "0", "2"], "hi": [1], "marks": {"1": "done", "3": "cur", "4": "dim", "5": "dim", "6": "dim"}, "ptrs": {"min/买": 1, "sell/卖": 3}}, "state": {"type": "kv", "rows": [["minimum_price", "1"], ["minimum_index", "1"], ["best_profit", "2"], ["best_pair", "(1, 3)"]], "hi": ["best_profit", "best_pair"], "marks": {}, "cols": ["变量", "值"]}, "prof": {"type": "array", "items": ["·", "-3", "0", "2", "·", "·", "·"], "hi": [], "marks": {"3": "cur"}, "ptrs": {}, "labels": ["卖在0", "卖在1", "卖在2", "卖在3", "卖在4", "卖在5", "卖在6"]}}}, {"line": 63, "say": "3 不比 min = 1 便宜，min 不变。", "stats": {"比较次数": 6, "答案更新": 1, "min 更新": 1}, "views": {"arr": {"type": "array", "items": ["4", "1", "1", "3", "3", "0", "2"], "hi": [], "marks": {"1": "done", "3": "cur", "4": "dim", "5": "dim", "6": "dim"}, "ptrs": {"min/买": 1, "sell/卖": 3}}, "state": {"type": "kv", "rows": [["minimum_price", "1"], ["minimum_index", "1"], ["best_profit", "2"], ["best_pair", "(1, 3)"]], "hi": [], "marks": {}, "cols": ["变量", "值"]}, "prof": {"type": "array", "items": ["·", "-3", "0", "2", "·", "·", "·"], "hi": [], "marks": {"3": "ok"}, "ptrs": {}, "labels": ["卖在0", "卖在1", "卖在2", "卖在3", "卖在4", "卖在5", "卖在6"]}}}, {"line": 60, "say": "卖出日 <b>4<\/b>，价格 3。先用<b>旧的<\/b> min = 1@1 算：profit = 3 − 1 = <b>2<\/b>（买入日 1 一定在 4 之前，不会同一天买卖）。<b>和当前最好的 2 打平<\/b>。用的是严格 &gt;，<b>不换<\/b>：min 的下标只会往后挪、卖出日也更晚，后来的平局买入不会更早，留住先到的 (1, 3) 正好满足「买入早、再卖出早」。写成 &gt;= 这一组最后会变成 (5, 6)（实跑）。", "stats": {"比较次数": 7, "答案更新": 1, "min 更新": 1}, "views": {"arr": {"type": "array", "items": ["4", "1", "1", "3", "3", "0", "2"], "hi": [1], "marks": {"1": "done", "3": "ok", "5": "dim", "6": "dim", "4": "cur"}, "ptrs": {"min/买": 1, "sell": 4, "卖": 3}}, "state": {"type": "kv", "rows": [["minimum_price", "1"], ["minimum_index", "1"], ["best_profit", "2"], ["best_pair", "(1, 3)"]], "hi": [], "marks": {}, "cols": ["变量", "值"]}, "prof": {"type": "array", "items": ["·", "-3", "0", "2", "2", "·", "·"], "hi": [], "marks": {"3": "ok", "4": "cur"}, "ptrs": {}, "labels": ["卖在0", "卖在1", "卖在2", "卖在3", "卖在4", "卖在5", "卖在6"]}}}, {"line": 63, "say": "3 不比 min = 1 便宜，min 不变。", "stats": {"比较次数": 8, "答案更新": 1, "min 更新": 1}, "views": {"arr": {"type": "array", "items": ["4", "1", "1", "3", "3", "0", "2"], "hi": [], "marks": {"1": "done", "3": "ok", "5": "dim", "6": "dim", "4": "cur"}, "ptrs": {"min/买": 1, "sell": 4, "卖": 3}}, "state": {"type": "kv", "rows": [["minimum_price", "1"], ["minimum_index", "1"], ["best_profit", "2"], ["best_pair", "(1, 3)"]], "hi": [], "marks": {}, "cols": ["变量", "值"]}, "prof": {"type": "array", "items": ["·", "-3", "0", "2", "2", "·", "·"], "hi": [], "marks": {"3": "ok"}, "ptrs": {}, "labels": ["卖在0", "卖在1", "卖在2", "卖在3", "卖在4", "卖在5", "卖在6"]}}}, {"line": 60, "say": "卖出日 <b>5<\/b>，价格 0。先用<b>旧的<\/b> min = 1@1 算：profit = 0 − 1 = <b>-1<\/b>（买入日 1 一定在 5 之前，不会同一天买卖）。不是正利润，不动答案。", "stats": {"比较次数": 9, "答案更新": 1, "min 更新": 1}, "views": {"arr": {"type": "array", "items": ["4", "1", "1", "3", "3", "0", "2"], "hi": [1], "marks": {"1": "done", "3": "ok", "6": "dim", "5": "cur"}, "ptrs": {"min/买": 1, "sell": 5, "卖": 3}}, "state": {"type": "kv", "rows": [["minimum_price", "1"], ["minimum_index", "1"], ["best_profit", "2"], ["best_pair", "(1, 3)"]], "hi": [], "marks": {}, "cols": ["变量", "值"]}, "prof": {"type": "array", "items": ["·", "-3", "0", "2", "2", "-1", "·"], "hi": [], "marks": {"3": "ok", "5": "cur"}, "ptrs": {}, "labels": ["卖在0", "卖在1", "卖在2", "卖在3", "卖在4", "卖在5", "卖在6"]}}}, {"line": 63, "say": "再看今天能不能当以后的买入日：0 &lt; 1，<b>min 换成 0@5<\/b>，给 sell = 6 以后用。顺序不能反：先更新 min 再算利润，就可能同一天买卖。", "stats": {"比较次数": 10, "答案更新": 1, "min 更新": 2}, "views": {"arr": {"type": "array", "items": ["4", "1", "1", "3", "3", "0", "2"], "hi": [], "marks": {"1": "ok", "3": "ok", "6": "dim", "5": "cur"}, "ptrs": {"min/sell": 5, "买": 1, "卖": 3}}, "state": {"type": "kv", "rows": [["minimum_price", "0"], ["minimum_index", "5"], ["best_profit", "2"], ["best_pair", "(1, 3)"]], "hi": ["minimum_price", "minimum_index"], "marks": {}, "cols": ["变量", "值"]}, "prof": {"type": "array", "items": ["·", "-3", "0", "2", "2", "-1", "·"], "hi": [], "marks": {"3": "ok"}, "ptrs": {}, "labels": ["卖在0", "卖在1", "卖在2", "卖在3", "卖在4", "卖在5", "卖在6"]}}}, {"line": 60, "say": "卖出日 <b>6<\/b>，价格 2。先用<b>旧的<\/b> min = 0@5 算：profit = 2 − 0 = <b>2<\/b>（买入日 5 一定在 6 之前，不会同一天买卖）。<b>和当前最好的 2 打平<\/b>。用的是严格 &gt;，<b>不换<\/b>：min 的下标只会往后挪、卖出日也更晚，后来的平局买入不会更早，留住先到的 (1, 3) 正好满足「买入早、再卖出早」。写成 &gt;= 这一组最后会变成 (5, 6)（实跑）。", "stats": {"比较次数": 11, "答案更新": 1, "min 更新": 2}, "views": {"arr": {"type": "array", "items": ["4", "1", "1", "3", "3", "0", "2"], "hi": [5], "marks": {"1": "ok", "3": "ok", "5": "done", "6": "cur"}, "ptrs": {"min": 5, "sell": 6, "买": 1, "卖": 3}}, "state": {"type": "kv", "rows": [["minimum_price", "0"], ["minimum_index", "5"], ["best_profit", "2"], ["best_pair", "(1, 3)"]], "hi": [], "marks": {}, "cols": ["变量", "值"]}, "prof": {"type": "array", "items": ["·", "-3", "0", "2", "2", "-1", "2"], "hi": [], "marks": {"3": "ok", "6": "cur"}, "ptrs": {}, "labels": ["卖在0", "卖在1", "卖在2", "卖在3", "卖在4", "卖在5", "卖在6"]}}}, {"line": 63, "say": "2 不比 min = 0 便宜，min 不变。", "stats": {"比较次数": 12, "答案更新": 1, "min 更新": 2}, "views": {"arr": {"type": "array", "items": ["4", "1", "1", "3", "3", "0", "2"], "hi": [], "marks": {"1": "ok", "3": "ok", "5": "done", "6": "cur"}, "ptrs": {"min": 5, "sell": 6, "买": 1, "卖": 3}}, "state": {"type": "kv", "rows": [["minimum_price", "0"], ["minimum_index", "5"], ["best_profit", "2"], ["best_pair", "(1, 3)"]], "hi": [], "marks": {}, "cols": ["变量", "值"]}, "prof": {"type": "array", "items": ["·", "-3", "0", "2", "2", "-1", "2"], "hi": [], "marks": {"3": "ok"}, "ptrs": {}, "labels": ["卖在0", "卖在1", "卖在2", "卖在3", "卖在4", "卖在5", "卖在6"]}}}, {"line": 66, "say": "扫完，返回 <b>(1, 3)<\/b>：第 1 天 1 买、第 3 天 3 卖，赚 2。同样赚 2 的还有 (1,4)、(2,3)、(2,4)、(5,6)，都被两个严格不等号挡掉了。每个卖出日只做 2 次比较，<b>O(N)<\/b> 时间；只存 4 个变量，<b>O(1)<\/b> 空间。", "stats": {"比较次数": 12, "答案更新": 1, "min 更新": 2}, "views": {"arr": {"type": "array", "items": ["4", "1", "1", "3", "3", "0", "2"], "hi": [], "marks": {"1": "ok", "3": "ok", "5": "done"}, "ptrs": {"min": 5, "买": 1, "卖": 3}}, "state": {"type": "kv", "rows": [["minimum_price", "0"], ["minimum_index", "5"], ["best_profit", "2"], ["best_pair", "(1, 3)"]], "hi": [], "marks": {}, "cols": ["变量", "值"]}, "prof": {"type": "array", "items": ["·", "-3", "0", "2", "2", "-1", "2"], "hi": [], "marks": {"3": "ok"}, "ptrs": {}, "labels": ["卖在0", "卖在1", "卖在2", "卖在3", "卖在4", "卖在5", "卖在6"]}}}]}, {"name": "对比：暴力枚举所有买卖对", "intro": "同一组 prices，best_trade_brute 两层循环枚举所有 buy &lt; sell。看看它要算多少对。", "panels": [{"id": "pairs", "type": "grid", "title": "利润矩阵：行 = 买入日 buy_index，列 = 卖出日 sell_index（括号里是价格）", "wide": true, "note": "「—」是不合法的 sell ≤ buy；蓝色是算过的；黄色是正在算的；绿色是当前答案。"}], "frames": [{"line": 42, "say": "买 0、卖 1：利润 -3，不更好。", "stats": {"枚举的买卖对": 1, "答案更新": 0, "一次遍历只需比较": 12}, "views": {"pairs": {"type": "grid", "cells": [["—", "-3", "", "", "", "", ""], ["—", "—", "", "", "", "", ""], ["—", "—", "—", "", "", "", ""], ["—", "—", "—", "—", "", "", ""], ["—", "—", "—", "—", "—", "", ""], ["—", "—", "—", "—", "—", "—", ""], ["—", "—", "—", "—", "—", "—", "—"]], "hi": ["0,1"], "marks": {"0,0": "dim", "0,1": "cur", "1,0": "dim", "1,1": "dim", "2,0": "dim", "2,1": "dim", "2,2": "dim", "3,0": "dim", "3,1": "dim", "3,2": "dim", "3,3": "dim", "4,0": "dim", "4,1": "dim", "4,2": "dim", "4,3": "dim", "4,4": "dim", "5,0": "dim", "5,1": "dim", "5,2": "dim", "5,3": "dim", "5,4": "dim", "5,5": "dim", "6,0": "dim", "6,1": "dim", "6,2": "dim", "6,3": "dim", "6,4": "dim", "6,5": "dim", "6,6": "dim"}, "rowlab": ["买0(4)", "买1(1)", "买2(1)", "买3(3)", "买4(3)", "买5(0)", "买6(2)"], "collab": ["卖0(4)", "卖1(1)", "卖2(1)", "卖3(3)", "卖4(3)", "卖5(0)", "卖6(2)"]}}}, {"line": 42, "say": "买 0、卖 2：利润 -3，不更好。", "stats": {"枚举的买卖对": 2, "答案更新": 0, "一次遍历只需比较": 12}, "views": {"pairs": {"type": "grid", "cells": [["—", "-3", "-3", "", "", "", ""], ["—", "—", "", "", "", "", ""], ["—", "—", "—", "", "", "", ""], ["—", "—", "—", "—", "", "", ""], ["—", "—", "—", "—", "—", "", ""], ["—", "—", "—", "—", "—", "—", ""], ["—", "—", "—", "—", "—", "—", "—"]], "hi": ["0,2"], "marks": {"0,0": "dim", "0,1": "done", "0,2": "cur", "1,0": "dim", "1,1": "dim", "2,0": "dim", "2,1": "dim", "2,2": "dim", "3,0": "dim", "3,1": "dim", "3,2": "dim", "3,3": "dim", "4,0": "dim", "4,1": "dim", "4,2": "dim", "4,3": "dim", "4,4": "dim", "5,0": "dim", "5,1": "dim", "5,2": "dim", "5,3": "dim", "5,4": "dim", "5,5": "dim", "6,0": "dim", "6,1": "dim", "6,2": "dim", "6,3": "dim", "6,4": "dim", "6,5": "dim", "6,6": "dim"}, "rowlab": ["买0(4)", "买1(1)", "买2(1)", "买3(3)", "买4(3)", "买5(0)", "买6(2)"], "collab": ["卖0(4)", "卖1(1)", "卖2(1)", "卖3(3)", "卖4(3)", "卖5(0)", "卖6(2)"]}}}, {"line": 42, "say": "买 0、卖 3：利润 -1，不更好。", "stats": {"枚举的买卖对": 3, "答案更新": 0, "一次遍历只需比较": 12}, "views": {"pairs": {"type": "grid", "cells": [["—", "-3", "-3", "-1", "", "", ""], ["—", "—", "", "", "", "", ""], ["—", "—", "—", "", "", "", ""], ["—", "—", "—", "—", "", "", ""], ["—", "—", "—", "—", "—", "", ""], ["—", "—", "—", "—", "—", "—", ""], ["—", "—", "—", "—", "—", "—", "—"]], "hi": ["0,3"], "marks": {"0,0": "dim", "0,1": "done", "0,2": "done", "0,3": "cur", "1,0": "dim", "1,1": "dim", "2,0": "dim", "2,1": "dim", "2,2": "dim", "3,0": "dim", "3,1": "dim", "3,2": "dim", "3,3": "dim", "4,0": "dim", "4,1": "dim", "4,2": "dim", "4,3": "dim", "4,4": "dim", "5,0": "dim", "5,1": "dim", "5,2": "dim", "5,3": "dim", "5,4": "dim", "5,5": "dim", "6,0": "dim", "6,1": "dim", "6,2": "dim", "6,3": "dim", "6,4": "dim", "6,5": "dim", "6,6": "dim"}, "rowlab": ["买0(4)", "买1(1)", "买2(1)", "买3(3)", "买4(3)", "买5(0)", "买6(2)"], "collab": ["卖0(4)", "卖1(1)", "卖2(1)", "卖3(3)", "卖4(3)", "卖5(0)", "卖6(2)"]}}}, {"line": 42, "say": "买 0、卖 4：利润 -1，不更好。", "stats": {"枚举的买卖对": 4, "答案更新": 0, "一次遍历只需比较": 12}, "views": {"pairs": {"type": "grid", "cells": [["—", "-3", "-3", "-1", "-1", "", ""], ["—", "—", "", "", "", "", ""], ["—", "—", "—", "", "", "", ""], ["—", "—", "—", "—", "", "", ""], ["—", "—", "—", "—", "—", "", ""], ["—", "—", "—", "—", "—", "—", ""], ["—", "—", "—", "—", "—", "—", "—"]], "hi": ["0,4"], "marks": {"0,0": "dim", "0,1": "done", "0,2": "done", "0,3": "done", "0,4": "cur", "1,0": "dim", "1,1": "dim", "2,0": "dim", "2,1": "dim", "2,2": "dim", "3,0": "dim", "3,1": "dim", "3,2": "dim", "3,3": "dim", "4,0": "dim", "4,1": "dim", "4,2": "dim", "4,3": "dim", "4,4": "dim", "5,0": "dim", "5,1": "dim", "5,2": "dim", "5,3": "dim", "5,4": "dim", "5,5": "dim", "6,0": "dim", "6,1": "dim", "6,2": "dim", "6,3": "dim", "6,4": "dim", "6,5": "dim", "6,6": "dim"}, "rowlab": ["买0(4)", "买1(1)", "买2(1)", "买3(3)", "买4(3)", "买5(0)", "买6(2)"], "collab": ["卖0(4)", "卖1(1)", "卖2(1)", "卖3(3)", "卖4(3)", "卖5(0)", "卖6(2)"]}}}, {"line": 42, "say": "买 0、卖 5：利润 -4，不更好。", "stats": {"枚举的买卖对": 5, "答案更新": 0, "一次遍历只需比较": 12}, "views": {"pairs": {"type": "grid", "cells": [["—", "-3", "-3", "-1", "-1", "-4", ""], ["—", "—", "", "", "", "", ""], ["—", "—", "—", "", "", "", ""], ["—", "—", "—", "—", "", "", ""], ["—", "—", "—", "—", "—", "", ""], ["—", "—", "—", "—", "—", "—", ""], ["—", "—", "—", "—", "—", "—", "—"]], "hi": ["0,5"], "marks": {"0,0": "dim", "0,1": "done", "0,2": "done", "0,3": "done", "0,4": "done", "0,5": "cur", "1,0": "dim", "1,1": "dim", "2,0": "dim", "2,1": "dim", "2,2": "dim", "3,0": "dim", "3,1": "dim", "3,2": "dim", "3,3": "dim", "4,0": "dim", "4,1": "dim", "4,2": "dim", "4,3": "dim", "4,4": "dim", "5,0": "dim", "5,1": "dim", "5,2": "dim", "5,3": "dim", "5,4": "dim", "5,5": "dim", "6,0": "dim", "6,1": "dim", "6,2": "dim", "6,3": "dim", "6,4": "dim", "6,5": "dim", "6,6": "dim"}, "rowlab": ["买0(4)", "买1(1)", "买2(1)", "买3(3)", "买4(3)", "买5(0)", "买6(2)"], "collab": ["卖0(4)", "卖1(1)", "卖2(1)", "卖3(3)", "卖4(3)", "卖5(0)", "卖6(2)"]}}}, {"line": 42, "say": "买 0、卖 6：利润 -2，不更好。买 0 这一行扫完，试了 6 个卖出日。暴力对每个买入日都把后面的卖出日全试一遍；一次遍历反过来，每个卖出日只看一个带着走的 min。", "stats": {"枚举的买卖对": 6, "答案更新": 0, "一次遍历只需比较": 12}, "views": {"pairs": {"type": "grid", "cells": [["—", "-3", "-3", "-1", "-1", "-4", "-2"], ["—", "—", "", "", "", "", ""], ["—", "—", "—", "", "", "", ""], ["—", "—", "—", "—", "", "", ""], ["—", "—", "—", "—", "—", "", ""], ["—", "—", "—", "—", "—", "—", ""], ["—", "—", "—", "—", "—", "—", "—"]], "hi": ["0,6"], "marks": {"0,0": "dim", "0,1": "done", "0,2": "done", "0,3": "done", "0,4": "done", "0,5": "done", "0,6": "cur", "1,0": "dim", "1,1": "dim", "2,0": "dim", "2,1": "dim", "2,2": "dim", "3,0": "dim", "3,1": "dim", "3,2": "dim", "3,3": "dim", "4,0": "dim", "4,1": "dim", "4,2": "dim", "4,3": "dim", "4,4": "dim", "5,0": "dim", "5,1": "dim", "5,2": "dim", "5,3": "dim", "5,4": "dim", "5,5": "dim", "6,0": "dim", "6,1": "dim", "6,2": "dim", "6,3": "dim", "6,4": "dim", "6,5": "dim", "6,6": "dim"}, "rowlab": ["买0(4)", "买1(1)", "买2(1)", "买3(3)", "买4(3)", "买5(0)", "买6(2)"], "collab": ["卖0(4)", "卖1(1)", "卖2(1)", "卖3(3)", "卖4(3)", "卖5(0)", "卖6(2)"]}}}, {"line": 42, "say": "买 1、卖 2：利润 0，不更好。", "stats": {"枚举的买卖对": 7, "答案更新": 0, "一次遍历只需比较": 12}, "views": {"pairs": {"type": "grid", "cells": [["—", "-3", "-3", "-1", "-1", "-4", "-2"], ["—", "—", "0", "", "", "", ""], ["—", "—", "—", "", "", "", ""], ["—", "—", "—", "—", "", "", ""], ["—", "—", "—", "—", "—", "", ""], ["—", "—", "—", "—", "—", "—", ""], ["—", "—", "—", "—", "—", "—", "—"]], "hi": ["1,2"], "marks": {"0,0": "dim", "0,1": "done", "0,2": "done", "0,3": "done", "0,4": "done", "0,5": "done", "0,6": "done", "1,0": "dim", "1,1": "dim", "1,2": "cur", "2,0": "dim", "2,1": "dim", "2,2": "dim", "3,0": "dim", "3,1": "dim", "3,2": "dim", "3,3": "dim", "4,0": "dim", "4,1": "dim", "4,2": "dim", "4,3": "dim", "4,4": "dim", "5,0": "dim", "5,1": "dim", "5,2": "dim", "5,3": "dim", "5,4": "dim", "5,5": "dim", "6,0": "dim", "6,1": "dim", "6,2": "dim", "6,3": "dim", "6,4": "dim", "6,5": "dim", "6,6": "dim"}, "rowlab": ["买0(4)", "买1(1)", "买2(1)", "买3(3)", "买4(3)", "买5(0)", "买6(2)"], "collab": ["卖0(4)", "卖1(1)", "卖2(1)", "卖3(3)", "卖4(3)", "卖5(0)", "卖6(2)"]}}}, {"line": 42, "say": "买 1、卖 3：利润 3 − 1 = <b>2<\/b> &gt; 0，更新为 <b>(1, 3)<\/b>。", "stats": {"枚举的买卖对": 8, "答案更新": 1, "一次遍历只需比较": 12}, "views": {"pairs": {"type": "grid", "cells": [["—", "-3", "-3", "-1", "-1", "-4", "-2"], ["—", "—", "0", "2", "", "", ""], ["—", "—", "—", "", "", "", ""], ["—", "—", "—", "—", "", "", ""], ["—", "—", "—", "—", "—", "", ""], ["—", "—", "—", "—", "—", "—", ""], ["—", "—", "—", "—", "—", "—", "—"]], "hi": ["1,3"], "marks": {"0,0": "dim", "0,1": "done", "0,2": "done", "0,3": "done", "0,4": "done", "0,5": "done", "0,6": "done", "1,0": "dim", "1,1": "dim", "1,2": "done", "1,3": "cur", "2,0": "dim", "2,1": "dim", "2,2": "dim", "3,0": "dim", "3,1": "dim", "3,2": "dim", "3,3": "dim", "4,0": "dim", "4,1": "dim", "4,2": "dim", "4,3": "dim", "4,4": "dim", "5,0": "dim", "5,1": "dim", "5,2": "dim", "5,3": "dim", "5,4": "dim", "5,5": "dim", "6,0": "dim", "6,1": "dim", "6,2": "dim", "6,3": "dim", "6,4": "dim", "6,5": "dim", "6,6": "dim"}, "rowlab": ["买0(4)", "买1(1)", "买2(1)", "买3(3)", "买4(3)", "买5(0)", "买6(2)"], "collab": ["卖0(4)", "卖1(1)", "卖2(1)", "卖3(3)", "卖4(3)", "卖5(0)", "卖6(2)"]}}}, {"line": 42, "say": "买 1、卖 4：利润 <b>2<\/b>，和 (1, 3) 打平，&gt; 不换。暴力按买入日、卖出日递增枚举，先遇到的就是买入最早、卖出最早的，用 &gt; 留住它，平局规则天然满足。", "stats": {"枚举的买卖对": 9, "答案更新": 1, "一次遍历只需比较": 12}, "views": {"pairs": {"type": "grid", "cells": [["—", "-3", "-3", "-1", "-1", "-4", "-2"], ["—", "—", "0", "2", "2", "", ""], ["—", "—", "—", "", "", "", ""], ["—", "—", "—", "—", "", "", ""], ["—", "—", "—", "—", "—", "", ""], ["—", "—", "—", "—", "—", "—", ""], ["—", "—", "—", "—", "—", "—", "—"]], "hi": ["1,4"], "marks": {"0,0": "dim", "0,1": "done", "0,2": "done", "0,3": "done", "0,4": "done", "0,5": "done", "0,6": "done", "1,0": "dim", "1,1": "dim", "1,2": "done", "1,3": "ok", "1,4": "cur", "2,0": "dim", "2,1": "dim", "2,2": "dim", "3,0": "dim", "3,1": "dim", "3,2": "dim", "3,3": "dim", "4,0": "dim", "4,1": "dim", "4,2": "dim", "4,3": "dim", "4,4": "dim", "5,0": "dim", "5,1": "dim", "5,2": "dim", "5,3": "dim", "5,4": "dim", "5,5": "dim", "6,0": "dim", "6,1": "dim", "6,2": "dim", "6,3": "dim", "6,4": "dim", "6,5": "dim", "6,6": "dim"}, "rowlab": ["买0(4)", "买1(1)", "买2(1)", "买3(3)", "买4(3)", "买5(0)", "买6(2)"], "collab": ["卖0(4)", "卖1(1)", "卖2(1)", "卖3(3)", "卖4(3)", "卖5(0)", "卖6(2)"]}}}, {"line": 42, "say": "买 1、卖 5：利润 -1，不更好。", "stats": {"枚举的买卖对": 10, "答案更新": 1, "一次遍历只需比较": 12}, "views": {"pairs": {"type": "grid", "cells": [["—", "-3", "-3", "-1", "-1", "-4", "-2"], ["—", "—", "0", "2", "2", "-1", ""], ["—", "—", "—", "", "", "", ""], ["—", "—", "—", "—", "", "", ""], ["—", "—", "—", "—", "—", "", ""], ["—", "—", "—", "—", "—", "—", ""], ["—", "—", "—", "—", "—", "—", "—"]], "hi": ["1,5"], "marks": {"0,0": "dim", "0,1": "done", "0,2": "done", "0,3": "done", "0,4": "done", "0,5": "done", "0,6": "done", "1,0": "dim", "1,1": "dim", "1,2": "done", "1,3": "ok", "1,4": "done", "1,5": "cur", "2,0": "dim", "2,1": "dim", "2,2": "dim", "3,0": "dim", "3,1": "dim", "3,2": "dim", "3,3": "dim", "4,0": "dim", "4,1": "dim", "4,2": "dim", "4,3": "dim", "4,4": "dim", "5,0": "dim", "5,1": "dim", "5,2": "dim", "5,3": "dim", "5,4": "dim", "5,5": "dim", "6,0": "dim", "6,1": "dim", "6,2": "dim", "6,3": "dim", "6,4": "dim", "6,5": "dim", "6,6": "dim"}, "rowlab": ["买0(4)", "买1(1)", "买2(1)", "买3(3)", "买4(3)", "买5(0)", "买6(2)"], "collab": ["卖0(4)", "卖1(1)", "卖2(1)", "卖3(3)", "卖4(3)", "卖5(0)", "卖6(2)"]}}}, {"line": 42, "say": "买 1、卖 6：利润 1，不更好。", "stats": {"枚举的买卖对": 11, "答案更新": 1, "一次遍历只需比较": 12}, "views": {"pairs": {"type": "grid", "cells": [["—", "-3", "-3", "-1", "-1", "-4", "-2"], ["—", "—", "0", "2", "2", "-1", "1"], ["—", "—", "—", "", "", "", ""], ["—", "—", "—", "—", "", "", ""], ["—", "—", "—", "—", "—", "", ""], ["—", "—", "—", "—", "—", "—", ""], ["—", "—", "—", "—", "—", "—", "—"]], "hi": ["1,6"], "marks": {"0,0": "dim", "0,1": "done", "0,2": "done", "0,3": "done", "0,4": "done", "0,5": "done", "0,6": "done", "1,0": "dim", "1,1": "dim", "1,2": "done", "1,3": "ok", "1,4": "done", "1,5": "done", "1,6": "cur", "2,0": "dim", "2,1": "dim", "2,2": "dim", "3,0": "dim", "3,1": "dim", "3,2": "dim", "3,3": "dim", "4,0": "dim", "4,1": "dim", "4,2": "dim", "4,3": "dim", "4,4": "dim", "5,0": "dim", "5,1": "dim", "5,2": "dim", "5,3": "dim", "5,4": "dim", "5,5": "dim", "6,0": "dim", "6,1": "dim", "6,2": "dim", "6,3": "dim", "6,4": "dim", "6,5": "dim", "6,6": "dim"}, "rowlab": ["买0(4)", "买1(1)", "买2(1)", "买3(3)", "买4(3)", "买5(0)", "买6(2)"], "collab": ["卖0(4)", "卖1(1)", "卖2(1)", "卖3(3)", "卖4(3)", "卖5(0)", "卖6(2)"]}}}, {"line": 42, "say": "买 2、卖 3：利润 <b>2<\/b>，和 (1, 3) 打平，&gt; 不换。", "stats": {"枚举的买卖对": 12, "答案更新": 1, "一次遍历只需比较": 12}, "views": {"pairs": {"type": "grid", "cells": [["—", "-3", "-3", "-1", "-1", "-4", "-2"], ["—", "—", "0", "2", "2", "-1", "1"], ["—", "—", "—", "2", "", "", ""], ["—", "—", "—", "—", "", "", ""], ["—", "—", "—", "—", "—", "", ""], ["—", "—", "—", "—", "—", "—", ""], ["—", "—", "—", "—", "—", "—", "—"]], "hi": ["2,3"], "marks": {"0,0": "dim", "0,1": "done", "0,2": "done", "0,3": "done", "0,4": "done", "0,5": "done", "0,6": "done", "1,0": "dim", "1,1": "dim", "1,2": "done", "1,3": "ok", "1,4": "done", "1,5": "done", "1,6": "done", "2,0": "dim", "2,1": "dim", "2,2": "dim", "2,3": "cur", "3,0": "dim", "3,1": "dim", "3,2": "dim", "3,3": "dim", "4,0": "dim", "4,1": "dim", "4,2": "dim", "4,3": "dim", "4,4": "dim", "5,0": "dim", "5,1": "dim", "5,2": "dim", "5,3": "dim", "5,4": "dim", "5,5": "dim", "6,0": "dim", "6,1": "dim", "6,2": "dim", "6,3": "dim", "6,4": "dim", "6,5": "dim", "6,6": "dim"}, "rowlab": ["买0(4)", "买1(1)", "买2(1)", "买3(3)", "买4(3)", "买5(0)", "买6(2)"], "collab": ["卖0(4)", "卖1(1)", "卖2(1)", "卖3(3)", "卖4(3)", "卖5(0)", "卖6(2)"]}}}, {"line": 42, "say": "买 2、卖 4：利润 <b>2<\/b>，和 (1, 3) 打平，&gt; 不换。", "stats": {"枚举的买卖对": 13, "答案更新": 1, "一次遍历只需比较": 12}, "views": {"pairs": {"type": "grid", "cells": [["—", "-3", "-3", "-1", "-1", "-4", "-2"], ["—", "—", "0", "2", "2", "-1", "1"], ["—", "—", "—", "2", "2", "", ""], ["—", "—", "—", "—", "", "", ""], ["—", "—", "—", "—", "—", "", ""], ["—", "—", "—", "—", "—", "—", ""], ["—", "—", "—", "—", "—", "—", "—"]], "hi": ["2,4"], "marks": {"0,0": "dim", "0,1": "done", "0,2": "done", "0,3": "done", "0,4": "done", "0,5": "done", "0,6": "done", "1,0": "dim", "1,1": "dim", "1,2": "done", "1,3": "ok", "1,4": "done", "1,5": "done", "1,6": "done", "2,0": "dim", "2,1": "dim", "2,2": "dim", "2,3": "done", "2,4": "cur", "3,0": "dim", "3,1": "dim", "3,2": "dim", "3,3": "dim", "4,0": "dim", "4,1": "dim", "4,2": "dim", "4,3": "dim", "4,4": "dim", "5,0": "dim", "5,1": "dim", "5,2": "dim", "5,3": "dim", "5,4": "dim", "5,5": "dim", "6,0": "dim", "6,1": "dim", "6,2": "dim", "6,3": "dim", "6,4": "dim", "6,5": "dim", "6,6": "dim"}, "rowlab": ["买0(4)", "买1(1)", "买2(1)", "买3(3)", "买4(3)", "买5(0)", "买6(2)"], "collab": ["卖0(4)", "卖1(1)", "卖2(1)", "卖3(3)", "卖4(3)", "卖5(0)", "卖6(2)"]}}}, {"line": 42, "say": "买 2、卖 5：利润 -1，不更好。", "stats": {"枚举的买卖对": 14, "答案更新": 1, "一次遍历只需比较": 12}, "views": {"pairs": {"type": "grid", "cells": [["—", "-3", "-3", "-1", "-1", "-4", "-2"], ["—", "—", "0", "2", "2", "-1", "1"], ["—", "—", "—", "2", "2", "-1", ""], ["—", "—", "—", "—", "", "", ""], ["—", "—", "—", "—", "—", "", ""], ["—", "—", "—", "—", "—", "—", ""], ["—", "—", "—", "—", "—", "—", "—"]], "hi": ["2,5"], "marks": {"0,0": "dim", "0,1": "done", "0,2": "done", "0,3": "done", "0,4": "done", "0,5": "done", "0,6": "done", "1,0": "dim", "1,1": "dim", "1,2": "done", "1,3": "ok", "1,4": "done", "1,5": "done", "1,6": "done", "2,0": "dim", "2,1": "dim", "2,2": "dim", "2,3": "done", "2,4": "done", "2,5": "cur", "3,0": "dim", "3,1": "dim", "3,2": "dim", "3,3": "dim", "4,0": "dim", "4,1": "dim", "4,2": "dim", "4,3": "dim", "4,4": "dim", "5,0": "dim", "5,1": "dim", "5,2": "dim", "5,3": "dim", "5,4": "dim", "5,5": "dim", "6,0": "dim", "6,1": "dim", "6,2": "dim", "6,3": "dim", "6,4": "dim", "6,5": "dim", "6,6": "dim"}, "rowlab": ["买0(4)", "买1(1)", "买2(1)", "买3(3)", "买4(3)", "买5(0)", "买6(2)"], "collab": ["卖0(4)", "卖1(1)", "卖2(1)", "卖3(3)", "卖4(3)", "卖5(0)", "卖6(2)"]}}}, {"line": 42, "say": "买 2、卖 6：利润 1，不更好。", "stats": {"枚举的买卖对": 15, "答案更新": 1, "一次遍历只需比较": 12}, "views": {"pairs": {"type": "grid", "cells": [["—", "-3", "-3", "-1", "-1", "-4", "-2"], ["—", "—", "0", "2", "2", "-1", "1"], ["—", "—", "—", "2", "2", "-1", "1"], ["—", "—", "—", "—", "", "", ""], ["—", "—", "—", "—", "—", "", ""], ["—", "—", "—", "—", "—", "—", ""], ["—", "—", "—", "—", "—", "—", "—"]], "hi": ["2,6"], "marks": {"0,0": "dim", "0,1": "done", "0,2": "done", "0,3": "done", "0,4": "done", "0,5": "done", "0,6": "done", "1,0": "dim", "1,1": "dim", "1,2": "done", "1,3": "ok", "1,4": "done", "1,5": "done", "1,6": "done", "2,0": "dim", "2,1": "dim", "2,2": "dim", "2,3": "done", "2,4": "done", "2,5": "done", "2,6": "cur", "3,0": "dim", "3,1": "dim", "3,2": "dim", "3,3": "dim", "4,0": "dim", "4,1": "dim", "4,2": "dim", "4,3": "dim", "4,4": "dim", "5,0": "dim", "5,1": "dim", "5,2": "dim", "5,3": "dim", "5,4": "dim", "5,5": "dim", "6,0": "dim", "6,1": "dim", "6,2": "dim", "6,3": "dim", "6,4": "dim", "6,5": "dim", "6,6": "dim"}, "rowlab": ["买0(4)", "买1(1)", "买2(1)", "买3(3)", "买4(3)", "买5(0)", "买6(2)"], "collab": ["卖0(4)", "卖1(1)", "卖2(1)", "卖3(3)", "卖4(3)", "卖5(0)", "卖6(2)"]}}}, {"line": 42, "say": "买 3、卖 4：利润 0，不更好。", "stats": {"枚举的买卖对": 16, "答案更新": 1, "一次遍历只需比较": 12}, "views": {"pairs": {"type": "grid", "cells": [["—", "-3", "-3", "-1", "-1", "-4", "-2"], ["—", "—", "0", "2", "2", "-1", "1"], ["—", "—", "—", "2", "2", "-1", "1"], ["—", "—", "—", "—", "0", "", ""], ["—", "—", "—", "—", "—", "", ""], ["—", "—", "—", "—", "—", "—", ""], ["—", "—", "—", "—", "—", "—", "—"]], "hi": ["3,4"], "marks": {"0,0": "dim", "0,1": "done", "0,2": "done", "0,3": "done", "0,4": "done", "0,5": "done", "0,6": "done", "1,0": "dim", "1,1": "dim", "1,2": "done", "1,3": "ok", "1,4": "done", "1,5": "done", "1,6": "done", "2,0": "dim", "2,1": "dim", "2,2": "dim", "2,3": "done", "2,4": "done", "2,5": "done", "2,6": "done", "3,0": "dim", "3,1": "dim", "3,2": "dim", "3,3": "dim", "3,4": "cur", "4,0": "dim", "4,1": "dim", "4,2": "dim", "4,3": "dim", "4,4": "dim", "5,0": "dim", "5,1": "dim", "5,2": "dim", "5,3": "dim", "5,4": "dim", "5,5": "dim", "6,0": "dim", "6,1": "dim", "6,2": "dim", "6,3": "dim", "6,4": "dim", "6,5": "dim", "6,6": "dim"}, "rowlab": ["买0(4)", "买1(1)", "买2(1)", "买3(3)", "买4(3)", "买5(0)", "买6(2)"], "collab": ["卖0(4)", "卖1(1)", "卖2(1)", "卖3(3)", "卖4(3)", "卖5(0)", "卖6(2)"]}}}, {"line": 42, "say": "买 3、卖 5：利润 -3，不更好。", "stats": {"枚举的买卖对": 17, "答案更新": 1, "一次遍历只需比较": 12}, "views": {"pairs": {"type": "grid", "cells": [["—", "-3", "-3", "-1", "-1", "-4", "-2"], ["—", "—", "0", "2", "2", "-1", "1"], ["—", "—", "—", "2", "2", "-1", "1"], ["—", "—", "—", "—", "0", "-3", ""], ["—", "—", "—", "—", "—", "", ""], ["—", "—", "—", "—", "—", "—", ""], ["—", "—", "—", "—", "—", "—", "—"]], "hi": ["3,5"], "marks": {"0,0": "dim", "0,1": "done", "0,2": "done", "0,3": "done", "0,4": "done", "0,5": "done", "0,6": "done", "1,0": "dim", "1,1": "dim", "1,2": "done", "1,3": "ok", "1,4": "done", "1,5": "done", "1,6": "done", "2,0": "dim", "2,1": "dim", "2,2": "dim", "2,3": "done", "2,4": "done", "2,5": "done", "2,6": "done", "3,0": "dim", "3,1": "dim", "3,2": "dim", "3,3": "dim", "3,4": "done", "3,5": "cur", "4,0": "dim", "4,1": "dim", "4,2": "dim", "4,3": "dim", "4,4": "dim", "5,0": "dim", "5,1": "dim", "5,2": "dim", "5,3": "dim", "5,4": "dim", "5,5": "dim", "6,0": "dim", "6,1": "dim", "6,2": "dim", "6,3": "dim", "6,4": "dim", "6,5": "dim", "6,6": "dim"}, "rowlab": ["买0(4)", "买1(1)", "买2(1)", "买3(3)", "买4(3)", "买5(0)", "买6(2)"], "collab": ["卖0(4)", "卖1(1)", "卖2(1)", "卖3(3)", "卖4(3)", "卖5(0)", "卖6(2)"]}}}, {"line": 42, "say": "买 3、卖 6：利润 -1，不更好。", "stats": {"枚举的买卖对": 18, "答案更新": 1, "一次遍历只需比较": 12}, "views": {"pairs": {"type": "grid", "cells": [["—", "-3", "-3", "-1", "-1", "-4", "-2"], ["—", "—", "0", "2", "2", "-1", "1"], ["—", "—", "—", "2", "2", "-1", "1"], ["—", "—", "—", "—", "0", "-3", "-1"], ["—", "—", "—", "—", "—", "", ""], ["—", "—", "—", "—", "—", "—", ""], ["—", "—", "—", "—", "—", "—", "—"]], "hi": ["3,6"], "marks": {"0,0": "dim", "0,1": "done", "0,2": "done", "0,3": "done", "0,4": "done", "0,5": "done", "0,6": "done", "1,0": "dim", "1,1": "dim", "1,2": "done", "1,3": "ok", "1,4": "done", "1,5": "done", "1,6": "done", "2,0": "dim", "2,1": "dim", "2,2": "dim", "2,3": "done", "2,4": "done", "2,5": "done", "2,6": "done", "3,0": "dim", "3,1": "dim", "3,2": "dim", "3,3": "dim", "3,4": "done", "3,5": "done", "3,6": "cur", "4,0": "dim", "4,1": "dim", "4,2": "dim", "4,3": "dim", "4,4": "dim", "5,0": "dim", "5,1": "dim", "5,2": "dim", "5,3": "dim", "5,4": "dim", "5,5": "dim", "6,0": "dim", "6,1": "dim", "6,2": "dim", "6,3": "dim", "6,4": "dim", "6,5": "dim", "6,6": "dim"}, "rowlab": ["买0(4)", "买1(1)", "买2(1)", "买3(3)", "买4(3)", "买5(0)", "买6(2)"], "collab": ["卖0(4)", "卖1(1)", "卖2(1)", "卖3(3)", "卖4(3)", "卖5(0)", "卖6(2)"]}}}, {"line": 42, "say": "买 4、卖 5：利润 -3，不更好。", "stats": {"枚举的买卖对": 19, "答案更新": 1, "一次遍历只需比较": 12}, "views": {"pairs": {"type": "grid", "cells": [["—", "-3", "-3", "-1", "-1", "-4", "-2"], ["—", "—", "0", "2", "2", "-1", "1"], ["—", "—", "—", "2", "2", "-1", "1"], ["—", "—", "—", "—", "0", "-3", "-1"], ["—", "—", "—", "—", "—", "-3", ""], ["—", "—", "—", "—", "—", "—", ""], ["—", "—", "—", "—", "—", "—", "—"]], "hi": ["4,5"], "marks": {"0,0": "dim", "0,1": "done", "0,2": "done", "0,3": "done", "0,4": "done", "0,5": "done", "0,6": "done", "1,0": "dim", "1,1": "dim", "1,2": "done", "1,3": "ok", "1,4": "done", "1,5": "done", "1,6": "done", "2,0": "dim", "2,1": "dim", "2,2": "dim", "2,3": "done", "2,4": "done", "2,5": "done", "2,6": "done", "3,0": "dim", "3,1": "dim", "3,2": "dim", "3,3": "dim", "3,4": "done", "3,5": "done", "3,6": "done", "4,0": "dim", "4,1": "dim", "4,2": "dim", "4,3": "dim", "4,4": "dim", "4,5": "cur", "5,0": "dim", "5,1": "dim", "5,2": "dim", "5,3": "dim", "5,4": "dim", "5,5": "dim", "6,0": "dim", "6,1": "dim", "6,2": "dim", "6,3": "dim", "6,4": "dim", "6,5": "dim", "6,6": "dim"}, "rowlab": ["买0(4)", "买1(1)", "买2(1)", "买3(3)", "买4(3)", "买5(0)", "买6(2)"], "collab": ["卖0(4)", "卖1(1)", "卖2(1)", "卖3(3)", "卖4(3)", "卖5(0)", "卖6(2)"]}}}, {"line": 42, "say": "买 4、卖 6：利润 -1，不更好。", "stats": {"枚举的买卖对": 20, "答案更新": 1, "一次遍历只需比较": 12}, "views": {"pairs": {"type": "grid", "cells": [["—", "-3", "-3", "-1", "-1", "-4", "-2"], ["—", "—", "0", "2", "2", "-1", "1"], ["—", "—", "—", "2", "2", "-1", "1"], ["—", "—", "—", "—", "0", "-3", "-1"], ["—", "—", "—", "—", "—", "-3", "-1"], ["—", "—", "—", "—", "—", "—", ""], ["—", "—", "—", "—", "—", "—", "—"]], "hi": ["4,6"], "marks": {"0,0": "dim", "0,1": "done", "0,2": "done", "0,3": "done", "0,4": "done", "0,5": "done", "0,6": "done", "1,0": "dim", "1,1": "dim", "1,2": "done", "1,3": "ok", "1,4": "done", "1,5": "done", "1,6": "done", "2,0": "dim", "2,1": "dim", "2,2": "dim", "2,3": "done", "2,4": "done", "2,5": "done", "2,6": "done", "3,0": "dim", "3,1": "dim", "3,2": "dim", "3,3": "dim", "3,4": "done", "3,5": "done", "3,6": "done", "4,0": "dim", "4,1": "dim", "4,2": "dim", "4,3": "dim", "4,4": "dim", "4,5": "done", "4,6": "cur", "5,0": "dim", "5,1": "dim", "5,2": "dim", "5,3": "dim", "5,4": "dim", "5,5": "dim", "6,0": "dim", "6,1": "dim", "6,2": "dim", "6,3": "dim", "6,4": "dim", "6,5": "dim", "6,6": "dim"}, "rowlab": ["买0(4)", "买1(1)", "买2(1)", "买3(3)", "买4(3)", "买5(0)", "买6(2)"], "collab": ["卖0(4)", "卖1(1)", "卖2(1)", "卖3(3)", "卖4(3)", "卖5(0)", "卖6(2)"]}}}, {"line": 42, "say": "买 5、卖 6：利润 <b>2<\/b>，和 (1, 3) 打平，&gt; 不换。", "stats": {"枚举的买卖对": 21, "答案更新": 1, "一次遍历只需比较": 12}, "views": {"pairs": {"type": "grid", "cells": [["—", "-3", "-3", "-1", "-1", "-4", "-2"], ["—", "—", "0", "2", "2", "-1", "1"], ["—", "—", "—", "2", "2", "-1", "1"], ["—", "—", "—", "—", "0", "-3", "-1"], ["—", "—", "—", "—", "—", "-3", "-1"], ["—", "—", "—", "—", "—", "—", "2"], ["—", "—", "—", "—", "—", "—", "—"]], "hi": ["5,6"], "marks": {"0,0": "dim", "0,1": "done", "0,2": "done", "0,3": "done", "0,4": "done", "0,5": "done", "0,6": "done", "1,0": "dim", "1,1": "dim", "1,2": "done", "1,3": "ok", "1,4": "done", "1,5": "done", "1,6": "done", "2,0": "dim", "2,1": "dim", "2,2": "dim", "2,3": "done", "2,4": "done", "2,5": "done", "2,6": "done", "3,0": "dim", "3,1": "dim", "3,2": "dim", "3,3": "dim", "3,4": "done", "3,5": "done", "3,6": "done", "4,0": "dim", "4,1": "dim", "4,2": "dim", "4,3": "dim", "4,4": "dim", "4,5": "done", "4,6": "done", "5,0": "dim", "5,1": "dim", "5,2": "dim", "5,3": "dim", "5,4": "dim", "5,5": "dim", "5,6": "cur", "6,0": "dim", "6,1": "dim", "6,2": "dim", "6,3": "dim", "6,4": "dim", "6,5": "dim", "6,6": "dim"}, "rowlab": ["买0(4)", "买1(1)", "买2(1)", "买3(3)", "买4(3)", "买5(0)", "买6(2)"], "collab": ["卖0(4)", "卖1(1)", "卖2(1)", "卖3(3)", "卖4(3)", "卖5(0)", "卖6(2)"]}}}, {"line": 45, "say": "枚举完 21 对，返回 <b>(1, 3)<\/b>，和一次遍历一致。N 个价格有 N(N−1)/2 对，<b>O(N²)<\/b>：N = 10^5 时约 5×10^9 对，跑不完。一次遍历在同一组输入上只做了 12 次比较。", "stats": {"枚举的买卖对": 21, "答案更新": 1, "一次遍历只需比较": 12}, "views": {"pairs": {"type": "grid", "cells": [["—", "-3", "-3", "-1", "-1", "-4", "-2"], ["—", "—", "0", "2", "2", "-1", "1"], ["—", "—", "—", "2", "2", "-1", "1"], ["—", "—", "—", "—", "0", "-3", "-1"], ["—", "—", "—", "—", "—", "-3", "-1"], ["—", "—", "—", "—", "—", "—", "2"], ["—", "—", "—", "—", "—", "—", "—"]], "hi": [], "marks": {"0,0": "dim", "0,1": "done", "0,2": "done", "0,3": "done", "0,4": "done", "0,5": "done", "0,6": "done", "1,0": "dim", "1,1": "dim", "1,2": "done", "1,3": "ok", "1,4": "done", "1,5": "done", "1,6": "done", "2,0": "dim", "2,1": "dim", "2,2": "dim", "2,3": "done", "2,4": "done", "2,5": "done", "2,6": "done", "3,0": "dim", "3,1": "dim", "3,2": "dim", "3,3": "dim", "3,4": "done", "3,5": "done", "3,6": "done", "4,0": "dim", "4,1": "dim", "4,2": "dim", "4,3": "dim", "4,4": "dim", "4,5": "done", "4,6": "done", "5,0": "dim", "5,1": "dim", "5,2": "dim", "5,3": "dim", "5,4": "dim", "5,5": "dim", "5,6": "done", "6,0": "dim", "6,1": "dim", "6,2": "dim", "6,3": "dim", "6,4": "dim", "6,5": "dim", "6,6": "dim"}, "rowlab": ["买0(4)", "买1(1)", "买2(1)", "买3(3)", "买4(3)", "买5(0)", "买6(2)"], "collab": ["卖0(4)", "卖1(1)", "卖2(1)", "卖3(3)", "卖4(3)", "卖5(0)", "卖6(2)"]}}}]}], "why": {"title": "为什么枚举卖出日，为什么两处都要严格不等号", "nav": "为什么这样做", "intro": ["算法本身是 LC 121：固定卖出日 j，最佳买入就是 [0, j) 里最便宜的那天，一路带着走。这题真正要讲清的是<b>平局<\/b>：同利润返回哪一对，决定了 min 的比较写 &lt; 还是 &lt;=、答案的比较写 &gt; 还是 &gt;=。题目给的样例 [7,1,5,3,6,4] 一个平局 bug 都测不出来。"], "boxes": [{"win": true, "tag": "主解：min 用 <，答案用 >", "title": "先到先得，平局规则自动满足", "items": ["min 用 &lt;：价格相同不换，min 停在第一次出现的那天，买入最早。", "答案用 &gt;：minimum_index 随扫描单调不减、卖出日递增，同利润的后来者买入不会更早、卖出一定更晚，所以永远不该换。", "先算利润再更新 min：利润用的买入日一定严格早于今天。", "每天 2 次比较，O(N) 时间、O(1) 空间。"]}, {"win": false, "tag": "平局写反：<= 或 >=", "title": "答案还是对的利润，下标却错了", "items": ["min 用 &lt;=：[1,1,3,3] 返回 (1,2)，正确 (0,2)；本页这组返回 (2,3)，正确 (1,3)（实跑）。", "答案用 &gt;=：[3,5,1,3] 返回 (2,3)，正确 (0,1)；本页这组返回 (5,6)（实跑）。", "&gt;= 加上初值 best_profit = 0：[5,5] 利润 0 也被记下，返回 (0,1) 而不是 (-1,-1)。", "[1,3,1,3] 只把 min 改成 &lt;= 测不出（还是 (0,1)），平局用例要专门构造。"]}, {"win": false, "tag": "直觉做法：全局最低配全局最高", "title": "时间顺序不对", "items": ["[3,8,1,2]：最低 1 在第 2 天，最高 8 在第 1 天，不能先卖后买。正确是 (0,1) 赚 5。", "一次遍历问的不是「最低点和最高点在哪」，而是每个卖出日问一次「之前最便宜是哪天」。"]}, {"win": true, "tag": "Follow-up：价格流式到来", "title": "StockTracker：循环的一轮变成一次 add", "items": ["四个状态搬到对象上，再加一个 day_count 当下标。", "第一天只设 min，用 is None 判断；写 if not self.minimum_price 会把价格 0 当成「没有价格」，[0, 10000] 丢掉 (0,1)。", "add / best 都是 O(1)；每来一天重跑主解要 O(N)，N 天共 O(N²)。"]}]}, "scale": {"title": "规模一变，谁先扛不住", "intro": ["滑块调价格天数 N（题卡假设 N ≤ 10^5）。条长按基本操作数估，每组按最大的那条画满。"], "params": [{"id": "N", "label": "天数 N", "min": 1, "max": 6, "val": 5, "log": true}], "groups": [{"title": "一次性求答案", "unit": " 次", "rows": [["暴力：枚举 N(N−1)/2 对", "N*(N-1)/2", "c"], ["一次遍历：每天 2 次比较", "2*(N-1)", "g"]]}, {"title": "流式：每来一天都要答案，N 天合计", "unit": " 次", "rows": [["每天对整个历史重跑主解", "N*(N-1)", "c"], ["StockTracker.add + best", "3*N", "g"]]}, {"title": "额外内存", "unit": " 个变量", "rows": [["主解 / StockTracker", "5", "g"], ["把历史价格存下来重跑", "N", "c"]]}], "note": "一次遍历每天：1 次减法 + 2 次比较；add 再多一次 day_count += 1。都和 N 无关。暴力在 N = 10^5 时约 5×10^9 对。"}, "ops": {"title": "每个操作到底花多少", "intro": ["整道题只有四个变量和三种动作。关键不在代价，而在每个比较用的是哪个不等号。"], "cols": ["操作", "代码", "做了什么", "代价", "动画里在哪"], "code_col": 1, "cost_col": 3, "rows": [["算今天卖的利润", "profit = price - minimum_price", "用旧的 min（一定在今天之前）", "O(1)，每天 1 次", "场景 1 下方利润数组填一格"], ["更新答案", "if profit > best_profit", "严格更大才换：平局留先到的", "O(1)", "场景 1 绿色格子移动"], ["更新 min", "if price < minimum_price", "严格更小才换：同价留最早", "O(1)", "场景 1 蓝色格子移动；第 2 天同价不换"], ["暴力枚举一对", "profit = prices[sell_index] - prices[buy_index]", "两层循环，每对都算一次", "O(1)，共 N(N−1)/2 对", "场景 2 矩阵一格一格变蓝"], ["流式 add", "tracker.add(price)", "主循环的一轮 + day_count += 1", "O(1)", "没有单独场景：和场景 1 每一天完全一样"], ["流式 best", "tracker.best()", "直接读缓存的 best_pair", "O(1)", "同上"]]}, "cmp_note": "N = 价格天数。面试先一句话给暴力 O(N²) 当 baseline，再说「枚举卖出日 + 前缀最小值」降到 O(N)；然后主动问清平局和无利润的约定，说明两个严格不等号各管哪条规则，并补一组平局测试。", "extra": [{"id": "proof", "title": "为什么答案一定对（不变量）", "nav": "为什么一定对", "html": "<ol><li><b>不变量 1<\/b>：处理卖出日 j 之前，minimum_index 是 [0, j) 里价格最低的那天，同价取最早；minimum_price 是它的价格。<\/li><li><b>不变量 2<\/b>：best_pair 是所有卖出日在 [1, j) 里的交易中利润最大、平局买入最早再卖出最早的那一对；没有正利润时是 (-1, -1)。<\/li><li><b>保持<\/b>：卖在 j 的最佳交易就是 (minimum_index, j)（prices[j] 固定，买入越便宜越好；同价的话 minimum_index 已是最早）。它严格更好才替换；平局时它的买入日 ≥ 现答案的买入日（minimum_index 单调不减），卖出日更晚，所以不换是对的。然后用 &lt; 把 j 纳入 min，不变量 1 对 j+1 成立。<\/li><li><b>结束<\/b>：扫完所有卖出日，不变量 2 覆盖全部交易，best_pair 就是答案；从没有正利润时保持 (-1, -1)。<\/li><li><b>流式版<\/b>：add 就是循环的一轮，同一套不变量；第一天只初始化 min，不产生交易。<\/li><\/ol>"}, {"id": "pitfalls", "title": "易错现场（都实跑过）", "nav": "易错现场", "html": "<table><tr><th>输入<\/th><th>正确<\/th><th>min 用 &lt;=<\/th><th>答案用 &gt;=<\/th><th>两处都错<\/th><\/tr><tr><td>[4,1,1,3,3,0,2]（本页）<\/td><td>(1, 3)<\/td><td>(2, 3)<\/td><td>(5, 6)<\/td><td>(5, 6)<\/td><\/tr><tr><td>[1,1,3,3]<\/td><td>(0, 2)<\/td><td>(1, 2)<\/td><td>(0, 3)<\/td><td>(1, 3)<\/td><\/tr><tr><td>[1,3,1,3]<\/td><td>(0, 1)<\/td><td>(0, 1)<\/td><td>(0, 3)<\/td><td>(2, 3)<\/td><\/tr><tr><td>[3,5,1,3]<\/td><td>(0, 1)<\/td><td>(0, 1)<\/td><td>(2, 3)<\/td><td>(2, 3)<\/td><\/tr><tr><td>[5,5]<\/td><td>(-1, -1)<\/td><td>(-1, -1)<\/td><td>(0, 1)<\/td><td>(0, 1)<\/td><\/tr><tr><td>[7,1,5,3,6,4]（题目样例）<\/td><td>(1, 4)<\/td><td>(1, 4)<\/td><td>(1, 4)<\/td><td>(1, 4)<\/td><\/tr><\/table><ul><li>最后一行：题目样例一个平局 bug 都测不出来，平局用例必须自己加。<\/li><li>只记 min 的价格不记下标，最后用 prices.index(min) 找：拿到的是全局第一次出现，不一定在卖出日之前。<\/li><li>StockTracker 用 if not self.minimum_price 判第一天：价格 0 被当成没有价格，[0, 10000] 返回 (-1, -1)。<\/li><li>原帖只有一句「sell stock 需要返回 index」：无正利润返回 (-1, -1)、平局取买入最早再卖出最早、不许同一天买卖，<b>都是题卡补的规则<\/b>，面试要先问清。<\/li><\/ul>"}], "uml": [{"title": "主流程：每个卖出日两次比较", "src": "flowchart TD\n  A[sell_index 从 1 扫到 n-1] --> B[profit = price - minimum_price 用旧的 min]\n  B --> C{profit 严格大于 best_profit?}\n  C -- 是 --> D[best_pair = minimum_index, sell_index]\n  C -- 否 含平局 --> E{price 严格小于 minimum_price?}\n  D --> E\n  E -- 是 --> F[min 换成今天]\n  E -- 否 含同价 --> G[min 留在最早那天]\n  F --> A\n  G --> A\n  A -- 扫完 --> H[返回 best_pair]"}, {"title": "类图：主解和流式版共用一套状态", "src": "classDiagram\n  class StockModule {\n    +best_trade_brute(prices) tuple\n    +best_trade(prices) tuple\n  }\n  class StockTracker {\n    +minimum_price int or None\n    +minimum_index int\n    +best_profit int\n    +best_pair tuple\n    +day_count int\n    +add(price) None\n    +best() tuple\n  }\n  StockModule ..> StockTracker : 局部变量搬到对象 循环一轮变成 add"}, {"title": "时序图：流式版一天", "src": "sequenceDiagram\n  participant U as 调用方\n  participant T as StockTracker\n  U->>T: add price\n  alt 第一天 minimum_price is None\n    T->>T: 只设 min\n  else 之后\n    T->>T: profit = price - min\n    T->>T: profit 严格更大则换 best_pair\n    T->>T: price 严格更小则换 min\n  end\n  T->>T: day_count + 1\n  U->>T: best\n  T-->>U: best_pair"}], "understand": {"plain": ["给你每天的股价 <b>prices<\/b>。只能做<b>一笔<\/b>交易：某天买一股，<b>之后<\/b>某天卖掉（不能同一天）。", "要你求：赚得最多的那笔是<b>哪天买、哪天卖<\/b>，返回两个<b>下标<\/b> (buy, sell)，不是返回利润。", "赚不到钱（利润 <= 0）返回 <b>(-1, -1)<\/b>；利润一样时买入早的优先，再比卖出早的（题卡补的规则，要先问）。"], "examples": [{"name": "样例 1", "input": {"prices": {"type": "array", "items": ["7", "1", "5", "3", "6", "4"], "hi": [], "marks": {}, "ptrs": {}}}, "output": {"(买入下标, 卖出下标)": {"type": "array", "items": ["1", "4"], "hi": [], "marks": {"0": "ok", "1": "ok"}, "ptrs": {}, "labels": ["买", "卖"]}}, "why": "每天当卖出日，配之前最便宜的第 1 天（1 块）：第 4 天卖 6 块赚得最多，<b>(1, 4)<\/b>，利润 5。"}, {"name": "样例 3（平局）", "input": {"prices": {"type": "array", "items": ["3", "5", "1", "3"], "hi": [], "marks": {}, "ptrs": {}}}, "output": {"(买入下标, 卖出下标)": {"type": "array", "items": ["0", "1"], "hi": [], "marks": {"0": "ok", "1": "ok"}, "ptrs": {}, "labels": ["买", "卖"]}}, "why": "(0, 1) 赚 5 − 3 = 2，(2, 3) 赚 3 − 1 = 2，一样多，买入早的优先：<b>(0, 1)<\/b>。"}], "rules": [{"rule": "返回下标，不是利润。", "eg": "样例 1 返回 (1, 4)，不是 5。"}, {"rule": "赚 0 也算没有正利润。", "eg": "[5, 5] -> (-1, -1)；[5] -> (-1, -1)；[7, 6, 4, 3, 1] -> (-1, -1)。"}, {"rule": "必须先买后卖，后面的低价不能配前面的高价。", "eg": "[3, 8, 1, 2]：最低 1 在最高 8 后面，答案 (0, 1) 赚 5。"}, {"rule": "平局：买入早的优先，再比卖出早的。", "eg": "[1, 3, 1, 3] -> (0, 1)，不是 (0, 3) 也不是 (2, 3)。"}], "idea": {"signals": ["「买一次、卖一次、先买后卖」：答案是一对 i < j -> 暴力两层循环 O(n²)。", "n 到 10^5：两层循环约 5*10^9 次不行，只能扫一遍。", "「利润 = 后面的价 − 前面的价」：固定后面那个，前面的只要最小 -> 前缀最小值。", "追问「价格流式到来」：只能看过去 -> 也逼着用「到今天为止的最低价」这种滚动状态。"], "derive": ["手算对每个卖出日问「之前最便宜是哪天」-> 一个循环枚举卖出日 j。", "「之前最便宜」不用每次回头找：扫过去时记住最低价和它的下标，看到更便宜的就换。", "每天先用旧最低价算利润，再看今天能不能当新最低 -> 保证买在卖之前。", "「赚得更多才换」-> 答案只在利润严格更大时更新，平局自动留住早的那对。"], "why": ["<b>每个卖出日都配上了最好的买入日<\/b>：固定卖出日，利润最大就是买在之前最便宜的那天。", "<b>最优交易一定被看到<\/b>：它卖在某天 j，扫到 j 时就用最好的买入日算过它。", "<b>平局也对<\/b>：最低价只在严格更小时换（留最早），答案只在严格更大时换（留最早的卖出日）。"], "not": ["「找全局最低价，再找它后面的最高价」：[3, 8, 1, 2] 得 (2, 3) 只赚 <b>1<\/b>（正确 (0, 1) 赚 5）。", "「全局最低价买、全局最高价卖」：[3, 8, 1, 2] 最高 8 在最低 1 前面，根本不是合法交易。"]}, "ask": ["没有正利润返回什么？（(-1, -1)，利润 0 也算没有）", "利润一样返回哪一对？（买入最早，再卖出最早）", "能不能同一天买卖？（不能）", "空列表 / 只有一天？（都返回 (-1, -1)）", "原帖只有一句「需要返回 index」，上面这些规则都是题卡补的，面试时要问。"], "card": "<p><b>题目<\/b>：每天的股价 prices，只买一次、之后卖一次。<\/p><p><b>求<\/b>：利润最大的 (买入下标, 卖出下标)；没有正利润返回 (-1, -1)。<\/p><p><b>样例 1<\/b>：[7, 1, 5, 3, 6, 4] -> <b>(1, 4)<\/b>，赚 5。<\/p><p>左边先像人一样手算一遍，不看代码。<\/p>"}, "code": "# ===== 题目理解 =====\n# 给定每天的股票价格，只能先买一次、再卖一次，返回利润最大的 (买入下标, 卖出下标)。\n# 没有正利润时返回 (-1, -1)；利润相同，优先买入最早，再优先卖出最早。\n# 假设：按合同禁止同一天买卖；额外兼容空列表，返回 (-1, -1)。\n# ===== 样例答案 =====\n# 输入 [7, 1, 5, 3, 6, 4] -> 输出 (1, 4)，利润为 6 - 1 = 5。\n# 输入 [7, 6, 4, 3, 1] -> 输出 (-1, -1)。\n# 输入 [3, 5, 1, 3] -> 输出 (0, 1)，两组利润都是 2，买入早者优先。\n# ===== 核心思路（分步骤）=====\n# 1. 暴力版枚举所有 buy < sell，只记录正利润，按利润和下标规则选最优交易。\n# 2. 主解从左向右枚举卖出日，维护严格早于卖出日的最低价格及其最早下标。\n# 3. 先用旧的最低价格计算利润，再更新最低价格，保证买入日严格早于卖出日。\n# 4. 最低价格只在严格更小时更新，保留相同最低价格第一次出现的日期。\n# 5. 最优交易也只在利润严格更大时更新：最低价下标随扫描单调不减，\n#    所以同利润的后来候选不会有更早的买入日，卖出日也更晚。\n# 6. 不变式：处理卖出日之前，最低价记录覆盖全部过去日期；处理之后，\n#    最优交易覆盖所有已处理的卖出日。每个卖出日都使用最佳买入日，因此全局最优。\n# ===== 代码结构 =====\n# - best_trade_brute(prices)：暴力枚举，作为正确性对拍基准。\n# - best_trade(prices)：一次遍历计算最优下标；本题无需建图函数。\n# - StockTracker：把一次遍历的状态保存为成员，支持流式追加及查询。\n# - main：初始化样例、边界和随机输入，使用 assert 验证，最后打印 ok。\n# ===== 复杂度 =====\n# N 为价格数量；k 为追问中要求的交易数。\n# 暴力：时间 O(N²)，因为枚举全部买卖日对；辅助空间 O(1)，因为只保留当前最优。\n# 主解：时间 O(N)，因为每个卖出日只处理一次；辅助空间 O(1)，因为只保存固定状态。\n# 流式：add 和 best 时间均为 O(1)，因为只计算或读取固定状态；空间 O(1)，不保存历史。\n# 对比：暴力 O(N²) vs 主解 O(N)，主解用历史最低价代替重复枚举买入日。\n# ===== 解法对比 =====\n# - 暴力：时间 O(N²)，空间 O(1) | 优势：直观、易验证 | 劣势：大数据慢 | 选用：小数据对拍。\n# - 一次遍历：时间 O(N)，空间 O(1) | 优势：线性且支持流式 | 劣势：需解释平局不变式 | 选用：本题主解。\n\n\n# 第一版：暴力枚举价格列表 prices 中所有合法交易，返回最优 (buy, sell)。\ndef best_trade_brute(prices: list[int]) -> tuple[int, int]:\n    best_profit = 0  # 最大正利润 best positive profit\n    best_pair = (-1, -1)  # 最优下标对 best index pair\n    for buy_index in range(len(prices)):  # 买入日 buy day\n        for sell_index in range(buy_index + 1, len(prices)):  # 卖出日 sell day\n            profit = prices[sell_index] - prices[buy_index]  # 当前利润 current profit\n            # 按买入日、卖出日递增枚举，平局保留先遇到的一对。\n            if profit > best_profit:\n                best_profit = profit\n                best_pair = (buy_index, sell_index)\n    return best_pair\n\n\n# 主解：输入每天价格 prices，返回最大正利润交易的 (buy, sell)。\ndef best_trade(prices: list[int]) -> tuple[int, int]:\n    if len(prices) < 2:\n        return (-1, -1)\n\n    minimum_price = prices[0]  # 历史最低价格 historical minimum price\n    minimum_index = 0  # 最低价最早下标 earliest minimum index\n    best_profit = 0  # 最大正利润 best positive profit\n    best_pair = (-1, -1)  # 最优下标对 best index pair\n    for sell_index in range(1, len(prices)):  # 当前卖出日 current sell day\n        price = prices[sell_index]  # 当前价格 current price\n        profit = price - minimum_price  # 以今天卖出的最佳利润 best profit selling today\n        if profit > best_profit:\n            best_profit = profit\n            best_pair = (minimum_index, sell_index)\n        if price < minimum_price:\n            minimum_price = price\n            minimum_index = sell_index\n    return best_pair\n\n\n# ===== Follow-up 1：流式追加价格 =====\n# 复杂度：add 时间 O(1)，因为仅更新固定字段；best 时间 O(1)，因为直接返回结果。\n# 空间 O(1)，因为不存历史价格；重复对整个历史调用主解则每次需要 O(N) 时间。\n# 将主解的局部状态移入对象；每次 add 相当于执行一次主循环。\nclass StockTracker:\n    # 初始化空价格流 empty price stream。\n    def __init__(self) -> None:\n        # 🔴 改动1：状态持久化到对象，跨 add 调用保留历史最优结果。\n        self.minimum_price = None  # 历史最低价 historical minimum，None 表示尚无价格\n        self.minimum_index = -1  # 最早最低价日 earliest minimum day\n        self.best_profit = 0  # 最大正利润 best positive profit\n        self.best_pair = (-1, -1)  # 最优下标对 best index pair\n        # 🔴 改动2：没有列表下标可用，维护已追加天数以生成下一个下标。\n        self.day_count = 0  # 已追加天数 number of appended days\n\n    # 追加一天的价格 price；第一天下标为 0，无返回值。\n    def add(self, price: int) -> None:\n        # 🔴 改动3：每次只处理一个新价格，用计数器代替主解的循环下标。\n        sell_index = self.day_count  # 新价格对应日期 current day index\n        # 🔴 改动4：首日只能初始化最低价，不能构成买卖交易。\n        if self.minimum_price is None:\n            self.minimum_price = price\n            self.minimum_index = sell_index\n        else:\n            profit = price - self.minimum_price  # 当前卖出利润 current selling profit\n            if profit > self.best_profit:\n                self.best_profit = profit\n                self.best_pair = (self.minimum_index, sell_index)\n            if price < self.minimum_price:\n                self.minimum_price = price\n                self.minimum_index = sell_index\n        # 🔴 改动5：处理完新价格后递增天数，为下一次 add 准备下标。\n        self.day_count += 1\n\n    # 查询当前最优 (buy, sell)，没有正利润时返回 (-1, -1)。\n    def best(self) -> tuple[int, int]:\n        # 🔴 改动6：查询直接读取缓存，保证 best 为 O(1)。\n        return self.best_pair\n\n\n# ===== Follow-up 2：前 k 好的交易 / 允许多次交易（仅文字）=====\n# 前 k 好：假设每笔交易独立排名，可以共享日期，仅保留正利润；同利润按买入、卖出日排序。\n# 直接枚举 N(N-1)/2 个交易，用大小为 k 的堆保留最优结果，最后按排名排序输出。\n# 复杂度：时间 O(N² log(k+1) + k log(k+1))，因为每对交易最多更新一次堆并排序结果；\n# 空间 O(k)，因为堆只保留 k 个交易。朴素全部排序需 O(N² log N) 时间和 O(N²) 空间。\n# k 为 0 返回空结果；正利润交易不足 k 笔则全部返回。输出下标需要保留堆中的买卖日。\n# 多次交易：假设不能同时持有多股、无手续费和冷却期，目标改为所有交易利润之和最大。\n# 只求利润可累加每一段相邻正差；若返回交易，则取各上涨段的谷底和峰顶。\n# 复杂度：时间 O(N)，因为扫描相邻价格一次；只求利润辅助空间 O(1)，只保留累计值；\n# 返回交易时输出空间 O(N)，因为最坏情况下上涨下跌交替，会产生线性数量的交易。\n# 朴素枚举买卖决策为指数时间；若限制最多 k 笔，常见 DP 为 O(Nk) 时间、O(k) 滚动空间，\n# 因为每天更新 k 个持有/未持有状态；重建具体交易还需记录决策，通常占 O(Nk) 空间。\n\n\nif __name__ == '__main__':\n    import random\n\n    # 初始化输入 init input；测试用例 test cases。\n    test_cases = [  # 输入和预期结果 inputs and expected results\n        ([], (-1, -1)),\n        ([4], (-1, -1)),\n        ([0, 0], (-1, -1)),\n        ([7, 6, 4, 3, 1], (-1, -1)),\n        ([7, 1, 5, 3, 6, 4], (1, 4)),\n        ([3, 5, 1, 3], (0, 1)),\n        ([1, 1, 3, 3], (0, 2)),\n        ([2, 4, 1, 3, 5], (2, 4)),\n        ([0, 10000], (0, 1)),\n    ]\n    for prices, expected in test_cases:\n        assert best_trade_brute(prices) == expected\n        assert best_trade(prices) == expected\n        tracker = StockTracker()  # 流式跟踪器 streaming tracker\n        assert tracker.best() == (-1, -1)\n        for i, price in enumerate(prices):\n            assert tracker.add(price) is None\n            assert tracker.best() == best_trade_brute(prices[:i + 1])\n        assert tracker.best() == expected\n\n    generator = random.Random(0)  # 固定种子 random generator with fixed seed\n    for length in range(25):\n        for _ in range(40):\n            prices = [generator.randrange(11) for _ in range(length)]\n            assert best_trade(prices) == best_trade_brute(prices)\n            tracker = StockTracker()\n            for i, price in enumerate(prices):\n                tracker.add(price)\n                assert tracker.best() == best_trade_brute(prices[:i + 1])\n\n    prices = [0] * 99999 + [10000]  # 规模边界 size boundary\n    assert best_trade(prices) == (0, 99999)\n    print('ok')\n"};
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const SRC = D.code, LINES = SRC.split('\n');
+const HLL = pyHL(SRC);
+const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { RED.add(i); if (/^\s*#/.test(l) && i + 1 < LINES.length && LINES[i + 1].trim()) RED.add(i + 1); } });
+
+/* ---------- 静态部分 ---------- */
+$('lead').innerHTML = D.lead;
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+$('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
+$('whyT').textContent = D.why.title;
+$('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('whyB').innerHTML = D.why.boxes.map(b => '<div class="box ' + (b.win ? 'win' : 'lose') + '"><span class="tag">' + esc(b.tag) + '</span><h3>' + b.title + '</h3><ol>' + b.items.map(x => '<li>' + x + '</li>').join('') + '</ol></div>').join('');
+
+/* 规模滑块：rows 的 expr 是参数的 JS 表达式 */
+const S = D.scale;
+$('scT').textContent = S.title;
+$('scI').innerHTML = (S.intro || []).map(p => '<p>' + p + '</p>').join('');
+const fmt = n => n >= 1e12 ? (n / 1e12).toFixed(1) + ' 万亿' : n >= 1e8 ? (n / 1e8).toFixed(1) + ' 亿' : n >= 1e4 ? (n / 1e4).toFixed(1) + ' 万' : (Math.round(n * 10) / 10).toString();
+$('scS').innerHTML = S.params.map(p => '<div class="sl"><label for="sp_' + p.id + '">' + esc(p.label) + '</label><input id="sp_' + p.id + '" type="range" min="' + p.min + '" max="' + p.max + '" step="' + (p.step || (p.log ? 0.1 : 1)) + '" value="' + p.val + '"><span class="big" id="spv_' + p.id + '"></span></div>').join('');
+const exprs = S.groups.map(g => g.rows.map(r => new Function(...S.params.map(p => p.id), 'const lg=x=>Math.max(1,Math.log2(Math.max(1,x)));return (' + r[1] + ');')));
+function scaleDraw() {
+  const vals = S.params.map(p => { const raw = +$('sp_' + p.id).value; let v = p.log ? Math.round(10 ** raw) : raw; if (p.min_of) v = Math.min(v, vals_tmp[p.min_of] ?? v); vals_tmp[p.id] = v; return v; });
+  S.params.forEach((p, i) => $('spv_' + p.id).textContent = fmt(vals[i]));
+  $('scB').innerHTML = S.groups.map((g, gi) => {
+    const v = g.rows.map((r, ri) => Math.max(0, exprs[gi][ri](...vals))); const mx = Math.max(...v, 1e-9);
+    return '<div class="bars"><h3>' + esc(g.title) + '</h3>' + g.rows.map((r, ri) => '<div class="row"><span>' + esc(r[0]) + '</span><div class="bar ' + (r[2] || '') + '" style="width:' + Math.max(1.5, v[ri] / mx * 100) + '%"></div><span class="v">' + fmt(v[ri]) + esc(g.unit || '') + '</span></div>').join('') + '</div>';
+  }).join('');
+}
+const vals_tmp = {};
+S.params.forEach(p => $('sp_' + p.id).oninput = scaleDraw); scaleDraw();
+$('scN').textContent = S.note || '';
+
+$('opT').textContent = D.ops.title;
+$('opI').innerHTML = (D.ops.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('opH').innerHTML = '<tr>' + D.ops.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>';
+$('opR').innerHTML = D.ops.rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + c + '</b>' : D.ops.code_col === i ? '<code>' + esc(c) + '</code>' : D.ops.cost_col === i ? '<span class="big">' + c + '</span>' : c) + '</td>').join('') + '</tr>').join('');
+
+/* 解法对比：解析代码里的「===== 解法对比 =====」注释 */
+{
+  const a = LINES.findIndex(l => /^# =+ 解法对比/.test(l)); const out = [];
+  if (a >= 0) {
+    let cur = null;
+    for (let i = a + 1; i < LINES.length && LINES[i].startsWith('#') && !/^# =+/.test(LINES[i]); i++) {
+      const l = LINES[i].replace(/^#\s?/, '');
+      if (/^- /.test(l)) { cur = l.slice(2); out.push(cur); } else if (cur !== null) out[out.length - 1] += ' ' + l.trim();
+    }
+  }
+  const KW = /(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/g;
+  const rows = out.map(t => {
+    const ci = t.search(/[：:]/); const name = ci >= 0 ? t.slice(0, ci) : t; const body = ci >= 0 ? t.slice(ci + 1) : '';
+    const fk = body.search(/(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/);
+    const head = (fk >= 0 ? body.slice(0, fk) : body).replace(/[|；;。，,\s]+$/, '');
+    const parts = {}; let m; const re = new RegExp(KW.source, 'g'); const idx = [];
+    while ((m = re.exec(body))) idx.push([m.index, m[1], m.index + m[0].length]);
+    idx.forEach(([i, k, j], n) => { const v = body.slice(j, n + 1 < idx.length ? idx[n + 1][0] : body.length).replace(/[|；;。，,\s]+$/, '').trim(); const key = k === '优势' ? 'a' : k === '劣势' ? 'd' : 'w'; parts[key] = parts[key] ? parts[key] + '；' + v : v; });
+    const spm = head.match(/(额外|辅助)?空间/); const sp = spm ? spm.index : -1;   // 「额外空间」整个算空间列的标签，别把「额外」留在时间列
+    let tm = (sp >= 0 ? head.slice(0, sp) : head).replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim();
+    let spc = sp >= 0 ? head.slice(sp + spm[0].length).replace(/^[\s：:]+/, '').trim() : '';
+    const both = head.match(/时间\s*[\/、和]\s*空间(?:均为|都是|均)?\s*(O\([^)]*\))/);   // 「初始化时间/空间 O(S)，抽样 O(1)」：两列共用 O(S)
+    if (both) { tm = head.replace(both[0], " " + both[1]).replace(/\s+/g, " ").replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim(); spc = both[1]; }
+    if (!parts.w && parts.d) { let k = parts.d.search(/\s*\|\s*/); if (k < 0) k = parts.d.search(/[；;，,]\s*(?=适合|适用|选用)/); if (k >= 0) { parts.w = parts.d.slice(k).replace(/^[\s|；;，,]+/, ''); parts.d = parts.d.slice(0, k).trim(); } }
+    if (!parts.w && parts.a) { const k = parts.a.search(/[；;]\s*(?=适合|适用)/); if (k >= 0) { parts.w = parts.a.slice(k + 1).trim(); parts.a = parts.a.slice(0, k).trim(); } }
+    parts.w = (parts.w || '').replace(/^(适合|适用|选用)(?:于|在)?[：:]?\s*/, '')   // 「适用于…」要连「于」一起去掉.replace(/[|。\s]+$/, '');
+    return [name, tm, spc, parts.a || '', parts.d || '', parts.w || ''];
+  });
+  $('cmpR').innerHTML = rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + esc(c) + '</b>' : i < 3 ? '<span class="big">' + esc(c) + '</span>' : esc(c)) + '</td>').join('') + '</tr>').join('');
+  $('cmpN').innerHTML = D.cmp_note || '';
+}
+
+$('extra').innerHTML = (D.extra || []).map((x, i) => '<section class="band" id="' + x.id + '"' + (i % 2 ? '' : ' style="background:var(--skyp)"') + '><div class="wrap"><h2>' + esc(x.title) + '</h2><div class="extra">' + x.html + '</div></div></section>').join('');
+$('umlB').innerHTML = D.uml.map((u, i) => '<div><h3>' + esc(u.title) + '</h3><div class="mermaid" id="m' + i + '">' + esc(u.src) + '</div></div>').join('');
+$('full').innerHTML = HLL.map((h, i) => RED.has(i) ? '<span class="red">' + h + '\n</span>' : h + '\n').join('');
+const copyTo = (id, text, label) => { $(id).onclick = async () => { try { await navigator.clipboard.writeText(text); $(id).textContent = '已复制'; setTimeout(() => $(id).textContent = label, 1500); } catch (e) { $(id).textContent = '复制失败，请手动选中'; } }; };
+copyTo('copy', SRC, '复制代码'); copyTo('copymd', '```python\n' + SRC + '\n```\n', '复制 Markdown');
+
+/* ---------- 代码面板：显示当前行所在的顶层函数/类 ---------- */
+const blocks = [];
+for (let i = 0; i < LINES.length; i++) {
+  if (/^(def |class |async def |@)/.test(LINES[i]) && !(i > 0 && /^@/.test(LINES[i - 1]))) {
+    let j = i + 1; while (j < LINES.length && (LINES[j] === '' || /^\s/.test(LINES[j]) || /^@/.test(LINES[j - 1]) && /^(def|class)/.test(LINES[j]))) j++;
+    while (j > i + 1 && LINES[j - 1] === '') j--;
+    blocks.push([i, j]);
+  }
+}
+let shown = null;
+function showCode(line) {
+  const idx = line - 1; let b = blocks.find(([s, e]) => idx >= s && idx < e);
+  if (!b) b = [Math.max(0, idx - 12), Math.min(LINES.length, idx + 13)];
+  const key = b.join(',');
+  if (shown !== key) {
+    shown = key;
+    $('code').innerHTML = LINES.slice(b[0], b[1]).map((l, k) => {
+      const n = b[0] + k; const body = HLL[n];
+      return '<span class="ln' + (RED.has(n) ? ' red' : '') + '" data-n="' + (n + 1) + '">' + (body || ' ') + '</span>';
+    }).join('');
+    const hd = LINES.slice(b[0], b[1]).find(l => /^(?:async )?(?:def|class) /.test(l)) || ''; const m = hd.match(/^(?:async )?(?:def|class) (\w+)/); $('fn').textContent = m ? (hd.startsWith('class') ? 'class ' : 'def ') + m[1] + '  ·  第 ' + (b[0] + 1) + '–' + b[1] + ' 行' : '第 ' + (b[0] + 1) + '–' + b[1] + ' 行';
+  }
+  document.querySelectorAll('.codep .ln').forEach(el => el.classList.toggle('hl', +el.dataset.n === line));
+  const hl = document.querySelector('.codep .ln.hl'); if (hl) { const pre = $('code'); pre.scrollTop = Math.max(0, hl.offsetTop - pre.clientHeight / 2); }
+}
+
+/* ---------- 视图渲染器 ---------- */
+const cls = (v, k) => (v.marks && v.marks[k]) || '';
+const hasHi = (v, k) => (v.hi || []).some(h => String(h) === String(k));
+const R = {
+  array(v) {
+    const ptr = {}; for (const [n, i] of Object.entries(v.ptrs || {})) { if (Array.isArray(i)) (ptr[n] = ptr[n] || []).push(...i); else if (i !== null && i !== undefined) (ptr[i] = ptr[i] || []).push(n); }
+    return '<div class="arr">' + v.items.map((x, i) => '<div class="c ' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '"><span class="i">' + esc(v.labels ? v.labels[i] : i) + '</span><div class="v">' + esc(x) + '</div><span class="p">' + esc((ptr[i] || []).join(' ')) + '</span></div>').join('') + (v.items.length ? '' : '<span class="note">空</span>') + '</div>';
+  },
+  grid(v) {
+    const rl = v.rowlab, cl = v.collab;
+    return '<div class="scroll"><table class="grid">' + (cl ? '<tr>' + (rl ? '<th></th>' : '') + cl.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + v.cells.map((row, r) => '<tr>' + (rl ? '<th>' + esc(rl[r]) + '</th>' : '') + row.map((x, c) => '<td><div class="' + cls(v, r + ',' + c) + (hasHi(v, r + ',' + c) ? ' hi' : '') + '">' + esc(x) + '</div></td>').join('') + '</tr>').join('') + '</table></div>';
+  },
+  list(v) {
+    return '<div class="lst' + (v.vertical ? ' vert' : '') + '">' + (v.items.length ? v.items.map((x, i) => '<span class="' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '">' + esc(x) + '</span>').join('') : '<span class="dim">空</span>') + '</div>';
+  },
+  kv(v) {
+    return '<div class="scroll"><table class="kv">' + (v.cols ? '<tr>' + v.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + (v.rows.length ? v.rows.map(r => '<tr class="' + cls(v, r[0]) + (hasHi(v, r[0]) ? ' cur' : '') + '">' + r.map(c => '<td>' + esc(c) + '</td>').join('') + '</tr>').join('') : '<tr><td class="note">空</td></tr>') + '</table></div>';
+  },
+  intervals(v) {
+    const lo = v.lo, hi = v.hi_x, span = Math.max(1e-9, hi - lo), x = t => (t - lo) / span * 100;
+    const rows = {}; v.bars.forEach(b => (rows[b.row ?? b.label] = rows[b.row ?? b.label] || []).push(b));
+    return '<div class="ivs">' + Object.entries(rows).map(([r, bs]) => '<div class="row"><span>' + esc(r) + '</span><div class="lane">' + bs.map(b => '<div class="b ' + (b.cls || '') + '" style="left:' + x(b.s) + '%;width:' + Math.max(1, x(b.e) - x(b.s)) + '%" title="' + esc(b.s + '–' + b.e) + '">' + esc(b.text ?? (b.s + '–' + b.e)) + '</div>').join('') + (v.cursor !== undefined && v.cursor !== null ? '<div class="cursor" style="left:' + x(v.cursor) + '%"></div>' : '') + '</div></div>').join('') + '<div class="axis"><span>' + esc(lo) + '</span><span>' + esc(hi) + '</span></div></div>';
+  },
+  text(v) { return '<div class="txt">' + v.html + '</div>'; },
+  heap(v) { return svgTree(v.items.map((it, i) => ({id: i, label: Array.isArray(it) ? it[0] : it, sub: Array.isArray(it) ? it[1] : '', parent: i ? (i - 1) >> 1 : null})), v, true); },
+  tree(v) { return svgTree(v.nodes, v, false); },
+  graph(v) {
+    const W = 460, H = v.height || 300, n = v.nodes.length, P = {};
+    v.nodes.forEach((nd, i) => { const a = 2 * Math.PI * i / Math.max(1, n) - Math.PI / 2; P[nd.id] = [(nd.x ?? (.5 + .4 * Math.cos(a))) * (W - 70) + 35, (nd.y ?? (.5 + .4 * Math.sin(a))) * (H - 70) + 35]; });
+    let s = '<defs><marker id="ar" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--mute)"/></marker><marker id="arh" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--coral)"/></marker></defs>';
+    for (const e of v.edges) {
+      const [a, b] = [P[e.a], P[e.b]]; if (!a || !b) continue; const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1, r = 22;
+      const x1 = a[0] + dx / L * r, y1 = a[1] + dy / L * r, x2 = b[0] - dx / L * r, y2 = b[1] - dy / L * r;
+      const col = e.cls === 'hi' || e.cls === 'cur' ? 'var(--coral)' : e.cls === 'ok' ? 'var(--good)' : e.cls === 'dim' ? 'var(--line)' : e.cls === 'bad' ? 'var(--coral)' : 'var(--mute)';
+      s += '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" stroke="' + col + '" stroke-width="' + (e.cls && e.cls !== 'dim' ? 4 : 2) + '"' + (e.cls === 'bad' ? ' stroke-dasharray="6 5"' : '') + (v.directed ? ' marker-end="url(#' + (e.cls === 'hi' || e.cls === 'cur' ? 'arh' : 'ar') + ')"' : '') + '/>';
+      if (e.label !== undefined && e.label !== '') s += '<text x="' + ((x1 + x2) / 2 + 4) + '" y="' + ((y1 + y2) / 2 - 4) + '" font-size="12" fill="var(--ink)">' + esc(e.label) + '</text>';
+    }
+    for (const nd of v.nodes) s += node(P[nd.id][0], P[nd.id][1], nd.label ?? nd.id, nd.sub, cls(v, nd.id), hasHi(v, nd.id), 22);
+    return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="图">' + s + '</svg>';
+  },
+};
+function node(x, y, label, sub, c, h, r) {
+  const fill = {cur: 'var(--sun)', ok: 'var(--good)', bad: 'var(--coral)', done: 'var(--sky)', sel: '#a78bfa', dim: 'var(--card)'}[c] || 'var(--card)';
+  const ink = c === 'done' || c === 'ok' || c === 'bad' ? '#fff' : c === 'cur' || c === 'sel' ? '#14142b' : 'var(--ink)';
+  let s = '<circle cx="' + x + '" cy="' + y + '" r="' + r + '" fill="' + fill + '" stroke="' + (h ? 'var(--coral)' : 'var(--line)') + '" stroke-width="' + (h ? 5 : 2) + '"' + (c === 'dim' ? ' opacity=".45"' : '') + '/>';
+  s += '<text x="' + x + '" y="' + (y + (sub !== undefined && sub !== '' ? -2 : 5)) + '" text-anchor="middle" font-size="' + (String(label).length > 4 ? 11 : 15) + '" font-weight="600" fill="' + ink + '">' + esc(String(label).slice(0, 9)) + '</text>';
+  if (sub !== undefined && sub !== '') s += '<text x="' + x + '" y="' + (y + 13) + '" text-anchor="middle" font-size="10" fill="' + ink + '">' + esc(String(sub).slice(0, 10)) + '</text>';
+  return s;
+}
+function svgTree(nodes, v, isHeap) {
+  if (!nodes.length) return '<p class="note">空</p>';
+  const kids = {}, byId = {}; let root = null;
+  nodes.forEach(n => { byId[n.id] = n; if (n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))) root = root ?? n.id; else (kids[n.parent] = kids[n.parent] || []).push(n.id); });
+  const roots = nodes.filter(n => n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))).map(n => n.id);
+  const pos = {}; let leaf = 0, maxd = 0;
+  const lay = (id, d) => { maxd = Math.max(maxd, d); const ks = kids[id] || []; if (!ks.length) { pos[id] = [leaf++, d]; return; } ks.forEach(k => lay(k, d + 1)); pos[id] = [(pos[ks[0]][0] + pos[ks[ks.length - 1]][0]) / 2, d]; };
+  roots.forEach(r => lay(r, 0));
+  const W = 460, rowH = 74, H = (maxd + 1) * rowH + 30, r = 24, X = i => (i + .5) / Math.max(1, leaf) * W, Y = d => 40 + d * rowH;
+  let s = '';
+  nodes.forEach(n => { if (pos[n.parent] && pos[n.id]) s += '<line x1="' + X(pos[n.parent][0]) + '" y1="' + Y(pos[n.parent][1]) + '" x2="' + X(pos[n.id][0]) + '" y2="' + Y(pos[n.id][1]) + '" stroke="var(--line)" stroke-width="3"/>'; });
+  nodes.forEach(n => { const [i, d] = pos[n.id]; s += node(X(i), Y(d), n.label ?? n.id, n.sub, cls(v, n.id), hasHi(v, n.id), r); if (isHeap) s += '<text x="' + (X(i) + r + 2) + '" y="' + (Y(d) - r + 4) + '" font-size="10" fill="var(--mute)">[' + n.id + ']</text>'; });
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="树">' + s + '</svg>';
+}
+
+/* ---------- 先把题目读懂：白话 + 样例输入输出图 + 易读错的规则 + 先问清 ---------- */
+const U = D.understand;
+const drawViews = vs => Object.entries(vs || {}).map(([lab, v]) => '<div class="lab">' + esc(lab) + '</div><div class="vw">' + (typeof v === 'string' ? '<p>' + v + '</p>' : R[v.type](v)) + '</div>').join('');
+if (U) {
+  let h = '<h2>先把题目读懂</h2>' + (U.plain || []).map(p => '<p>' + p + '</p>').join('');
+  (U.examples || []).forEach(ex => {
+    h += '<h3>' + esc(ex.name || '样例') + '</h3><div class="io"><div class="side"><h4>输入</h4>' + drawViews(ex.input) + '</div><div class="arrow" aria-hidden="true">→</div><div class="side"><h4>输出</h4>' + drawViews(ex.output) + '</div></div>' + (ex.why ? '<div class="why">' + ex.why + '</div>' : '');
+  });
+  const I = U.idea || {}; const ol = xs => '<ol>' + xs.map(x => '<li>' + x + '</li>').join('') + '</ol>';
+  if (I.signals || I.derive) h += '<h3>怎么想到这个算法</h3>' + (I.signals ? '<p><b>题目里的信号：</b></p>' + ol(I.signals) : '') + (I.derive ? '<p><b>从手算一步步推到算法：</b></p>' + ol(I.derive) : '');
+  if (I.why) h += '<h3>为什么这个算法能解这道题</h3>' + ol(I.why);
+  if (I.not) h += '<h3>直觉做法为什么不行</h3>' + ol(I.not);
+  if (U.rules && U.rules.length) h += '<h3>容易读错的规则</h3><table class="rules">' + U.rules.map(r => '<tr><td>' + r.rule + '</td><td>' + (r.eg || '') + '</td></tr>').join('') + '</table>';
+  if (U.ask && U.ask.length) h += '<h3>开写前先问清</h3><ol>' + U.ask.map(a => '<li>' + a + '</li>').join('') + '</ol>';
+  h += '<p class="note">下面第一个动画「' + esc((D.scenes.find(s => s.kind === 'read') || {}).name || '读题') + '」不跑代码，像人一样把样例手算一遍；后面的动画才跑真实代码。</p>';
+  $('und').innerHTML = h; $('und').hidden = false;
+  $('card').innerHTML = U.card || ((U.plain || []).map(p => '<p>' + p + '</p>').join(''));
+}
+
+/* ---------- 动画 ---------- */
+let SC = 0, step = -1, timer = null;
+$('scenes').innerHTML = D.scenes.length > 1 ? D.scenes.map((s, i) => '<button data-i="' + i + '" aria-pressed="' + (i === 0) + '">' + esc(s.name) + '</button>').join('') : '';
+$('scenes').onclick = e => { const b = e.target.closest('button'); if (!b) return; stop(); SC = +b.dataset.i; step = -1; document.querySelectorAll('#scenes button').forEach(x => x.setAttribute('aria-pressed', x === b)); build(); render(); };
+function build() {
+  const sc = D.scenes[SC];
+  $('views').className = 'views' + (sc.panels.length > 1 && sc.panels.every(p => !p.wide) && sc.panels.length % 2 === 0 ? ' two-col' : '');
+  $('views').innerHTML = sc.panels.map(p => '<div class="panel' + (p.wide ? ' wide' : '') + '"><h3>' + esc(p.title) + '</h3><div class="vw" id="v_' + p.id + '"></div>' + (p.note ? '<div class="note">' + esc(p.note) + '</div>' : '') + '</div>').join('');
+  shown = null;
+}
+function render() {
+  const sc = D.scenes[SC], F = sc.frames, st = step < 0 ? sc.start || F[0] : F[step];
+  for (const p of sc.panels) { const v = st.views[p.id]; $('v_' + p.id).innerHTML = v ? R[v.type || p.type](v) : '<p class="note">（这一步没用到）</p>'; }
+  const rd = sc.kind === 'read';
+  $('code').hidden = rd; $('card').hidden = !rd; $('codeT').textContent = rd ? '题目卡（读题，不跑代码）' : '正在执行哪一行';
+  if (rd) { $('fn').textContent = '照题意手算样例'; shown = null; } else showCode(st.line);
+  $('say').innerHTML = step < 0 ? (sc.intro || '点「下一步」开始。') : st.say;
+  $('stats').innerHTML = Object.entries(st.stats || {}).map(([k, v]) => '<span>' + esc(k) + ' <b>' + esc(v) + '</b></span>').join('');
+  $('bar').style.width = ((step + 1) / F.length * 100) + '%';
+}
+const go = d => { step = Math.max(-1, Math.min(D.scenes[SC].frames.length - 1, step + d)); render(); if (step === D.scenes[SC].frames.length - 1) stop(); };
+const stop = () => { clearInterval(timer); timer = null; $('play').textContent = '自动播放'; };
+$('next').onclick = () => go(1); $('prev').onclick = () => go(-1);
+$('reset').onclick = () => { stop(); step = -1; render(); };
+$('play').onclick = () => { if (timer) return stop(); if (step === D.scenes[SC].frames.length - 1) step = -1; $('play').textContent = '暂停'; timer = setInterval(() => go(1), +$('speed').value); };
+$('speed').onchange = () => { if (timer) { stop(); $('play').click(); } };
+document.addEventListener('keydown', e => { if (e.target.closest('input,select')) return; if (e.key === 'ArrowRight') go(1); if (e.key === 'ArrowLeft') go(-1); });
+build(); render();
+window.__viz = {scenes: D.scenes.length, frames: D.scenes.map(s => s.frames.length), go, pick: i => $('scenes').querySelectorAll('button')[i]?.click()};
+
+try { mermaid.initialize({startOnLoad: false, theme: matchMedia('(prefers-color-scheme: dark)').matches || document.documentElement.dataset.theme === 'dark' ? 'dark' : 'default'}); mermaid.run({nodes: document.querySelectorAll('.mermaid')}); } catch (e) {}
+}
+</script>
+</body>
+</html>

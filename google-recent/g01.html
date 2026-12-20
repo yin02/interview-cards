@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>文件系统 Top-K 最小堆</title>
+<meta name="claude:search" content="一个讲解文件系统里找最大 k 个文件的交互动画页：一步步看 BFS 遍历目录、最小堆的入堆、上浮、换顶、下沉和丢弃，堆顶被画成守门员。页面还对比最小堆、全排序和最大堆的时间空间，带可调的规模滑块、操作代价表、UML 类图和时序图，以及完整 Python 代码。类似算法可视化、面试题讲解动画。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=ZCOOL+KuaiLe&family=Noto+Sans+SC:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0e1020);--ink:light-dark(#14142b,#f1f1fa);--mute:light-dark(#5b5b78,#a9a9c4);
+--sky:light-dark(#2b6fff,#4d86ff);--skyp:light-dark(#e8efff,#161c3a);--coral:light-dark(#ff4f6d,#ff6b85);--sun:#ffc93c;
+--card:light-dark(#f6f7fb,#171a30);--line:light-dark(#dcdff0,#2a2e4c);--good:light-dark(#0f9d6b,#34d399);--code:light-dark(#0f1226,#0a0c1a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Noto Sans SC",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"ZCOOL KuaiLe","Noto Sans SC",sans-serif;font-weight:400;line-height:1.1;margin:0 0 .4em}
+h1{font-size:clamp(32px,5vw,50px)}h2{font-size:clamp(26px,3.4vw,38px)}h3{font-size:22px}
+p{margin:.3em 0 .8em;max-width:70ch}
+.band{padding-block:clamp(28px,4vw,60px);padding-inline:max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.hero{background:var(--sky);color:#fff}
+.hero p{color:#eaf0ff;font-size:17px}
+.hero b{color:var(--sun)}
+pre,.scroll{overflow-x:auto}
+code,pre{font-family:"JetBrains Mono",ui-monospace,monospace}
+nav.scroll{display:flex;gap:8px;flex-wrap:nowrap;margin-top:14px}
+nav.scroll a{flex:none;color:#fff;background:rgba(255,255,255,.16);padding:8px 14px;border-radius:999px;text-decoration:none;font-size:14px}
+/* stage */
+.stage{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.25fr) minmax(0,1.15fr);gap:14px;margin-top:18px}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.codep{grid-column:1/-1}}
+@media(max-width:640px){.stage{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.panel h3{font-size:19px;margin-bottom:8px}
+.tree div{display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:8px;font-size:14px;transition:background .25s}
+.tree .sz{margin-left:auto;font:600 13px "JetBrains Mono",monospace;padding:1px 7px;border-radius:999px;background:var(--card)}
+.tree .cur{background:var(--sun);color:#14142b}
+.tree .inheap .sz{background:var(--sky);color:#fff}
+.tree .gone{opacity:.45;text-decoration:line-through}
+.tree .queued{outline:2px dashed var(--sky)}
+.q{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;min-height:30px}
+.q span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:2px 8px}
+.qlab{font-size:13px;color:var(--mute);margin-top:10px}
+svg text{font-family:"JetBrains Mono",monospace}
+#heap{width:100%;height:300px;display:block}
+.incoming{display:flex;align-items:center;gap:10px;min-height:46px;font-size:15px}
+.chip{font:600 14px "JetBrains Mono",monospace;padding:6px 12px;border-radius:12px;background:var(--coral);color:#fff}
+.chip.ok{background:var(--good)}.chip.no{background:var(--mute)}
+.codep pre{margin:0;background:var(--code);color:#dfe3ff;border-radius:12px;padding:10px 0;font-size:12.5px;line-height:1.55;max-height:430px}
+.codep .ln{display:block;padding:0 12px;white-space:pre}
+.codep .ln.hl{background:rgba(255,201,60,.28);box-shadow:inset 4px 0 0 var(--sun)}
+.codep .cm{color:#8f97c9}
+.say{grid-column:1/-1;display:grid;grid-template-columns:auto minmax(0,1fr);gap:14px;align-items:center}
+.bubble{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px 18px;font-size:17px;position:relative;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.bubble:before{content:"";position:absolute;left:-12px;top:22px;border:8px solid transparent;border-right:12px solid var(--bg)}
+.ctl{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button,select{font:600 16px "Noto Sans SC",sans-serif;min-height:44px;padding:0 18px;border-radius:12px;border:0;background:#fff;color:#14142b;cursor:pointer}
+button.main{background:var(--sun)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--sun);outline-offset:2px}
+.stats{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}
+.stats span{background:rgba(255,255,255,.16);padding:6px 12px;border-radius:10px;font-size:14px}
+.stats b{font:600 16px "JetBrains Mono",monospace;color:var(--sun)}
+.prog{flex:1 1 160px;height:8px;background:rgba(255,255,255,.25);border-radius:9px;overflow:hidden}
+.prog i{display:block;height:100%;background:var(--sun);width:0}
+/* sections */
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}
+@media(max-width:760px){.two{grid-template-columns:minmax(0,1fr)}}
+.box{background:var(--card);border-radius:18px;padding:18px}
+.box.win{box-shadow:inset 0 0 0 3px var(--good)}
+.box.lose{box-shadow:inset 0 0 0 3px var(--coral)}
+.tag{display:inline-block;font-size:13px;font-weight:800;padding:2px 10px;border-radius:999px;color:#fff;background:var(--good);margin-bottom:8px}
+.box.lose .tag{background:var(--coral)}
+ol,ul{padding-left:1.3em;margin:.3em 0}li{margin:.25em 0}
+.bars .row{display:grid;grid-template-columns:7.5em minmax(0,1fr) 9em;gap:10px;align-items:center;margin:8px 0;font-size:15px}
+.bars .bar{height:22px;border-radius:7px;background:var(--sky);transition:width .3s}
+.bars .bar.c{background:var(--coral)}.bars .bar.g{background:var(--good)}
+.bars .v{font:13px "JetBrains Mono",monospace;color:var(--mute);text-align:right}
+.sl{display:grid;grid-template-columns:7.5em minmax(0,1fr) 6em;gap:10px;align-items:center;margin:10px 0}
+input[type=range]{width:100%;accent-color:var(--sky);height:32px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:800}
+td code{font-size:13px;background:var(--card);padding:1px 6px;border-radius:6px}
+.big{font:600 15px "JetBrains Mono",monospace;color:var(--sky)}
+.mermaid{background:var(--card);border-radius:18px;padding:14px;overflow-x:auto}
+.full pre{background:var(--code);color:#dfe3ff;border-radius:14px;padding:16px;font-size:13px;line-height:1.55;max-height:640px}
+.copy{float:right;margin-bottom:8px}
+.note{font-size:13px;color:var(--mute)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:800}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<section class="band hero" id="top">
+<div class="wrap">
+<h1>第 1 题 · 文件系统里最大的 k 个文件</h1>
+<p>骨架一句话：<b>遍历所有文件 + 一个只有 k 个座位的最小堆</b>。堆顶坐的是前 k 名里最差的那个，它就是守门员：新文件比它好才能进来，比它差直接走人。下面这段动画跑的是 Codex 写的真实代码，每一步都是执行时记录下来的。</p>
+<nav class="scroll"><a href="#stage">看动画</a><a href="#why">为什么是最小堆</a><a href="#ops">每个操作花多少</a><a href="#cmp">三种解法对比</a><a href="#uml">UML</a><a href="#code">完整代码</a></nav>
+
+<div class="stage" id="stage">
+  <div class="panel">
+    <h3>目录树（BFS 一层层走）</h3>
+    <div class="tree" id="tree"></div>
+    <div class="qlab">BFS 队列 pending_paths（队头在左）</div>
+    <div class="q" id="queue"></div>
+  </div>
+  <div class="panel">
+    <h3>VIP 包厢：最小堆，k = <span id="kval"></span> 个座位</h3>
+    <div class="incoming" id="incoming"></div>
+    <svg id="heap" viewBox="0 0 420 300" role="img" aria-label="最小堆的树形图"></svg>
+    <div class="note">数组下标 i 的孩子是 2i+1、2i+2。圆里上面是大小，下面是文件名。皇冠 = 堆顶 = 守门员。</div>
+  </div>
+  <div class="panel codep">
+    <h3>正在执行哪一行</h3>
+    <pre id="code"></pre>
+  </div>
+  <div class="say">
+    <svg width="74" height="84" viewBox="0 0 74 84" aria-hidden="true">
+      <ellipse cx="37" cy="80" rx="22" ry="4" fill="rgba(0,0,0,.18)"/>
+      <path d="M14 70 Q37 46 60 70 Z" fill="#ff4f6d"/>
+      <circle cx="37" cy="36" r="24" fill="#ffe1cf"/>
+      <path d="M13 34 Q14 10 37 9 Q61 10 61 34 Q52 22 37 24 Q22 22 13 34Z" fill="#2a2350"/>
+      <path d="M24 8 L30 0 L37 7 L44 0 L50 8 Z" fill="#ffc93c"/>
+      <circle cx="28" cy="38" r="4.5" fill="#2a2350"/><circle cx="46" cy="38" r="4.5" fill="#2a2350"/>
+      <circle cx="29.5" cy="36.5" r="1.6" fill="#fff"/><circle cx="47.5" cy="36.5" r="1.6" fill="#fff"/>
+      <ellipse cx="22" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/><ellipse cx="52" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/>
+      <path d="M32 48 Q37 52 42 48" stroke="#2a2350" stroke-width="2" fill="none" stroke-linecap="round"/>
+    </svg>
+    <div class="bubble" id="say">点「下一步」开始。</div>
+  </div>
+  <div class="ctl">
+    <button id="prev">上一步</button>
+    <button id="next" class="main">下一步</button>
+    <button id="play">自动播放</button>
+    <select id="speed" aria-label="播放速度"><option value="1600">慢</option><option value="1000" selected>中</option><option value="550">快</option></select>
+    <button id="reset">重来</button>
+    <div class="prog" aria-hidden="true"><i id="bar"></i></div>
+    <div class="stats"><span>比较 <b id="sCmp">0</b></span><span>交换 <b id="sSwap">0</b></span><span>入堆 <b id="sPush">0</b></span><span>换顶 <b id="sRep">0</b></span><span>直接丢 <b id="sDis">0</b></span></div>
+  </div>
+</div>
+</div>
+</section>
+
+<section class="band" id="why">
+<div class="wrap">
+<h2>为什么用最小堆，不用最大堆</h2>
+<p>直觉上「要最大的 k 个」好像该用最大堆。反过来想：我们要随时知道「前 k 名里谁最差」，因为只有它会被挤掉。最小堆的堆顶恰好就是它，看一眼 O(1)。</p>
+<div class="two">
+  <div class="box win">
+    <span class="tag">最小堆：容量 k</span>
+    <h3>包厢只有 k 个座位，门口站着最弱的</h3>
+    <ol>
+      <li>不变量：堆里始终是<b>已经看过的文件里最大的 k 个</b>，堆顶是其中最差的。</li>
+      <li>来一个新文件，只和堆顶比一次。比堆顶差：它不可能进前 k（前面已经有 k 个比它好的），直接丢，O(1)。</li>
+      <li>比堆顶好：堆顶出局，新文件坐上堆顶再往下沉，O(log k)。不变量照样成立。</li>
+      <li>内存只有 k 个候选，文件可以一个一个流进来，不用全部存下。</li>
+    </ol>
+  </div>
+  <div class="box lose">
+    <span class="tag">最大堆：要装下全部 F 个</span>
+    <h3>把全城的人都请进来，再请出最强的 k 个</h3>
+    <ol>
+      <li>最大堆的堆顶是最好的那个。可是谁该被淘汰？最差的那个埋在叶子里，找不到。</li>
+      <li>所以只能先把 F 个文件全放进去（heapify O(F)），再弹 k 次（k log F）。</li>
+      <li>时间不算差，但<b>内存是 O(F)</b>：十亿个文件就得全存下，而我们只要 k 个。</li>
+      <li>流式输入（文件边扫边来）时没法用：不知道什么时候能开始弹。</li>
+    </ol>
+  </div>
+</div>
+<h3 style="margin-top:28px">拖一拖，看规模变大时谁先扛不住</h3>
+<div class="sl"><label for="fF">文件数 F</label><input id="fF" type="range" min="3" max="9" step="0.1" value="6"><span class="big" id="fFv"></span></div>
+<div class="sl"><label for="fK">k</label><input id="fK" type="range" min="0" max="4" step="0.1" value="1"><span class="big" id="fKv"></span></div>
+<div class="bars" id="timeBars"></div>
+<div class="bars" id="memBars"></div>
+<p class="note">按最坏情况估算的基本操作数（log 以 2 为底）和要存的候选个数；每条按三者里最大的那个画满。真实里文件大小是乱序时，最小堆大部分文件在门口就被拦下，只花 1 次比较。</p>
+</div>
+</section>
+
+<section class="band" id="ops" style="background:var(--skyp)">
+<div class="wrap">
+<h2>每个堆操作到底花多少</h2>
+<p>堆是一棵完全二叉树，存在数组里。k 个元素的树高是 ⌊log₂ k⌋，所以凡是「沿着一条路径走」的操作，最多走树高那么多步。</p>
+<table class="stack">
+<thead><tr><th>操作</th><th>代码</th><th>做了什么</th><th>代价</th><th>动画里在哪</th></tr></thead>
+<tbody id="opRows"></tbody>
+</table>
+</div>
+</section>
+
+<section class="band" id="cmp">
+<div class="wrap">
+<h2>三种解法：优势和劣势</h2>
+<p>三个版本都在同一个文件里，跑同一组断言和隐藏的暴力对拍。F 是文件数，N 是目录加文件的总数，W 是 BFS 队列最长时的长度。</p>
+<table class="stack">
+<thead><tr><th>做法</th><th>时间</th><th>空间</th><th>优势</th><th>劣势</th><th>什么时候选</th></tr></thead>
+<tbody id="cmpRows"></tbody>
+</table>
+<p class="note">遍历这一段三者都一样是 O(N)，差别全在「怎么挑出前 k 个」。面试先说最小堆，再主动说排序和最大堆为什么不选，就是面试官想听的 trade-off。</p>
+</div>
+</section>
+
+<section class="band" id="uml" style="background:var(--card)">
+<div class="wrap">
+<h2>UML：谁和谁打交道</h2>
+<div class="two">
+<div><h3>类图</h3><div class="mermaid" id="m1">classDiagram
+  class FS {
+    +kind dict
+    +size dict
+    +kids dict
+    +get_size(path) int
+    +list_dir(path) list
+  }
+  class Candidate {
+    +size int
+    +path str
+    +__lt__(other) bool
+  }
+  class TopKModule {
+    +top_k_files(fs, root, k) list
+    +top_k_files_by_sort(fs, root, k) list
+    +top_k_files_max_heap(fs, root, k) list
+    +top_k_first_level(fs, root, k) list
+    +subtree_size(fs, root) int
+  }
+  TopKModule ..> FS : 调用 API
+  TopKModule ..> Candidate : 放进最小堆
+  Candidate ..> Candidate : 比谁更差</div></div>
+<div><h3>时序图：一个文件到达</h3><div class="mermaid" id="m2">sequenceDiagram
+  participant T as top_k_files
+  participant Q as BFS 队列
+  participant F as FS
+  participant H as 最小堆
+  T->>Q: popleft()
+  Q-->>T: current_path
+  T->>F: get_size(path)
+  alt 是文件夹
+    F-->>T: IsADirectoryError
+    T->>F: list_dir(path)
+    T->>Q: extend(孩子们)
+  else 是文件
+    F-->>T: file_size
+    alt 堆没满
+      T->>H: heappush 上浮
+    else 比守门员好
+      T->>H: heappushpop 换顶 下沉
+    else 比守门员差
+      T-->>T: 直接丢
+    end
+  end</div></div>
+</div>
+</div>
+</section>
+
+<section class="band full" id="code">
+<div class="wrap">
+<h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
+<button class="copy" id="copy">复制代码</button>
+<pre id="full"></pre>
+</div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<script>
+{
+const T = {"nodes": [["/docs", "D", 0], ["/docs/cv.pdf", "F", 120], ["/docs/notes.txt", "F", 30], ["/photos", "D", 0], ["/photos/a.jpg", "F", 300], ["/photos/b.jpg", "F", 80], ["/photos/trip", "D", 0], ["/photos/trip/c.jpg", "F", 300], ["/photos/trip/d.jpg", "F", 60], ["/music.mp3", "F", 200], ["/readme.md", "F", 5]], "k": 3, "answer": [["/photos/a.jpg", 300], ["/photos/trip/c.jpg", 300], ["/music.mp3", 200]], "events": [{"kind": "dir", "path": "/", "kids": ["/docs", "/photos", "/music.mp3", "/readme.md"]}, {"kind": "dir", "path": "/docs", "kids": ["/docs/cv.pdf", "/docs/notes.txt"]}, {"kind": "dir", "path": "/photos", "kids": ["/photos/a.jpg", "/photos/b.jpg", "/photos/trip"]}, {"kind": "file", "path": "/music.mp3", "size": 200}, {"kind": "push", "item": ["/music.mp3", 200], "heap": [["/music.mp3", 200]]}, {"kind": "settled", "heap": [["/music.mp3", 200]]}, {"kind": "file", "path": "/readme.md", "size": 5}, {"kind": "push", "item": ["/readme.md", 5], "heap": [["/music.mp3", 200], ["/readme.md", 5]]}, {"kind": "cmp", "a": 1, "b": 0, "heap": [["/music.mp3", 200], ["/readme.md", 5]], "why": "新来的比父亲更差吗？更差就往上浮"}, {"kind": "swap", "a": 1, "b": 0, "heap": [["/readme.md", 5], ["/music.mp3", 200]], "up": true}, {"kind": "settled", "heap": [["/readme.md", 5], ["/music.mp3", 200]]}, {"kind": "file", "path": "/docs/cv.pdf", "size": 120}, {"kind": "push", "item": ["/docs/cv.pdf", 120], "heap": [["/readme.md", 5], ["/music.mp3", 200], ["/docs/cv.pdf", 120]]}, {"kind": "cmp", "a": 2, "b": 0, "heap": [["/readme.md", 5], ["/music.mp3", 200], ["/docs/cv.pdf", 120]], "why": "新来的比父亲更差吗？更差就往上浮"}, {"kind": "settled", "heap": [["/readme.md", 5], ["/music.mp3", 200], ["/docs/cv.pdf", 120]]}, {"kind": "file", "path": "/docs/notes.txt", "size": 30}, {"kind": "replace", "out": ["/readme.md", 5], "item": ["/docs/notes.txt", 30], "heap": [["/docs/notes.txt", 30], ["/music.mp3", 200], ["/docs/cv.pdf", 120]]}, {"kind": "cmp", "a": 0, "b": 2, "heap": [["/docs/notes.txt", 30], ["/music.mp3", 200], ["/docs/cv.pdf", 120]], "why": "和两个孩子里更差的那个比"}, {"kind": "settled", "heap": [["/docs/notes.txt", 30], ["/music.mp3", 200], ["/docs/cv.pdf", 120]]}, {"kind": "file", "path": "/photos/a.jpg", "size": 300}, {"kind": "replace", "out": ["/docs/notes.txt", 30], "item": ["/photos/a.jpg", 300], "heap": [["/photos/a.jpg", 300], ["/music.mp3", 200], ["/docs/cv.pdf", 120]]}, {"kind": "cmp", "a": 0, "b": 2, "heap": [["/photos/a.jpg", 300], ["/music.mp3", 200], ["/docs/cv.pdf", 120]], "why": "和两个孩子里更差的那个比"}, {"kind": "swap", "a": 0, "b": 2, "heap": [["/docs/cv.pdf", 120], ["/music.mp3", 200], ["/photos/a.jpg", 300]], "up": false}, {"kind": "settled", "heap": [["/docs/cv.pdf", 120], ["/music.mp3", 200], ["/photos/a.jpg", 300]]}, {"kind": "file", "path": "/photos/b.jpg", "size": 80}, {"kind": "discard", "item": ["/photos/b.jpg", 80], "heap": [["/docs/cv.pdf", 120], ["/music.mp3", 200], ["/photos/a.jpg", 300]]}, {"kind": "dir", "path": "/photos/trip", "kids": ["/photos/trip/c.jpg", "/photos/trip/d.jpg"]}, {"kind": "file", "path": "/photos/trip/c.jpg", "size": 300}, {"kind": "replace", "out": ["/docs/cv.pdf", 120], "item": ["/photos/trip/c.jpg", 300], "heap": [["/photos/trip/c.jpg", 300], ["/music.mp3", 200], ["/photos/a.jpg", 300]]}, {"kind": "cmp", "a": 0, "b": 1, "heap": [["/photos/trip/c.jpg", 300], ["/music.mp3", 200], ["/photos/a.jpg", 300]], "why": "和两个孩子里更差的那个比"}, {"kind": "swap", "a": 0, "b": 1, "heap": [["/music.mp3", 200], ["/photos/trip/c.jpg", 300], ["/photos/a.jpg", 300]], "up": false}, {"kind": "settled", "heap": [["/music.mp3", 200], ["/photos/trip/c.jpg", 300], ["/photos/a.jpg", 300]]}, {"kind": "file", "path": "/photos/trip/d.jpg", "size": 60}, {"kind": "discard", "item": ["/photos/trip/d.jpg", 60], "heap": [["/music.mp3", 200], ["/photos/trip/c.jpg", 300], ["/photos/a.jpg", 300]]}, {"kind": "done", "answer": [["/photos/a.jpg", 300], ["/photos/trip/c.jpg", 300], ["/music.mp3", 200]]}], "code": "# ===== 题目理解 =====\n# 给定文件系统 API，递归找 root 下最大的 k 个文件，返回 (路径, 大小)。\n# 结果按大小降序排列；同大小时，路径字典序小的在前。\n# 假设：root 是目录，没有软链接或环；文件夹只抛 IsADirectoryError。\n# k <= 0 返回空列表；k 超过文件数时返回全部文件。\n# ===== 样例答案 =====\n# /a/x.txt=100，/a/b/y.txt=70，/b.txt=50，root='/'，k=2\n# -> [('/a/x.txt', 100), ('/a/b/y.txt', 70)]。\n# Follow-up -> [('/a', 170), ('/b.txt', 50)]。\n# ===== 核心思路（分步骤）=====\n# 1. 用 BFS 遍历目录；只有 get_size 抛 IsADirectoryError 才展开子项。\n# 2. Candidate 按“更差”比较：大小更小更差，同大小时路径更大更差。\n# 3. 最小堆只留前 k 名，堆顶 = 当前前 k 名里最差的那个 = 守门员。\n# 4. 未满 k 个就入堆；满了后，新文件比守门员好才替换，否则直接丢。\n#    每次都保留已访问文件的前 k 名，所以遍历结束后堆中就是答案。\n# 5. 最后将堆中候选按 (-size, path) 排序，返回 (路径, 大小)。\n# ===== 代码结构 =====\n# - FS：原样保留合同提供的模拟 API；kids 已建好树，无需另写建图函数。\n# - Candidate：用 __lt__ 定义谁更差，让最差候选在堆顶。\n# - top_k_files(fs, root, k)：BFS 加大小为 k 的最小堆。\n# - top_k_files_by_sort / top_k_files_max_heap：完整排序 / 全量最大堆对照。\n# - subtree_size(fs, root)：显式栈遍历，求一个子树的文件总大小。\n# - top_k_first_level(fs, root, k)：汇总直接子项，排序后截取。\n# - main：初始化样例和边界输入，assert 验证，最后打印 ok。\n# ===== 复杂度 =====\n# F=文件数，N=全部节点数，m=第一级子项数，W=BFS 最大队列长度，S=DFS 最大栈长度。\n# k 按 min(k,F) 计；路径比较和 API 调用按 O(1) 计，log k 在 k<=1 时按常数计。\n# 最小堆主解：时间 O(N + F log k)，因为遍历 N 个节点、维护 k 大小堆并排序 k 项；空间 O(W+k)，因为队列及候选堆、输出各占这些空间。\n# 排序对照：时间 O(N + F log F)，因为遍历后排序 F 项；空间 O(W+F)，因为队列、全部文件、排序临时空间和输出。\n# 最大堆对照：时间 O(N + F + k log F)，因为遍历、heapify F 项和弹出 k 次；空间 O(W+F)，因为队列、全量堆和输出。\n# 第一级 follow-up：时间 O(N + m log(m+1))，因为每个节点求和一次、排序 m 项；空间 O(S+m)，因为 DFS 栈、子项汇总表和排序临时空间。\n# 对比：排序 O(F log F) vs 最小堆 O(F log k)，k 远小于 F 时主解减少筛选时间及候选存储。\n# ===== 解法对比 =====\n# - 最小堆：时间 O(N+F log k)，空间 O(W+k) | 优势：只留 k 个候选 | 劣势：需定义同分比较、最后排序 | 什么时候选它：k 远小于 F、文件流式到达。\n# - 全排序：时间 O(N+F log F)，空间 O(W+F) | 优势：最直白、可直接得到全部排名 | 劣势：存并排序全部文件 | 什么时候选它：数据较少或需要全部排名。\n# - 最大堆：时间 O(N+F+k log F)，空间 O(W+F) | 优势：线性建堆，逐个弹出就是排名顺序 | 劣势：必须存全部文件 | 什么时候选它：文件已在内存、需要持续按排名取下一项。\n\nfrom collections import deque\nimport heapq\n\n\n# 面试官提供的 API，按接口合同原样保留。\nclass FS:  # 模拟面试官给的 API\n    def __init__(self, nodes):          # nodes: [(path, 'F'/'D', size)]\n        self.kind = {'/': 'D'}\n        self.size = {}\n        self.kids = {'/': []}\n        for p, t, s in nodes:\n            self.kind[p] = t\n            if t == 'F': self.size[p] = s\n            else: self.kids.setdefault(p, [])\n            parent = p.rsplit('/', 1)[0] or '/'\n            self.kids.setdefault(parent, []).append(p)\n    def get_size(self, p):\n        if self.kind[p] == 'D': raise IsADirectoryError(p)\n        return self.size[p]\n    def list_dir(self, p):\n        return self.kids[p]\n\n\nclass Candidate:\n    def __init__(self, size, path):\n        self.size = size  # 文件大小 file size。\n        self.path = path  # 文件路径 file path。\n\n    def __lt__(self, other):\n        # 更差 means worse：大小更小，或同大小时路径字典序更大。\n        if self.size != other.size:\n            return self.size < other.size\n        return self.path > other.path\n\n\ndef top_k_files(fs: FS, root: str, k: int) -> list:\n    if k <= 0:\n        return []\n    pending_paths = deque([root])  # BFS 队列 BFS queue，存待访问路径。\n    best_files = []  # 最小堆 min-heap，最多存 k 个 Candidate。\n    while pending_paths:\n        current_path = pending_paths.popleft()  # 当前路径 current path。\n        # API 规定文件夹会抛错，只能这样区分。\n        try:\n            file_size = fs.get_size(current_path)  # 文件大小 file size。\n        except IsADirectoryError:\n            pending_paths.extend(fs.list_dir(current_path))\n            continue\n        candidate = Candidate(file_size, current_path)  # 新候选 new candidate。\n        if len(best_files) < k:\n            heapq.heappush(best_files, candidate)\n        # 堆顶 = 当前前 k 名里最差的那个 = 守门员；更好的新文件才换掉它。\n        elif best_files[0] < candidate:\n            heapq.heappushpop(best_files, candidate)\n        # 否则直接丢弃，新文件进不了当前前 k 名。\n    ordered_files = sorted(best_files, key=lambda item: (-item.size, item.path))\n    return [(item.path, item.size) for item in ordered_files]\n\n\n# ===== 对照 1：全收集再排序 =====\n# 复杂度：时间 O(N+F log F)，因为遍历并排序全部文件；空间 O(W+F)，因为 BFS 队列和全量文件列表、排序临时空间。\ndef top_k_files_by_sort(fs: FS, root: str, k: int) -> list:\n    if k <= 0:\n        return []\n    pending_paths = deque([root])  # BFS 队列 BFS queue，存待访问路径。\n    # 🔴 改动1：用列表存全部 F 个文件，替代主解只留 k 个候选的堆。\n    all_files = []  # 全部文件 all files，存 (路径, 大小)。\n    while pending_paths:\n        current_path = pending_paths.popleft()  # 当前路径 current path。\n        # API 规定文件夹会抛错，只能这样区分。\n        try:\n            file_size = fs.get_size(current_path)  # 文件大小 file size。\n        except IsADirectoryError:\n            pending_paths.extend(fs.list_dir(current_path))\n            continue\n        # 🔴 改动2：每个文件都保留，不与守门员比较。\n        all_files.append((current_path, file_size))\n    # 🔴 改动3：排序全部 F 个文件，再截取；主解只排序堆里的 k 个。\n    all_files.sort(key=lambda entry: (-entry[1], entry[0]))\n    return all_files[:k]\n\n\n# ===== 对照 2：全部文件放进最大堆 =====\n# 复杂度：时间 O(N+F+k log F)，因为遍历、线性建堆并弹出 k 次；空间 O(W+F)，因为 BFS 队列和全量堆、输出。\ndef top_k_files_max_heap(fs: FS, root: str, k: int) -> list:\n    if k <= 0:\n        return []\n    pending_paths = deque([root])  # BFS 队列 BFS queue。\n    # 🔴 改动1：存全部 F 个文件，候选内存 O(F)；主解只保留 k 个，候选内存 O(k)。\n    all_files = []  # 最大堆数据 max-heap entries，存 (-大小, 路径)。\n    while pending_paths:\n        current_path = pending_paths.popleft()\n        # API 规定文件夹会抛错，只能这样区分。\n        try:\n            file_size = fs.get_size(current_path)\n        except IsADirectoryError:\n            pending_paths.extend(fs.list_dir(current_path))\n            continue\n        # 🔴 改动2：负大小让最大文件先弹出，同大小时路径小的先弹出。\n        all_files.append((-file_size, current_path))\n    # 🔴 改动3：全量收集后一次 heapify，建堆时间 O(F)。\n    heapq.heapify(all_files)\n    result = []  # 返回结果 result，存 (路径, 大小)。\n    # 🔴 改动4：按顺序弹出最多 k 项，替代主解对 k 个候选做最终排序。\n    for i in range(min(k, len(all_files))):\n        negative_size, file_path = heapq.heappop(all_files)\n        result.append((file_path, -negative_size))\n    return result\n\n\n# ===== Follow-up 1：第一级子项里最大的 k 个 =====\n# 复杂度：时间 O(N+m log(m+1))，因为遍历求和再排序 m 项；空间 O(S+m)，因为 DFS 栈和第一级汇总表、排序临时空间。\n# 从主解复用遍历思想，将遍历提取为求和函数；每个直接子项分别求和。\n# 单次子树求和：时间 O(子树节点数)，每个节点访问一次；空间 O(S)，因为显式 DFS 栈。\ndef subtree_size(fs, root):\n    # 🔴 改动1：队列改成显式 DFS 栈，避免递归深度超过 1000 的限制。\n    pending_paths = [root]  # 待访问路径栈 pending path stack。\n    # 🔴 改动2：候选堆改成总大小，因为这里只需要一个子树的汇总值。\n    total_size = 0  # 子树总大小 subtree total size。\n    while pending_paths:\n        current_path = pending_paths.pop()\n        # API 规定文件夹会抛错，只能这样区分。\n        try:\n            file_size = fs.get_size(current_path)\n        except IsADirectoryError:\n            pending_paths.extend(fs.list_dir(current_path))\n            continue\n        # 🔴 改动3：累加每个文件的大小，空目录自然返回 0。\n        total_size += file_size\n    return total_size\n\n\ndef top_k_first_level(fs: FS, root: str, k: int) -> list:\n    if k <= 0:\n        return []\n    # 🔴 改动4：从 root 的直接子项开始分别汇总，保留第一级路径作为答案。\n    child_totals = [\n        (child_path, subtree_size(fs, child_path))\n        for child_path in fs.list_dir(root)\n    ]  # 第一级子项及总大小 first-level child totals。\n    # 🔴 改动5：第一级项通常不多，直接按大小降序、路径升序排序。\n    child_totals.sort(key=lambda entry: (-entry[1], entry[0]))\n    return child_totals[:k]\n\n\n# ===== 常见追问：文件多到内存放不下 =====\n# 主解流式维护大小为 k 的堆，避免存全部文件；BFS 队列仍可能很大。\n# 可以改显式 DFS，或使用支持分页的\n# list_dir 按批遍历；当前 API 返回完整子项列表，不能保证总内存只有 O(k)。\n# ===== 常见追问：多线程 / 目录很多 =====\n# get_size 和 list_dir 是 IO，可把互不重叠的子树分给线程，各自保留 top k。\n# 合并各线程的候选再求 top k。若某项不在所属线程的 top k，那个线程内就有\n# 至少 k 项排在它之前，因此它不可能属于全局 top k（含路径打破平局）。\n\n\nif __name__ == '__main__':\n    # 初始化输入 init input。\n    nodes = [\n        ('/a', 'D', 0),\n        ('/a/x.txt', 'F', 100),\n        ('/b.txt', 'F', 50),\n        ('/a/b', 'D', 0),\n        ('/a/b/y.txt', 'F', 70),\n    ]\n    filesystem = FS(nodes)  # 文件系统 filesystem。\n    # 测试用例 test cases：样例、空输入、边界、平局、前缀和深目录。\n    assert top_k_first_level(filesystem, '/', 2) == [('/a', 170), ('/b.txt', 50)]\n    assert top_k_first_level(filesystem, '/', -1) == []\n    assert top_k_first_level(FS([]), '/', 3) == []\n    tied_filesystem = FS([('/ab', 'F', 5), ('/a', 'F', 5), ('/z', 'F', 5)])\n    assert top_k_first_level(tied_filesystem, '/', 2) == [('/a', 5), ('/ab', 5)]\n    empty_directory_fs = FS([('/empty', 'D', 0), ('/zero', 'F', 0)])\n    assert top_k_first_level(empty_directory_fs, '/', 5) == [('/empty', 0), ('/zero', 0)]\n    deep_nodes = []  # 深目录输入 deep directory input。\n    directory_path = ''  # 当前目录路径 current directory path。\n    for i in range(1100):\n        directory_path += '/a'\n        deep_nodes.append((directory_path, 'D', 0))\n    deep_nodes.append((directory_path + '/file', 'F', 7))\n    deep_filesystem = FS(deep_nodes)\n    assert top_k_first_level(deep_filesystem, '/', 1) == [('/a', 7)]\n    # 三个版本共享同一组断言，包括大小相同、路径为前缀的情况。\n    for solve_files in (top_k_files, top_k_files_by_sort, top_k_files_max_heap):\n        assert solve_files(filesystem, '/', 2) == [('/a/x.txt', 100), ('/a/b/y.txt', 70)]\n        assert solve_files(filesystem, '/', 0) == []\n        assert solve_files(filesystem, '/', -1) == []\n        assert solve_files(FS([]), '/', 3) == []\n        assert solve_files(filesystem, '/a/b', 8) == [('/a/b/y.txt', 70)]\n        assert len(solve_files(filesystem, '/', 100)) == 3\n        assert solve_files(tied_filesystem, '/', 1) == [('/a', 5)]\n        assert solve_files(tied_filesystem, '/', 2) == [('/a', 5), ('/ab', 5)]\n        assert solve_files(empty_directory_fs, '/', 5) == [('/zero', 0)]\n        assert solve_files(deep_filesystem, '/', 1) == [(directory_path + '/file', 7)]\n    print('ok')\n"};
+const K = T.k, EV = T.events, SRC = T.code;
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const base = p => p.split('/').pop();
+$('kval').textContent = K;
+
+/* 代码：只显示 top_k_files 函数 */
+const lines = SRC.split('\n');
+const s0 = lines.findIndex(l => l.startsWith('def top_k_files('));
+let s1 = s0 + 1; while (s1 < lines.length && !/^\S/.test(lines[s1])) s1++;   // 到下一个顶格行为止
+const fn = lines.slice(s0, s1).filter((l, i, a) => !(i === a.length - 1 && l === ''));
+$('code').innerHTML = fn.map((l, i) => {
+  const h = l.indexOf('#'); const body = h >= 0 ? esc(l.slice(0, h)) + '<span class="cm">' + esc(l.slice(h)) + '</span>' : esc(l);
+  return '<span class="ln" id="L' + i + '">' + (body || ' ') + '</span>';
+}).join('');
+const find = t => fn.findIndex(l => l.includes(t));
+const LINE = {dir: find('pending_paths.extend'), file: find('fs.get_size(current_path)'), push: find('heapq.heappush('),
+  replace: find('heapq.heappushpop('), gate: find('elif best_files[0] < candidate'), full: find('if len(best_files) < k'), done: find('ordered_files = sorted'), pop: find('current_path = pending_paths.popleft()')};
+
+/* 目录树 */
+const nodes = [['/', 'D', 0], ...T.nodes];
+const depth = p => p === '/' ? 0 : p.split('/').length - 1;
+const order = [...nodes].sort((a, b) => a[0] === '/' ? -1 : b[0] === '/' ? 1 : a[0].localeCompare(b[0]));
+$('tree').innerHTML = order.map(([p, t, s]) => '<div id="t' + btoa(unescape(encodeURIComponent(p))).replace(/=/g, '') + '" style="padding-left:' + (6 + depth(p) * 16) + 'px">' +
+  (t === 'D' ? '[ ] ' : '') + esc(p === '/' ? '/' : base(p) + (t === 'D' ? '/' : '')) + (t === 'F' ? '<span class="sz">' + s + '</span>' : '') + '</div>').join('');
+const tid = p => 't' + btoa(unescape(encodeURIComponent(p))).replace(/=/g, '');
+
+/* 从事件流推出每一步的完整状态（这样「上一步」也能用） */
+const states = [];
+{
+  let queue = ['/'], heap = [], seen = {}, cnt = {cmp: 0, swap: 0, push: 0, rep: 0, dis: 0}, cur = null, inc = null, hi = [], line = LINE.pop, say = '';
+  const top = () => heap.length ? heap[0][1] + '（' + base(heap[0][0]) + '）' : '无';
+  for (let i = 0; i < EV.length; i++) {
+    const e = EV[i]; hi = []; inc = null;
+    if (e.kind === 'dir') {
+      queue.shift(); cur = e.path; queue.push(...e.kids); line = LINE.dir;
+      say = '<b>' + esc(e.path) + '</b> 是文件夹：get_size 抛 IsADirectoryError，把它的 ' + e.kids.length + ' 个孩子排到队尾。';
+    } else if (e.kind === 'file') {
+      queue.shift(); cur = e.path; line = LINE.file;
+      say = '<b>' + esc(e.path) + '</b> 是文件，大小 <b>' + e.size + '</b>。' + (heap.length < K ? '包厢还有空位（' + heap.length + '/' + K + '）。' : '包厢满了，去门口和守门员 ' + top() + ' 比一比。');
+      if (heap.length >= K) cnt.cmp++;
+      inc = {item: [e.path, e.size], cls: ''};
+    } else if (e.kind === 'push') {
+      heap = e.heap; cnt.push++; line = LINE.push; hi = [heap.length - 1];
+      inc = {item: e.item, cls: 'ok'};
+      say = 'heappush：先坐到最后一个空座（下标 ' + (heap.length - 1) + '），再看要不要往上浮。';
+    } else if (e.kind === 'replace') {
+      heap = e.heap; cnt.rep++; line = LINE.replace; hi = [0];
+      inc = {item: e.item, cls: 'ok'};
+      say = e.item[1] + ' 比守门员 ' + e.out[1] + '（' + esc(base(e.out[0])) + '）好！heappushpop：守门员被请出包厢，新人先坐上堆顶，再往下沉。';
+    } else if (e.kind === 'cmp') {
+      heap = e.heap; cnt.cmp++; hi = [e.a, e.b];
+      const A = heap[e.a], B = heap[e.b];
+      say = '比较：下标 ' + e.a + ' 的 ' + A[1] + '（' + esc(base(A[0])) + '）和下标 ' + e.b + ' 的 ' + B[1] + '（' + esc(base(B[0])) + '）。' + (e.b < e.a ? '新来的比父亲更差就往上浮。' : '和两个孩子里更差的那个比，孩子更差就换上来。');
+    } else if (e.kind === 'swap') {
+      heap = e.heap; cnt.swap++; hi = [e.a, e.b];
+      say = e.up ? '更差的往上：交换下标 ' + e.a + ' 和 ' + e.b + '，上浮一层。' : '孩子更差，换上来：交换下标 ' + e.a + ' 和 ' + e.b + '，下沉一层。';
+    } else if (e.kind === 'settled') {
+      heap = e.heap; hi = [0];
+      say = '站稳了。现在守门员是 <b>' + top() + '</b>，前 ' + heap.length + ' 名里它最差。';
+    } else if (e.kind === 'discard') {
+      cnt.dis++; line = LINE.gate; inc = {item: e.item, cls: 'no'};
+      seen[e.item[0]] = 'gone';
+      say = e.item[1] + ' 连守门员 ' + top() + ' 都比不过：前面已经有 ' + K + ' 个比它大的，它不可能进前 ' + K + '。直接丢，只花 1 次比较，堆一动不动。';
+    } else if (e.kind === 'done') {
+      line = LINE.done; cur = null;
+      say = '队列空了，遍历结束。堆里正好是最大的 ' + K + ' 个，按（大小降序，路径升序）排好返回：' + e.answer.map(a => esc(base(a[0])) + ' ' + a[1]).join('，') + '。注意两个 300：路径字典序小的 a.jpg 排前面。';
+    }
+    for (const [p] of heap) seen[p] = 'inheap';
+    for (const p of Object.keys(seen)) if (seen[p] === 'inheap' && !heap.some(h => h[0] === p)) seen[p] = 'gone';
+    states.push({queue: [...queue], heap: heap.map(x => [...x]), seen: {...seen}, cnt: {...cnt}, cur, inc, hi, line, say, kind: e.kind});
+  }
+}
+
+/* 画堆 */
+function drawHeap(heap, hi) {
+  const W = 420, pos = i => { const d = Math.floor(Math.log2(i + 1)), n = 2 ** d, j = i - (n - 1); return [W * (j + .5) / n, 70 + d * 95]; };
+  let s = '';
+  for (let i = 1; i < K; i++) { const [x1, y1] = pos(Math.floor((i - 1) / 2)), [x2, y2] = pos(i); s += '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" stroke="var(--line)" stroke-width="3"/>'; }
+  for (let i = 0; i < K; i++) {
+    const [x, y] = pos(i), it = heap[i], h = hi.includes(i);
+    s += '<circle cx="' + x + '" cy="' + y + '" r="38" fill="' + (it ? (h ? 'var(--sun)' : 'var(--sky)') : 'var(--card)') + '" stroke="' + (h ? 'var(--coral)' : 'var(--line)') + '" stroke-width="' + (h ? 5 : 2) + '" ' + (it ? '' : 'stroke-dasharray="6 5"') + '/>';
+    if (it) {
+      s += '<text x="' + x + '" y="' + (y - 3) + '" text-anchor="middle" font-size="22" font-weight="600" fill="' + (h ? '#14142b' : '#fff') + '">' + it[1] + '</text>';
+      s += '<text x="' + x + '" y="' + (y + 17) + '" text-anchor="middle" font-size="11" fill="' + (h ? '#14142b' : '#eaf0ff') + '">' + esc(base(it[0]).slice(0, 10)) + '</text>';
+    } else s += '<text x="' + x + '" y="' + (y + 5) + '" text-anchor="middle" font-size="13" fill="var(--mute)">空座</text>';
+    s += '<text x="' + (x + 44) + '" y="' + (y - 26) + '" font-size="11" fill="var(--mute)">[' + i + ']</text>';
+  }
+  if (heap.length) { const [x, y] = pos(0); s += '<path d="M' + (x - 22) + ' ' + (y - 40) + ' l8 -16 l14 12 l14 -12 l8 16 z" fill="var(--sun)" stroke="#14142b" stroke-width="1.5"/><text x="' + (x - 98) + '" y="' + (y - 40) + '" font-size="13" fill="var(--coral)" font-weight="600">守门员</text>'; }
+  $('heap').innerHTML = s;
+}
+
+let step = -1, timer = null;
+function render() {
+  const st = step < 0 ? {queue: ['/'], heap: [], seen: {}, cnt: {cmp: 0, swap: 0, push: 0, rep: 0, dis: 0}, cur: null, inc: null, hi: [], line: -1, say: '点「下一步」开始。队列里只有根目录 /。'} : states[step];
+  drawHeap(st.heap, st.hi);
+  $('queue').innerHTML = st.queue.length ? st.queue.map(p => '<span>' + esc(p) + '</span>').join('') : '<span>空</span>';
+  for (const [p] of nodes) { const el = $(tid(p)); if (!el) continue; el.className = (st.cur === p ? 'cur ' : '') + (st.seen[p] || '') + (st.queue.includes(p) ? ' queued' : ''); }
+  $('incoming').innerHTML = st.inc ? '新来的 <span class="chip ' + st.inc.cls + '">' + esc(base(st.inc.item[0])) + ' · ' + st.inc.item[1] + '</span>' + (st.inc.cls === 'ok' ? ' 进包厢' : st.inc.cls === 'no' ? ' 被拦下' : '') : '';
+  document.querySelectorAll('.codep .ln').forEach((el, i) => el.classList.toggle('hl', i === st.line));
+  const hl = document.querySelector('.codep .ln.hl'); if (hl) { const pre = $('code'); pre.scrollTop = Math.max(0, hl.offsetTop - pre.clientHeight / 2); }
+  $('say').innerHTML = st.say;
+  $('sCmp').textContent = st.cnt.cmp; $('sSwap').textContent = st.cnt.swap; $('sPush').textContent = st.cnt.push; $('sRep').textContent = st.cnt.rep; $('sDis').textContent = st.cnt.dis;
+  $('bar').style.width = ((step + 1) / states.length * 100) + '%';
+}
+const go = d => { step = Math.max(-1, Math.min(states.length - 1, step + d)); render(); if (step === states.length - 1) stop(); };
+const stop = () => { clearInterval(timer); timer = null; $('play').textContent = '自动播放'; };
+$('next').onclick = () => go(1); $('prev').onclick = () => go(-1);
+$('reset').onclick = () => { stop(); step = -1; render(); };
+$('play').onclick = () => { if (timer) return stop(); if (step === states.length - 1) step = -1; $('play').textContent = '暂停'; timer = setInterval(() => go(1), +$('speed').value); };
+$('speed').onchange = () => { if (timer) { stop(); $('play').click(); } };
+document.addEventListener('keydown', e => { if (e.target.closest('input,select')) return; if (e.key === 'ArrowRight') go(1); if (e.key === 'ArrowLeft') go(-1); });
+render();
+
+/* 规模对比 */
+const fmt = n => n >= 1e9 ? (n / 1e9).toFixed(1) + ' 十亿' : n >= 1e8 ? (n / 1e8).toFixed(1) + ' 亿' : n >= 1e4 ? (n / 1e4).toFixed(1) + ' 万' : Math.round(n).toString();
+function bars() {
+  const F = Math.round(10 ** +$('fF').value), k = Math.max(1, Math.min(F, Math.round(10 ** +$('fK').value)));
+  $('fFv').textContent = fmt(F); $('fKv').textContent = fmt(k);
+  const lg = x => Math.max(1, Math.log2(x));
+  const t = [['最小堆', F * lg(k), 'g'], ['全排序', F * lg(F), 'c'], ['最大堆', F + k * lg(F), '']];
+  const m = [['最小堆', k, 'g'], ['全排序', F, 'c'], ['最大堆', F, '']];
+  const draw = (rows, title, unit) => { const mx = Math.max(...rows.map(r => r[1])); return '<h3>' + title + '</h3>' + rows.map(r => '<div class="row"><span>' + r[0] + '</span><div class="bar ' + r[2] + '" style="width:' + Math.max(1.5, r[1] / mx * 100) + '%"></div><span class="v">' + fmt(r[1]) + unit + '</span></div>').join(''); };
+  $('timeBars').innerHTML = draw(t, '挑出前 k 名要做的操作数', ' 次');
+  $('memBars').innerHTML = draw(m, '要同时存的候选个数', ' 个');
+}
+$('fF').oninput = bars; $('fK').oninput = bars; bars();
+
+/* 操作代价表 */
+const ops = [
+  ['看堆顶 peek', 'best_files[0]', '读数组第 0 个，就是守门员', 'O(1)', '每个新文件到门口时'],
+  ['入堆 push', 'heapq.heappush', '放到数组末尾，和父亲比，更差就上浮，直到不比父亲差', 'O(log k)', '前 3 个文件进包厢'],
+  ['换顶 pushpop', 'heapq.heappushpop', '新人比堆顶好：直接顶替堆顶，再和更差的孩子比，往下沉', 'O(log k)，比先 push 再 pop 少一半功夫', 'notes、a.jpg、c.jpg 进来'],
+  ['弹出 pop', 'heapq.heappop', '拿走堆顶，末尾元素补到顶上再下沉', 'O(log n)', '最大堆对照版弹 k 次'],
+  ['建堆 heapify', 'heapq.heapify', '从最后一个有孩子的节点往前，逐个下沉', 'O(n)，大多数节点离叶子很近', '最大堆对照版一次建好'],
+  ['直接丢 discard', 'elif 条件为假', '新文件不比守门员好，什么都不做', 'O(1)', 'b.jpg 80、d.jpg 60']];
+$('opRows').innerHTML = ops.map(r => '<tr><td><b>' + r[0] + '</b></td><td><code>' + esc(r[1]) + '</code></td><td>' + r[2] + '</td><td class="big">' + r[3] + '</td><td>' + r[4] + '</td></tr>').join('');
+
+/* 解法对比：取自代码里的「解法对比」注释 */
+const cmp = SRC.split('\n').filter(l => /^# - (最小堆|全排序|最大堆)：/.test(l)).map(l => {
+  const [head, adv, dis, when] = l.slice(4).split(' | ');
+  const [name, rest] = head.split('：'); const m = rest.match(/时间 (.*?)，空间 (.*)/) || [];
+  return [name, m[1] || '', m[2] || '', adv.replace('优势：', ''), dis.replace('劣势：', ''), (when || '').replace('什么时候选它：', '')];
+});
+$('cmpRows').innerHTML = cmp.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + esc(c) + '</b>' : i < 3 ? '<span class="big">' + esc(c) + '</span>' : esc(c)) + '</td>').join('') + '</tr>').join('');
+
+/* 完整代码 */
+$('full').textContent = SRC;
+$('copy').onclick = async () => { try { await navigator.clipboard.writeText(SRC); $('copy').textContent = '已复制'; } catch (e) { $('copy').textContent = '复制失败，请手动选中'; } };
+
+/* mermaid */
+try { mermaid.initialize({startOnLoad: false, theme: matchMedia('(prefers-color-scheme: dark)').matches || document.documentElement.dataset.theme === 'dark' ? 'dark' : 'default'}); mermaid.run({nodes: document.querySelectorAll('.mermaid')}); } catch (e) {}
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,532 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 27 题 · 最长重复子串</title>
+<meta name="claude:search" content="一个讲解 Longest Duplicate Substring（LC 1044）的交互动画页：先用红蓝边界二分长度（left = -1 哨兵、right = N、while left + 1 != right），每轮用双模滚动哈希 O(N) 判断「长度 L 有没有出现两次的子串」，窗口和 seen 集合一步步画出来。对比暴力 O(N³)、逐个长度试、二分加双哈希、原串验证、后缀数组、后缀自动机，有规模滑块、操作代价表、UML 和完整代码。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=ZCOOL+KuaiLe&family=Noto+Sans+SC:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0e1020);--ink:light-dark(#14142b,#f1f1fa);--mute:light-dark(#5b5b78,#a9a9c4);
+--sky:light-dark(#2b6fff,#4d86ff);--skyp:light-dark(#e8efff,#161c3a);--coral:light-dark(#ff4f6d,#ff6b85);--sun:#ffc93c;
+--card:light-dark(#f6f7fb,#171a30);--line:light-dark(#dcdff0,#2a2e4c);--good:light-dark(#0f9d6b,#34d399);--code:light-dark(#0f1226,#0a0c1a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Noto Sans SC",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"ZCOOL KuaiLe","Noto Sans SC",sans-serif;font-weight:400;line-height:1.1;margin:0 0 .4em}
+h1{font-size:clamp(32px,5vw,50px)}h2{font-size:clamp(26px,3.4vw,38px)}h3{font-size:22px}
+p{margin:.3em 0 .8em;max-width:70ch}
+.band{padding-block:clamp(28px,4vw,60px);padding-inline:max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.hero{background:var(--sky);color:#fff}
+.hero p{color:#eaf0ff;font-size:17px}
+.hero b{color:var(--sun)}
+pre,.scroll{overflow-x:auto}
+code,pre{font-family:"JetBrains Mono",ui-monospace,monospace}
+nav.scroll{display:flex;gap:8px;flex-wrap:nowrap;margin-top:14px}
+nav.scroll a{flex:none;color:#fff;background:rgba(255,255,255,.16);padding:8px 14px;border-radius:999px;text-decoration:none;font-size:14px}
+/* stage */
+.stage{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.25fr) minmax(0,1.15fr);gap:14px;margin-top:18px}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.codep{grid-column:1/-1}}
+@media(max-width:640px){.stage{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.panel h3{font-size:19px;margin-bottom:8px}
+.tree div{display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:8px;font-size:14px;transition:background .25s}
+.tree .sz{margin-left:auto;font:600 13px "JetBrains Mono",monospace;padding:1px 7px;border-radius:999px;background:var(--card)}
+.tree .cur{background:var(--sun);color:#14142b}
+.tree .inheap .sz{background:var(--sky);color:#fff}
+.tree .gone{opacity:.45;text-decoration:line-through}
+.tree .queued{outline:2px dashed var(--sky)}
+.q{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;min-height:30px}
+.q span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:2px 8px}
+.qlab{font-size:13px;color:var(--mute);margin-top:10px}
+svg text{font-family:"JetBrains Mono",monospace}
+#heap{width:100%;height:300px;display:block}
+.incoming{display:flex;align-items:center;gap:10px;min-height:46px;font-size:15px}
+.chip{font:600 14px "JetBrains Mono",monospace;padding:6px 12px;border-radius:12px;background:var(--coral);color:#fff}
+.chip.ok{background:var(--good)}.chip.no{background:var(--mute)}
+.codep pre{margin:0;background:var(--code);color:#dfe3ff;border-radius:12px;padding:10px 0;font-size:12.5px;line-height:1.55;max-height:430px}
+.codep .ln{display:block;padding:0 12px;white-space:pre}
+.codep .ln.hl{background:rgba(255,201,60,.28);box-shadow:inset 4px 0 0 var(--sun)}
+.codep .cm{color:#8f97c9}
+.say{grid-column:1/-1;display:grid;grid-template-columns:auto minmax(0,1fr);gap:14px;align-items:center}
+.bubble{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px 18px;font-size:17px;position:relative;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.bubble:before{content:"";position:absolute;left:-12px;top:22px;border:8px solid transparent;border-right:12px solid var(--bg)}
+.ctl{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button,select{font:600 16px "Noto Sans SC",sans-serif;min-height:44px;padding:0 18px;border-radius:12px;border:0;background:#fff;color:#14142b;cursor:pointer}
+button.main{background:var(--sun)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--sun);outline-offset:2px}
+.stats{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}
+.stats span{background:rgba(255,255,255,.16);padding:6px 12px;border-radius:10px;font-size:14px}
+.stats b{font:600 16px "JetBrains Mono",monospace;color:var(--sun)}
+.prog{flex:1 1 160px;height:8px;background:rgba(255,255,255,.25);border-radius:9px;overflow:hidden}
+.prog i{display:block;height:100%;background:var(--sun);width:0}
+/* sections */
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}
+@media(max-width:760px){.two{grid-template-columns:minmax(0,1fr)}}
+.box{background:var(--card);border-radius:18px;padding:18px}
+.box.win{box-shadow:inset 0 0 0 3px var(--good)}
+.box.lose{box-shadow:inset 0 0 0 3px var(--coral)}
+.tag{display:inline-block;font-size:13px;font-weight:800;padding:2px 10px;border-radius:999px;color:#fff;background:var(--good);margin-bottom:8px}
+.box.lose .tag{background:var(--coral)}
+ol,ul{padding-left:1.3em;margin:.3em 0}li{margin:.25em 0}
+.bars .row{display:grid;grid-template-columns:7.5em minmax(0,1fr) 9em;gap:10px;align-items:center;margin:8px 0;font-size:15px}
+.bars .bar{height:22px;border-radius:7px;background:var(--sky);transition:width .3s}
+.bars .bar.c{background:var(--coral)}.bars .bar.g{background:var(--good)}
+.bars .v{font:13px "JetBrains Mono",monospace;color:var(--mute);text-align:right}
+.sl{display:grid;grid-template-columns:7.5em minmax(0,1fr) 6em;gap:10px;align-items:center;margin:10px 0}
+input[type=range]{width:100%;accent-color:var(--sky);height:32px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:800}
+td code{font-size:13px;background:var(--card);padding:1px 6px;border-radius:6px}
+.big{font:600 15px "JetBrains Mono",monospace;color:var(--sky)}
+.mermaid{background:var(--card);border-radius:18px;padding:14px;overflow-x:auto}
+.full pre{background:var(--code);color:#dfe3ff;border-radius:14px;padding:16px;font-size:13px;line-height:1.55;max-height:640px}
+.copy{float:right;margin-bottom:8px}
+.note{font-size:13px;color:var(--mute)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:800}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* Python 高亮配色（深色代码底，两种主题都用同一套） */
+pre .kw{color:#c792ea}pre .bi{color:#82aaff}pre .fn{color:#ffcb6b;font-weight:600}pre .ca{color:#89ddff}
+pre .st{color:#c3e88d}pre .nu{color:#f78c6c}pre .dc{color:#f07178}pre .cm{color:#8f97c9;font-style:italic}
+pre .red{display:block;background:rgba(255,80,80,.16);box-shadow:inset 3px 0 #ff5a5a}
+code,pre{font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0}
+.copyrow{display:flex;gap:8px;margin:0 0 10px}
+
+/* ---- 通用视图 ---- */
+.stage{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr)}}
+.views{display:grid;gap:14px;align-content:start}
+.views.two-col{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+@media(max-width:640px){.views.two-col{grid-template-columns:minmax(0,1fr)}}
+.panel.wide{grid-column:1/-1}
+.panel .note{margin-top:6px}
+.vw svg{width:100%;display:block}
+.arr{display:flex;flex-wrap:wrap;gap:6px 4px}
+.arr .c{display:flex;flex-direction:column;align-items:center;min-width:42px}
+.arr .v{min-width:42px;min-height:40px;padding:0 8px;display:grid;place-items:center;border-radius:10px;background:var(--card);border:2px solid var(--line);font:600 15px "JetBrains Mono",monospace;transition:background .2s}
+.arr .i{font:11px "JetBrains Mono",monospace;color:var(--mute)}
+.arr .p{font:600 11px "Noto Sans SC",sans-serif;color:var(--coral);min-height:15px;text-align:center;line-height:1.2}
+.grid{border-collapse:separate;border-spacing:4px;width:auto}
+.grid td,.grid th{padding:0;border:0;text-align:center;font:600 14px "JetBrains Mono",monospace}
+.grid td>div{min-width:38px;height:38px;padding:0 4px;display:grid;place-items:center;border-radius:9px;background:var(--card);border:2px solid var(--line);transition:background .2s}
+.grid th{font:11px "JetBrains Mono",monospace;color:var(--mute);font-weight:400;padding:0 4px}
+.kv{width:100%;font-size:14px}
+.kv td,.kv th{padding:6px 8px}
+.kv td:first-child{font:600 13px "JetBrains Mono",monospace}
+.kv tr.cur td{background:var(--sun);color:#14142b}
+.kv tr.ok td{background:color-mix(in srgb,var(--good) 22%,transparent)}
+.kv tr.bad td{background:color-mix(in srgb,var(--coral) 22%,transparent)}
+.kv tr.dim td{opacity:.45}
+.lst{display:flex;flex-wrap:wrap;gap:6px;min-height:30px}
+.lst span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:3px 9px;border:2px solid transparent}
+.lst.vert{flex-direction:column;align-items:stretch}
+.ivs .row{display:grid;grid-template-columns:6.5em minmax(0,1fr);gap:8px;align-items:center;margin:5px 0;font-size:13px}
+.ivs .lane{position:relative;height:24px;background:var(--card);border-radius:7px}
+.ivs .b{position:absolute;top:2px;bottom:2px;border-radius:6px;background:var(--sky);color:#fff;font:600 11px "JetBrains Mono",monospace;display:grid;place-items:center;overflow:hidden;white-space:nowrap}
+.ivs .cursor{position:absolute;top:-4px;bottom:-4px;width:3px;background:var(--coral);border-radius:2px}
+.ivs .axis{display:flex;justify-content:space-between;font:11px "JetBrains Mono",monospace;color:var(--mute);margin-left:calc(6.5em + 8px)}
+.txt{font-size:15px}
+/* 标记颜色 */
+.cur{--mk:var(--sun)}.ok{--mk:var(--good)}.bad{--mk:var(--coral)}.done{--mk:var(--sky)}.sel{--mk:#a78bfa}
+.arr .cur .v,.arr .ok .v,.arr .bad .v,.arr .done .v,.arr .sel .v,.grid td>div.cur,.grid td>div.ok,.grid td>div.bad,.grid td>div.done,.grid td>div.sel,.lst span.cur,.lst span.ok,.lst span.bad,.lst span.done,.lst span.sel{background:var(--mk);border-color:var(--mk);color:#14142b}
+.arr .done .v,.grid td>div.done,.lst span.done,.ivs .b.done{color:#fff}
+.arr .hi .v,.grid td>div.hi,.lst span.hi{border-color:var(--coral);box-shadow:0 0 0 3px color-mix(in srgb,var(--coral) 35%,transparent)}
+.arr .dim,.grid td>div.dim,.lst span.dim{opacity:.4}
+.ivs .b.ok{background:var(--good)}.ivs .b.bad{background:var(--coral)}.ivs .b.cur{background:var(--sun);color:#14142b}.ivs .b.dim{opacity:.35}.ivs .b.sel{background:#a78bfa}
+.scenes{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.scenes button{background:rgba(255,255,255,.16);color:#fff}
+.scenes button[aria-pressed=true]{background:#fff;color:#14142b}
+.fnname{font:600 12px "JetBrains Mono",monospace;color:var(--mute);margin:-4px 0 6px}
+.extra{max-width:900px}
+.codep pre{position:relative}
+.und{background:var(--bg);color:var(--ink);border-radius:22px;padding:18px 20px;margin:16px 0 18px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.und h2{margin:0 0 8px;font-size:22px}.und h3{margin:16px 0 8px;font-size:17px}
+.und p,.und li{color:var(--ink);font-size:15.5px;line-height:1.7}.und p{margin:4px 0}
+.und .io{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:12px;align-items:center;margin:8px 0}
+.und .io .side{background:var(--card);border-radius:14px;padding:10px 12px;min-width:0}
+.und .io .side h4{margin:0 0 6px;font-size:13px;color:var(--mute);letter-spacing:.04em}
+.und .io .arrow{font-size:28px;font-weight:700;color:var(--sky)}
+.und .io .lab{font-size:12.5px;color:var(--mute);margin:6px 0 2px}
+.und .why{background:color-mix(in srgb,var(--sun) 22%,transparent);border-radius:12px;padding:8px 12px;margin:6px 0 4px}
+.und table.rules{width:100%;border-collapse:collapse;font-size:14.5px}.und table.rules td{border-top:1px solid var(--line);padding:7px 6px;vertical-align:top}
+.und table.rules td:first-child{width:46%;font-weight:600}
+@media(max-width:640px){.und .io{grid-template-columns:minmax(0,1fr)}.und .io .arrow{transform:rotate(90deg);justify-self:center}.und table.rules td{display:block;width:auto!important}}
+.codep .card{background:var(--bg);color:var(--ink);border-radius:12px;padding:12px 14px;font-size:14px;line-height:1.7;max-height:430px;overflow:auto}
+.codep .card p{margin:4px 0;color:var(--ink)}
+.und b,.codep .card b{color:var(--ink);background:color-mix(in srgb,var(--sun) 45%,transparent);padding:0 3px;border-radius:4px}
+td code{overflow-wrap:anywhere;word-break:break-all}
+.kv tr.sel td{background:color-mix(in srgb,#a78bfa 30%,transparent)}
+.kv tr.done td{background:color-mix(in srgb,var(--sky) 25%,transparent)}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<section class="band hero" id="top">
+<div class="wrap">
+<h1 id="h1">第 27 题 · 最长重复子串</h1>
+<p id="lead"></p>
+<div class="und" id="und" hidden></div>
+<nav class="scroll" id="nav"></nav>
+<div class="scenes" id="scenes"></div>
+<div class="stage" id="stage">
+  <div class="views" id="views"></div>
+  <div class="panel codep">
+    <h3 id="codeT">正在执行哪一行</h3>
+    <div class="fnname" id="fn"></div>
+    <pre id="code"></pre>
+    <div class="card" id="card" hidden></div>
+  </div>
+  <div class="say">
+    <svg width="74" height="84" viewBox="0 0 74 84" aria-hidden="true">
+      <ellipse cx="37" cy="80" rx="22" ry="4" fill="rgba(0,0,0,.18)"/>
+      <path d="M14 70 Q37 46 60 70 Z" fill="#ff4f6d"/>
+      <circle cx="37" cy="36" r="24" fill="#ffe1cf"/>
+      <path d="M13 34 Q14 10 37 9 Q61 10 61 34 Q52 22 37 24 Q22 22 13 34Z" fill="#2a2350"/>
+      <path d="M24 8 L30 0 L37 7 L44 0 L50 8 Z" fill="#ffc93c"/>
+      <circle cx="28" cy="38" r="4.5" fill="#2a2350"/><circle cx="46" cy="38" r="4.5" fill="#2a2350"/>
+      <circle cx="29.5" cy="36.5" r="1.6" fill="#fff"/><circle cx="47.5" cy="36.5" r="1.6" fill="#fff"/>
+      <ellipse cx="22" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/><ellipse cx="52" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/>
+      <path d="M32 48 Q37 52 42 48" stroke="#2a2350" stroke-width="2" fill="none" stroke-linecap="round"/>
+    </svg>
+    <div class="bubble" id="say">点「下一步」开始。</div>
+  </div>
+  <div class="ctl">
+    <button id="prev">上一步</button>
+    <button id="next" class="main">下一步</button>
+    <button id="play">自动播放</button>
+    <select id="speed" aria-label="播放速度"><option value="1700">慢</option><option value="1050" selected>中</option><option value="550">快</option></select>
+    <button id="reset">重来</button>
+    <div class="prog" aria-hidden="true"><i id="bar"></i></div>
+    <div class="stats" id="stats"></div>
+  </div>
+</div>
+</div>
+</section>
+
+<section class="band" id="why">
+<div class="wrap">
+<h2 id="whyT"></h2>
+<div id="whyI"></div>
+<div class="two" id="whyB"></div>
+</div>
+</section>
+
+<section class="band" id="scale">
+<div class="wrap">
+<h2 id="scT"></h2>
+<div id="scI"></div>
+<div id="scS"></div>
+<div id="scB"></div>
+<p class="note" id="scN"></p>
+</div>
+</section>
+
+<section class="band" id="ops" style="background:var(--skyp)">
+<div class="wrap">
+<h2 id="opT"></h2>
+<div id="opI"></div>
+<table class="stack"><thead id="opH"></thead><tbody id="opR"></tbody></table>
+</div>
+</section>
+
+<section class="band" id="cmp">
+<div class="wrap">
+<h2>各解法的优势和劣势</h2>
+<p>下表直接取自题解文件里的「解法对比」注释，和代码同一处维护。</p>
+<table class="stack">
+<thead><tr><th>做法</th><th>时间</th><th>空间</th><th>优势</th><th>劣势</th><th>什么时候选</th></tr></thead>
+<tbody id="cmpR"></tbody>
+</table>
+<p class="note" id="cmpN"></p>
+</div>
+</section>
+
+<div id="extra"></div>
+
+<section class="band" id="uml" style="background:var(--card)">
+<div class="wrap">
+<h2>UML 与流程图</h2>
+<div class="two" id="umlB"></div>
+</div>
+</section>
+
+<section class="band full" id="code-all">
+<div class="wrap">
+<h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
+<div class="copyrow"><button class="copy" id="copy">复制代码</button><button class="copy" id="copymd">复制 Markdown</button></div>
+<pre id="full"></pre>
+</div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<script>
+{
+/* 12-14 用户要求「我要高亮的」：Python 语法高亮。整段源码一次切 token（三引号字符串可跨行），再按行拆，
+   这样逐行渲染的代码框和完整代码共用同一套。返回每行一段 HTML。🔴 所在行整行加红底。 */
+function pyHL(src) {
+  const KW = 'False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case';
+  const BI = 'abs all any bool dict enumerate filter float frozenset getattr hasattr heapq int isinstance len list map max min next object print range repr reversed round self set sorted str sum super tuple type zip deque defaultdict Counter bisect_left bisect_right heappush heappop heapify heappushpop heapreplace cls';
+  const kw = new Set(KW.split(' ')), bi = new Set(BI.split(' '));
+  const re = /(#[^\n]*)|([rRbBuUfF]{0,2}(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'))|(@[\w.]+)|\b(\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)\b|([A-Za-z_]\w*)/g;
+  const out = []; let last = 0, m, prevWord = '';
+  const push = (cls, t) => out.push([cls, t]);
+  while ((m = re.exec(src))) {
+    if (m.index > last) push('', src.slice(last, m.index));
+    if (m[1]) push('cm', m[1]);
+    else if (m[2]) push('st', m[2]);
+    else if (m[3]) push('dc', m[3]);
+    else if (m[4]) push('nu', m[4]);
+    else {
+      const w = m[5];
+      if (prevWord === 'def' || prevWord === 'class') push('fn', w);
+      else if (kw.has(w)) push('kw', w);
+      else if (bi.has(w)) push('bi', w);
+      else if (src[re.lastIndex] === '(') push('ca', w);
+      else push('', w);
+      prevWord = w;
+      last = re.lastIndex; continue;
+    }
+    prevWord = '';
+    last = re.lastIndex;
+  }
+  if (last < src.length) push('', src.slice(last));
+  const e = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const lines = [''];
+  for (const [cls, t] of out) {
+    t.split('\n').forEach((piece, i) => {
+      if (i > 0) lines.push('');
+      if (piece) lines[lines.length - 1] += cls ? '<span class="' + cls + '">' + e(piece) + '</span>' : e(piece);
+    });
+  }
+  return lines;
+}
+
+const D = {"sol": "p_lds", "title": "第 27 题 · 最长重复子串", "search": "一个讲解 Longest Duplicate Substring（LC 1044）的交互动画页：先用红蓝边界二分长度（left = -1 哨兵、right = N、while left + 1 != right），每轮用双模滚动哈希 O(N) 判断「长度 L 有没有出现两次的子串」，窗口和 seen 集合一步步画出来。对比暴力 O(N³)、逐个长度试、二分加双哈希、原串验证、后缀数组、后缀自动机，有规模滑块、操作代价表、UML 和完整代码。", "lead": "骨架一句话：<b>二分答案长度 + 定长判定用滚动哈希<\/b>。「长度 L 行不行」随 L 单调（蓝区可行、红区不可行），所以求最长变成找红蓝边界；判定时窗口每右移一格 O(1) 更新指纹。下面的动画跑的是 Codex 写的真实代码，每一步都是执行时记录下来的。", "scenes": [{"name": "读题：手算样例 1", "kind": "read", "intro": "先不看代码，像人一样把样例 1 按长度一层层手算一遍。点「下一步」开始。", "panels": [{"id": "text", "type": "array", "title": "text = \"banana\"（绿 = 第一次出现，紫 = 第二次出现，黄 = 两次共用的字）", "wide": true}, {"id": "lens", "type": "array", "title": "每个长度有没有重复（绿 = 有，红 = 没有，黄 = 正在试）", "wide": true}, {"id": "wins", "type": "kv", "title": "这个长度的所有窗口", "wide": true, "note": "绿 = 重复出现的那段，红 = 这个长度一个重复都没有。"}], "frames": [{"line": 0, "say": "先看题目给了什么：一个字符串 <b>\"banana\"<\/b>，6 个字。要找一段<b>连续<\/b>的字，它在串里出现<b>至少两次<\/b>，而且要<b>最长<\/b>的那段。", "stats": {"N": 6}, "views": {"text": {"type": "array", "items": ["b", "a", "n", "a", "n", "a"], "hi": [], "marks": {}, "ptrs": {}}, "lens": {"type": "array", "items": ["1", "2", "3", "4", "5", "6"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["长度", "长度", "长度", "长度", "长度", "长度"]}, "wins": {"type": "kv", "rows": [["—", "还没开始试", ""]], "hi": [], "marks": {}, "cols": ["起点", "子串", "出现几次"]}}}, {"line": 0, "say": "从短的开始试。长度 1：b、a、n、a、n、a。<b>a<\/b> 出现了 3 次（起点 1、3、5），n 也出现 2 次 -> 长度 1 有重复（绿）。", "stats": {"试的长度": 1, "结果": "有"}, "views": {"text": {"type": "array", "items": ["b", "a", "n", "a", "n", "a"], "hi": [], "marks": {"1": "ok", "3": "sel"}, "ptrs": {}}, "wins": {"type": "kv", "rows": [["起点 0", "b", "出现 1 次"], ["起点 1", "a", "出现 3 次（重复）"], ["起点 2", "n", "出现 2 次（重复）"], ["起点 3", "a", "出现 3 次（重复）"], ["起点 4", "n", "出现 2 次（重复）"], ["起点 5", "a", "出现 3 次（重复）"]], "hi": [], "marks": {"0": "dim", "1": "ok", "2": "dim", "3": "ok", "4": "dim", "5": "ok"}, "cols": ["起点", "长度 1 的子串", "出现几次"]}, "lens": {"type": "array", "items": ["1", "2", "3", "4", "5", "6"], "hi": [], "marks": {"0": "cur"}, "ptrs": {}, "labels": ["长度", "长度", "长度", "长度", "长度", "长度"]}}}, {"line": 0, "say": "长度 2：ba、an、na、an、na。<b>an<\/b> 在起点 1 和 3 各出现一次 -> 长度 2 有重复。", "stats": {"试的长度": 2, "结果": "有"}, "views": {"text": {"type": "array", "items": ["b", "a", "n", "a", "n", "a"], "hi": [], "marks": {"1": "ok", "2": "ok", "3": "sel", "4": "sel"}, "ptrs": {}}, "wins": {"type": "kv", "rows": [["起点 0", "ba", "出现 1 次"], ["起点 1", "an", "出现 2 次（重复）"], ["起点 2", "na", "出现 2 次（重复）"], ["起点 3", "an", "出现 2 次（重复）"], ["起点 4", "na", "出现 2 次（重复）"]], "hi": [], "marks": {"0": "dim", "1": "ok", "2": "dim", "3": "ok", "4": "dim"}, "cols": ["起点", "长度 2 的子串", "出现几次"]}, "lens": {"type": "array", "items": ["1", "2", "3", "4", "5", "6"], "hi": [], "marks": {"0": "ok", "1": "cur"}, "ptrs": {}, "labels": ["长度", "长度", "长度", "长度", "长度", "长度"]}}}, {"line": 0, "say": "长度 3：ban、ana、nan、ana。<b>ana<\/b> 在起点 1 和起点 3 各出现一次 -> 长度 3 有重复。", "stats": {"试的长度": 3, "结果": "有"}, "views": {"text": {"type": "array", "items": ["b", "a", "n", "a", "n", "a"], "hi": [], "marks": {"1": "ok", "2": "ok", "3": "cur", "4": "sel", "5": "sel"}, "ptrs": {}}, "wins": {"type": "kv", "rows": [["起点 0", "ban", "出现 1 次"], ["起点 1", "ana", "出现 2 次（重复）"], ["起点 2", "nan", "出现 1 次"], ["起点 3", "ana", "出现 2 次（重复）"]], "hi": [], "marks": {"0": "dim", "1": "ok", "2": "dim", "3": "ok"}, "cols": ["起点", "长度 3 的子串", "出现几次"]}, "lens": {"type": "array", "items": ["1", "2", "3", "4", "5", "6"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "cur"}, "ptrs": {}, "labels": ["长度", "长度", "长度", "长度", "长度", "长度"]}}}, {"line": 0, "say": "注意下标 3 那个 a（黄）：两次 \"ana\" <b>共用<\/b>了它，两次出现叠在一起。题目说可以重叠，所以算数。要是当成不许重叠，\"banana\" 只能得 \"an\"，\"aaaa\" 只能得 \"aa\"——都是错的。", "stats": {"重叠": "可以"}, "views": {"text": {"type": "array", "items": ["b", "a", "n", "a", "n", "a"], "hi": [], "marks": {"1": "ok", "2": "ok", "3": "cur", "4": "sel", "5": "sel"}, "ptrs": {}}, "wins": {"type": "kv", "rows": [["起点 0", "ban", "出现 1 次"], ["起点 1", "ana", "出现 2 次（重复）"], ["起点 2", "nan", "出现 1 次"], ["起点 3", "ana", "出现 2 次（重复）"]], "hi": [], "marks": {"0": "dim", "1": "ok", "2": "dim", "3": "ok"}, "cols": ["起点", "长度 3 的子串", "出现几次"]}, "lens": {"type": "array", "items": ["1", "2", "3", "4", "5", "6"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "cur"}, "ptrs": {}, "labels": ["长度", "长度", "长度", "长度", "长度", "长度"]}}}, {"line": 0, "say": "长度 4：bana、anan、nana，三个<b>都不一样<\/b> -> 长度 4 没有重复（红）。", "stats": {"试的长度": 4, "结果": "没有"}, "views": {"text": {"type": "array", "items": ["b", "a", "n", "a", "n", "a"], "hi": [], "marks": {}, "ptrs": {}}, "wins": {"type": "kv", "rows": [["起点 0", "bana", "出现 1 次"], ["起点 1", "anan", "出现 1 次"], ["起点 2", "nana", "出现 1 次"]], "hi": [], "marks": {"0": "bad", "1": "bad", "2": "bad"}, "cols": ["起点", "长度 4 的子串", "出现几次"]}, "lens": {"type": "array", "items": ["1", "2", "3", "4", "5", "6"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "cur"}, "ptrs": {}, "labels": ["长度", "长度", "长度", "长度", "长度", "长度"]}}}, {"line": 0, "say": "长度 5 还用试吗？不用。假如长度 5 有一段出现两次，把两处都砍掉最后一个字，就是长度 4 出现两次——可长度 4 没有。所以 5、6 也一定没有。", "stats": {"5、6": "必然没有"}, "views": {"text": {"type": "array", "items": ["b", "a", "n", "a", "n", "a"], "hi": [], "marks": {}, "ptrs": {}}, "wins": {"type": "kv", "rows": [["起点 0", "banan", "出现 1 次"], ["起点 1", "anana", "出现 1 次"]], "hi": [], "marks": {"0": "bad", "1": "bad"}, "cols": ["起点", "长度 5 的子串", "出现几次"]}, "lens": {"type": "array", "items": ["1", "2", "3", "4", "5", "6"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "bad", "4": "bad", "5": "bad"}, "ptrs": {}, "labels": ["长度", "长度", "长度", "长度", "长度", "长度"]}}}, {"line": 0, "say": "长度 6 就是整个串，只有一个，不可能出现两次。所以「有重复」的长度是 1、2、3（一段前缀），之后全是「没有」。", "stats": {"有": "1..3", "没有": "4..6"}, "views": {"text": {"type": "array", "items": ["b", "a", "n", "a", "n", "a"], "hi": [], "marks": {}, "ptrs": {}}, "lens": {"type": "array", "items": ["1", "2", "3", "4", "5", "6"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "bad", "4": "bad", "5": "bad"}, "ptrs": {}, "labels": ["长度", "长度", "长度", "长度", "长度", "长度"]}, "wins": {"type": "kv", "rows": [["起点 0", "banana", "出现 1 次"]], "hi": [], "marks": {"0": "bad"}, "cols": ["起点", "长度 6 的子串", "出现几次"]}}}, {"line": 0, "say": "再看样例 2 \"abcd\"：长度 1 的 a、b、c、d 都只出现一次，连长度 1 都没有 -> 返回<b>空串 \"\"<\/b>（返回的是子串本身，不是长度）。", "stats": {"\"abcd\"": "\"\""}, "views": {"text": {"type": "array", "items": ["b", "a", "n", "a", "n", "a"], "hi": [], "marks": {}, "ptrs": {}}, "lens": {"type": "array", "items": ["1", "2", "3", "4", "5", "6"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "bad", "4": "bad", "5": "bad"}, "ptrs": {}, "labels": ["长度", "长度", "长度", "长度", "长度", "长度"]}, "wins": {"type": "kv", "rows": [["起点 0", "a", "出现 1 次"], ["起点 1", "b", "出现 1 次"], ["起点 2", "c", "出现 1 次"], ["起点 3", "d", "出现 1 次"]], "hi": [], "marks": {"0": "bad", "1": "bad", "2": "bad", "3": "bad"}, "cols": ["起点", "\"abcd\" 长度 1 的子串", "出现几次"]}}}, {"line": 0, "say": "答案 = 最长的「有」= 长度 3，子串 <b>\"ana\"<\/b>。手算的套路：<b>按长度问「有没有重复」，有/没有是一刀切开的<\/b>，所以不用一层层试，可以二分长度；每问一次，就把这个长度的所有窗口列出来判重。后面的动画看代码怎么用滚动哈希 O(N) 做完一次判重。", "stats": {"答案": "\"ana\""}, "views": {"text": {"type": "array", "items": ["b", "a", "n", "a", "n", "a"], "hi": [], "marks": {"1": "ok", "2": "ok", "3": "cur", "4": "sel", "5": "sel"}, "ptrs": {}}, "wins": {"type": "kv", "rows": [["起点 0", "ban", "出现 1 次"], ["起点 1", "ana", "出现 2 次（重复）"], ["起点 2", "nan", "出现 1 次"], ["起点 3", "ana", "出现 2 次（重复）"]], "hi": [], "marks": {"0": "dim", "1": "ok", "2": "dim", "3": "ok"}, "cols": ["起点", "长度 3 的子串", "出现几次"]}, "lens": {"type": "array", "items": ["1", "2", "3", "4", "5", "6"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "bad", "4": "bad", "5": "bad"}, "ptrs": {}, "labels": ["长度", "长度", "长度", "长度", "长度", "长度"]}}}]}, {"name": "主解：\"banana\"", "intro": "text = \"banana\"，N = 6，答案 \"ana\"。上面是长度 0..6 的红蓝染色，下面是这一轮的滑动窗口和 seen 集合。", "panels": [{"id": "lens", "type": "array", "title": "二分的对象：长度 L（left / right / mid）", "note": "蓝 = 可行（有重复），红 = 不可行，白 = 未确认，红框 = 本轮检查的 mid，绿 = 最终答案长度。−1 是蓝哨兵。"}, {"id": "text", "type": "array", "title": "text 上的滑动窗口", "note": "黄色 = 当前窗口，绿色 = 和它指纹相同的更早窗口，紫色 = 两次出现重叠的部分。"}, {"id": "seen", "type": "kv", "title": "seen：这一轮见过的指纹（hash_two 同理，此处数值相同）", "wide": true, "note": "窗口短时 26 进制值还小于模数，所以 hash_one = hash_two = 原值；长串时两个模数各自取模。"}], "frames": [{"line": 66, "say": "第 1 轮：left = -1、right = 6，mid = (-1 + 6) // 2 = <b>2<\/b>，问：长度 2 有没有出现两次的子串？ 为什么能二分长度：长度 L 有重复，两处各砍掉最后一个字符就是长度 L−1 的重复——可行性<b>单调<\/b>。蓝 = 可行，红 = 不可行；L = 0 永远蓝，L = N 永远红（整串只有一个），所以 left = −1 哨兵、right = N。", "stats": {"二分轮数": 1, "算过的窗口": 0, "left": -1, "right": 6}, "views": {"lens": {"type": "array", "items": ["哨兵", "0", "1", "2", "3", "4", "5", "6"], "hi": [3], "marks": {"0": "done", "7": "bad"}, "ptrs": {"left": 0, "right": 7, "mid": 3}, "labels": ["−1", "L=0", "L=1", "L=2", "L=3", "L=4", "L=5", "L=6"]}, "text": {"type": "array", "items": ["b", "a", "n", "a", "n", "a"], "hi": [], "marks": {}, "ptrs": {}}, "seen": {"type": "kv", "rows": [], "hi": [], "marks": {}, "cols": ["指纹 hash_one", "窗口", "起点"]}}}, {"line": 50, "say": "长度 2：窗口 [0, 1] = 「ba」把窗口当 26 进制数（a=0…z=25）：右移一格 = hash·26 + 新字符，再减去出窗字符 × 26^L（power_one 每轮只算一次），<b>O(1)<\/b> 得到新指纹；两个 10⁹ 级模数各算一份，(hash_one, hash_two) 才是指纹。。指纹 26 没见过，存进 seen。", "stats": {"二分轮数": 1, "算过的窗口": 1, "left": -1, "right": 6}, "views": {"lens": {"type": "array", "items": ["哨兵", "0", "1", "2", "3", "4", "5", "6"], "hi": [3], "marks": {"0": "done", "7": "bad"}, "ptrs": {"left": 0, "right": 7, "mid": 3}, "labels": ["−1", "L=0", "L=1", "L=2", "L=3", "L=4", "L=5", "L=6"]}, "text": {"type": "array", "items": ["b", "a", "n", "a", "n", "a"], "hi": [], "marks": {"0": "cur", "1": "cur"}, "ptrs": {"i": 1}}, "seen": {"type": "kv", "rows": [["26", "ba", "0"]], "hi": ["26"], "marks": {"26": "cur"}, "cols": ["指纹 hash_one", "窗口", "起点"]}}}, {"line": 50, "say": "窗口 [1, 2] = 「an」，指纹 13，没见过，存进 seen。", "stats": {"二分轮数": 1, "算过的窗口": 2, "left": -1, "right": 6}, "views": {"lens": {"type": "array", "items": ["哨兵", "0", "1", "2", "3", "4", "5", "6"], "hi": [3], "marks": {"0": "done", "7": "bad"}, "ptrs": {"left": 0, "right": 7, "mid": 3}, "labels": ["−1", "L=0", "L=1", "L=2", "L=3", "L=4", "L=5", "L=6"]}, "text": {"type": "array", "items": ["b", "a", "n", "a", "n", "a"], "hi": [], "marks": {"1": "cur", "2": "cur"}, "ptrs": {"i": 2}}, "seen": {"type": "kv", "rows": [["26", "ba", "0"], ["13", "an", "1"]], "hi": ["13"], "marks": {"13": "cur"}, "cols": ["指纹 hash_one", "窗口", "起点"]}}}, {"line": 50, "say": "窗口 [2, 3] = 「na」，指纹 338，没见过，存进 seen。", "stats": {"二分轮数": 1, "算过的窗口": 3, "left": -1, "right": 6}, "views": {"lens": {"type": "array", "items": ["哨兵", "0", "1", "2", "3", "4", "5", "6"], "hi": [3], "marks": {"0": "done", "7": "bad"}, "ptrs": {"left": 0, "right": 7, "mid": 3}, "labels": ["−1", "L=0", "L=1", "L=2", "L=3", "L=4", "L=5", "L=6"]}, "text": {"type": "array", "items": ["b", "a", "n", "a", "n", "a"], "hi": [], "marks": {"2": "cur", "3": "cur"}, "ptrs": {"i": 3}}, "seen": {"type": "kv", "rows": [["26", "ba", "0"], ["13", "an", "1"], ["338", "na", "2"]], "hi": ["338"], "marks": {"338": "cur"}, "cols": ["指纹 hash_one", "窗口", "起点"]}}}, {"line": 50, "say": "窗口 [3, 4] = 「an」，指纹 <b>13<\/b> 已经在 seen 里（起点 1 的「an」）→ 找到重复，返回起点 <b>3<\/b>。", "stats": {"二分轮数": 1, "算过的窗口": 4, "left": -1, "right": 6}, "views": {"lens": {"type": "array", "items": ["哨兵", "0", "1", "2", "3", "4", "5", "6"], "hi": [3], "marks": {"0": "done", "7": "bad"}, "ptrs": {"left": 0, "right": 7, "mid": 3}, "labels": ["−1", "L=0", "L=1", "L=2", "L=3", "L=4", "L=5", "L=6"]}, "text": {"type": "array", "items": ["b", "a", "n", "a", "n", "a"], "hi": [], "marks": {"1": "ok", "2": "ok", "3": "cur", "4": "cur"}, "ptrs": {"i": 4}}, "seen": {"type": "kv", "rows": [["26", "ba", "0"], ["13", "an", "1"], ["338", "na", "2"]], "hi": ["13"], "marks": {"13": "ok"}, "cols": ["指纹 hash_one", "窗口", "起点"]}}}, {"line": 67, "say": "长度 2 <b>可行<\/b>（起点 3：「an」）→ 蓝，left = 2，记下 answer_start = 3。答案只可能更长，往右找。", "stats": {"二分轮数": 1, "算过的窗口": 4, "left": 2, "right": 6}, "views": {"lens": {"type": "array", "items": ["哨兵", "0", "1", "2", "3", "4", "5", "6"], "hi": [3], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "7": "bad"}, "ptrs": {"left": 3, "right": 7, "mid": 3}, "labels": ["−1", "L=0", "L=1", "L=2", "L=3", "L=4", "L=5", "L=6"]}, "text": {"type": "array", "items": ["b", "a", "n", "a", "n", "a"], "hi": [], "marks": {"3": "cur", "4": "cur"}, "ptrs": {}}, "seen": {"type": "kv", "rows": [["26", "ba", "0"], ["13", "an", "1"], ["338", "na", "2"]], "hi": [], "marks": {}, "cols": ["指纹 hash_one", "窗口", "起点"]}}}, {"line": 66, "say": "第 2 轮：left = 2、right = 6，mid = (2 + 6) // 2 = <b>4<\/b>，问：长度 4 有没有出现两次的子串？", "stats": {"二分轮数": 2, "算过的窗口": 4, "left": 2, "right": 6}, "views": {"lens": {"type": "array", "items": ["哨兵", "0", "1", "2", "3", "4", "5", "6"], "hi": [5], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "7": "bad"}, "ptrs": {"left": 3, "right": 7, "mid": 5}, "labels": ["−1", "L=0", "L=1", "L=2", "L=3", "L=4", "L=5", "L=6"]}, "text": {"type": "array", "items": ["b", "a", "n", "a", "n", "a"], "hi": [], "marks": {}, "ptrs": {}}, "seen": {"type": "kv", "rows": [], "hi": [], "marks": {}, "cols": ["指纹 hash_one", "窗口", "起点"]}}}, {"line": 50, "say": "长度 4：窗口 [0, 3] = 「bana」，指纹 17914 没见过，存进 seen。", "stats": {"二分轮数": 2, "算过的窗口": 5, "left": 2, "right": 6}, "views": {"lens": {"type": "array", "items": ["哨兵", "0", "1", "2", "3", "4", "5", "6"], "hi": [5], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "7": "bad"}, "ptrs": {"left": 3, "right": 7, "mid": 5}, "labels": ["−1", "L=0", "L=1", "L=2", "L=3", "L=4", "L=5", "L=6"]}, "text": {"type": "array", "items": ["b", "a", "n", "a", "n", "a"], "hi": [], "marks": {"0": "cur", "1": "cur", "2": "cur", "3": "cur"}, "ptrs": {"i": 3}}, "seen": {"type": "kv", "rows": [["17914", "bana", "0"]], "hi": ["17914"], "marks": {"17914": "cur"}, "cols": ["指纹 hash_one", "窗口", "起点"]}}}, {"line": 50, "say": "窗口 [1, 4] = 「anan」，指纹 8801，没见过，存进 seen。", "stats": {"二分轮数": 2, "算过的窗口": 6, "left": 2, "right": 6}, "views": {"lens": {"type": "array", "items": ["哨兵", "0", "1", "2", "3", "4", "5", "6"], "hi": [5], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "7": "bad"}, "ptrs": {"left": 3, "right": 7, "mid": 5}, "labels": ["−1", "L=0", "L=1", "L=2", "L=3", "L=4", "L=5", "L=6"]}, "text": {"type": "array", "items": ["b", "a", "n", "a", "n", "a"], "hi": [], "marks": {"1": "cur", "2": "cur", "3": "cur", "4": "cur"}, "ptrs": {"i": 4}}, "seen": {"type": "kv", "rows": [["17914", "bana", "0"], ["8801", "anan", "1"]], "hi": ["8801"], "marks": {"8801": "cur"}, "cols": ["指纹 hash_one", "窗口", "起点"]}}}, {"line": 50, "say": "窗口 [2, 5] = 「nana」，指纹 228826，没见过，存进 seen。", "stats": {"二分轮数": 2, "算过的窗口": 7, "left": 2, "right": 6}, "views": {"lens": {"type": "array", "items": ["哨兵", "0", "1", "2", "3", "4", "5", "6"], "hi": [5], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "7": "bad"}, "ptrs": {"left": 3, "right": 7, "mid": 5}, "labels": ["−1", "L=0", "L=1", "L=2", "L=3", "L=4", "L=5", "L=6"]}, "text": {"type": "array", "items": ["b", "a", "n", "a", "n", "a"], "hi": [], "marks": {"2": "cur", "3": "cur", "4": "cur", "5": "cur"}, "ptrs": {"i": 5}}, "seen": {"type": "kv", "rows": [["17914", "bana", "0"], ["8801", "anan", "1"], ["228826", "nana", "2"]], "hi": ["228826"], "marks": {"228826": "cur"}, "cols": ["指纹 hash_one", "窗口", "起点"]}}}, {"line": 53, "say": "长度 4 的 3 个窗口指纹<b>两两不同<\/b>，没有重复，返回 −1。每个窗口 O(1) 算指纹 + 期望 O(1) 查 set，这一轮 O(N)。", "stats": {"二分轮数": 2, "算过的窗口": 7, "left": 2, "right": 6}, "views": {"lens": {"type": "array", "items": ["哨兵", "0", "1", "2", "3", "4", "5", "6"], "hi": [5], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "7": "bad"}, "ptrs": {"left": 3, "right": 7, "mid": 5}, "labels": ["−1", "L=0", "L=1", "L=2", "L=3", "L=4", "L=5", "L=6"]}, "text": {"type": "array", "items": ["b", "a", "n", "a", "n", "a"], "hi": [], "marks": {}, "ptrs": {}}, "seen": {"type": "kv", "rows": [["17914", "bana", "0"], ["8801", "anan", "1"], ["228826", "nana", "2"]], "hi": [], "marks": {}, "cols": ["指纹 hash_one", "窗口", "起点"]}}}, {"line": 67, "say": "长度 4 <b>不可行<\/b> → 红，right = 4。更长的也一定不行（单调），往左找。", "stats": {"二分轮数": 2, "算过的窗口": 7, "left": 2, "right": 4}, "views": {"lens": {"type": "array", "items": ["哨兵", "0", "1", "2", "3", "4", "5", "6"], "hi": [5], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "5": "bad", "6": "bad", "7": "bad"}, "ptrs": {"left": 3, "right": 5, "mid": 5}, "labels": ["−1", "L=0", "L=1", "L=2", "L=3", "L=4", "L=5", "L=6"]}, "text": {"type": "array", "items": ["b", "a", "n", "a", "n", "a"], "hi": [], "marks": {}, "ptrs": {}}, "seen": {"type": "kv", "rows": [["17914", "bana", "0"], ["8801", "anan", "1"], ["228826", "nana", "2"]], "hi": [], "marks": {}, "cols": ["指纹 hash_one", "窗口", "起点"]}}}, {"line": 66, "say": "第 3 轮：left = 2、right = 4，mid = (2 + 4) // 2 = <b>3<\/b>，问：长度 3 有没有出现两次的子串？", "stats": {"二分轮数": 3, "算过的窗口": 7, "left": 2, "right": 4}, "views": {"lens": {"type": "array", "items": ["哨兵", "0", "1", "2", "3", "4", "5", "6"], "hi": [4], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "5": "bad", "6": "bad", "7": "bad"}, "ptrs": {"left": 3, "right": 5, "mid": 4}, "labels": ["−1", "L=0", "L=1", "L=2", "L=3", "L=4", "L=5", "L=6"]}, "text": {"type": "array", "items": ["b", "a", "n", "a", "n", "a"], "hi": [], "marks": {}, "ptrs": {}}, "seen": {"type": "kv", "rows": [], "hi": [], "marks": {}, "cols": ["指纹 hash_one", "窗口", "起点"]}}}, {"line": 50, "say": "长度 3：窗口 [0, 2] = 「ban」，指纹 689 没见过，存进 seen。", "stats": {"二分轮数": 3, "算过的窗口": 8, "left": 2, "right": 4}, "views": {"lens": {"type": "array", "items": ["哨兵", "0", "1", "2", "3", "4", "5", "6"], "hi": [4], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "5": "bad", "6": "bad", "7": "bad"}, "ptrs": {"left": 3, "right": 5, "mid": 4}, "labels": ["−1", "L=0", "L=1", "L=2", "L=3", "L=4", "L=5", "L=6"]}, "text": {"type": "array", "items": ["b", "a", "n", "a", "n", "a"], "hi": [], "marks": {"0": "cur", "1": "cur", "2": "cur"}, "ptrs": {"i": 2}}, "seen": {"type": "kv", "rows": [["689", "ban", "0"]], "hi": ["689"], "marks": {"689": "cur"}, "cols": ["指纹 hash_one", "窗口", "起点"]}}}, {"line": 50, "say": "窗口 [1, 3] = 「ana」，指纹 338，没见过，存进 seen。", "stats": {"二分轮数": 3, "算过的窗口": 9, "left": 2, "right": 4}, "views": {"lens": {"type": "array", "items": ["哨兵", "0", "1", "2", "3", "4", "5", "6"], "hi": [4], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "5": "bad", "6": "bad", "7": "bad"}, "ptrs": {"left": 3, "right": 5, "mid": 4}, "labels": ["−1", "L=0", "L=1", "L=2", "L=3", "L=4", "L=5", "L=6"]}, "text": {"type": "array", "items": ["b", "a", "n", "a", "n", "a"], "hi": [], "marks": {"1": "cur", "2": "cur", "3": "cur"}, "ptrs": {"i": 3}}, "seen": {"type": "kv", "rows": [["689", "ban", "0"], ["338", "ana", "1"]], "hi": ["338"], "marks": {"338": "cur"}, "cols": ["指纹 hash_one", "窗口", "起点"]}}}, {"line": 50, "say": "窗口 [2, 4] = 「nan」，指纹 8801，没见过，存进 seen。", "stats": {"二分轮数": 3, "算过的窗口": 10, "left": 2, "right": 4}, "views": {"lens": {"type": "array", "items": ["哨兵", "0", "1", "2", "3", "4", "5", "6"], "hi": [4], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "5": "bad", "6": "bad", "7": "bad"}, "ptrs": {"left": 3, "right": 5, "mid": 4}, "labels": ["−1", "L=0", "L=1", "L=2", "L=3", "L=4", "L=5", "L=6"]}, "text": {"type": "array", "items": ["b", "a", "n", "a", "n", "a"], "hi": [], "marks": {"2": "cur", "3": "cur", "4": "cur"}, "ptrs": {"i": 4}}, "seen": {"type": "kv", "rows": [["689", "ban", "0"], ["338", "ana", "1"], ["8801", "nan", "2"]], "hi": ["8801"], "marks": {"8801": "cur"}, "cols": ["指纹 hash_one", "窗口", "起点"]}}}, {"line": 50, "say": "窗口 [3, 5] = 「ana」，指纹 <b>338<\/b> 已经在 seen 里（起点 1 的「ana」）→ 找到重复，返回起点 <b>3<\/b>。 两次出现<b>重叠<\/b>了，题目允许。", "stats": {"二分轮数": 3, "算过的窗口": 11, "left": 2, "right": 4}, "views": {"lens": {"type": "array", "items": ["哨兵", "0", "1", "2", "3", "4", "5", "6"], "hi": [4], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "5": "bad", "6": "bad", "7": "bad"}, "ptrs": {"left": 3, "right": 5, "mid": 4}, "labels": ["−1", "L=0", "L=1", "L=2", "L=3", "L=4", "L=5", "L=6"]}, "text": {"type": "array", "items": ["b", "a", "n", "a", "n", "a"], "hi": [], "marks": {"1": "ok", "2": "ok", "3": "sel", "4": "cur", "5": "cur"}, "ptrs": {"i": 5}}, "seen": {"type": "kv", "rows": [["689", "ban", "0"], ["338", "ana", "1"], ["8801", "nan", "2"]], "hi": ["338"], "marks": {"338": "ok"}, "cols": ["指纹 hash_one", "窗口", "起点"]}}}, {"line": 67, "say": "长度 3 <b>可行<\/b>（起点 3：「ana」）→ 蓝，left = 3，记下 answer_start = 3。left 和 right 已经挨上。", "stats": {"二分轮数": 3, "算过的窗口": 11, "left": 3, "right": 4}, "views": {"lens": {"type": "array", "items": ["哨兵", "0", "1", "2", "3", "4", "5", "6"], "hi": [4], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "bad", "6": "bad", "7": "bad"}, "ptrs": {"left": 4, "right": 5, "mid": 4}, "labels": ["−1", "L=0", "L=1", "L=2", "L=3", "L=4", "L=5", "L=6"]}, "text": {"type": "array", "items": ["b", "a", "n", "a", "n", "a"], "hi": [], "marks": {"3": "cur", "4": "cur", "5": "cur"}, "ptrs": {}}, "seen": {"type": "kv", "rows": [["689", "ban", "0"], ["338", "ana", "1"], ["8801", "nan", "2"]], "hi": [], "marks": {}, "cols": ["指纹 hash_one", "窗口", "起点"]}}}, {"line": 72, "say": "left + 1 == right，停：left = 3 是最后一个蓝，right = 4 是第一个红。返回 text[3:6] = <b>\"ana\"<\/b>。 一共 3 轮二分，每轮滚动扫一遍 O(N)：<b>期望 O(N log N)<\/b>；空间 O(N)（字符编码 + seen）。 两次「ana」起点 1 和 3，中间共用一个 a。", "stats": {"二分轮数": 3, "算过的窗口": 11, "left": 3, "right": 4}, "views": {"lens": {"type": "array", "items": ["哨兵", "0", "1", "2", "3", "4", "5", "6"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "ok", "5": "bad", "6": "bad", "7": "bad"}, "ptrs": {"left": 4, "right": 5}, "labels": ["−1", "L=0", "L=1", "L=2", "L=3", "L=4", "L=5", "L=6"]}, "text": {"type": "array", "items": ["b", "a", "n", "a", "n", "a"], "hi": [], "marks": {"3": "cur", "4": "cur", "5": "cur"}, "ptrs": {}}, "seen": {"type": "kv", "rows": [["689", "ban", "0"], ["338", "ana", "1"], ["8801", "nan", "2"]], "hi": [], "marks": {}, "cols": ["指纹 hash_one", "窗口", "起点"]}}}]}, {"name": "边界：\"abcd\" 没有重复", "intro": "text = \"abcd\"：所有长度都不可行，看 mid = 0 的特判和 max(left, 0)。", "panels": [{"id": "lens", "type": "array", "title": "二分的对象：长度 L", "note": "蓝 = 可行，红 = 不可行，红框 = mid。"}, {"id": "text", "type": "array", "title": "text 上的滑动窗口", "note": "黄色 = 当前窗口。"}, {"id": "seen", "type": "kv", "title": "seen", "wide": true}], "frames": [{"line": 66, "say": "第 1 轮：left = -1、right = 4，mid = (-1 + 4) // 2 = <b>1<\/b>，问：长度 1 有没有出现两次的子串？", "stats": {"二分轮数": 1, "算过的窗口": 0, "left": -1, "right": 4}, "views": {"lens": {"type": "array", "items": ["哨兵", "0", "1", "2", "3", "4"], "hi": [2], "marks": {"0": "done", "5": "bad"}, "ptrs": {"left": 0, "right": 5, "mid": 2}, "labels": ["−1", "L=0", "L=1", "L=2", "L=3", "L=4"]}, "text": {"type": "array", "items": ["a", "b", "c", "d"], "hi": [], "marks": {}, "ptrs": {}}, "seen": {"type": "kv", "rows": [], "hi": [], "marks": {}, "cols": ["指纹 hash_one", "窗口", "起点"]}}}, {"line": 50, "say": "长度 1：窗口 [0, 0] = 「a」，指纹 0 没见过，存进 seen。", "stats": {"二分轮数": 1, "算过的窗口": 1, "left": -1, "right": 4}, "views": {"lens": {"type": "array", "items": ["哨兵", "0", "1", "2", "3", "4"], "hi": [2], "marks": {"0": "done", "5": "bad"}, "ptrs": {"left": 0, "right": 5, "mid": 2}, "labels": ["−1", "L=0", "L=1", "L=2", "L=3", "L=4"]}, "text": {"type": "array", "items": ["a", "b", "c", "d"], "hi": [], "marks": {"0": "cur"}, "ptrs": {"i": 0}}, "seen": {"type": "kv", "rows": [["0", "a", "0"]], "hi": ["0"], "marks": {"0": "cur"}, "cols": ["指纹 hash_one", "窗口", "起点"]}}}, {"line": 50, "say": "窗口 [1, 1] = 「b」，指纹 1，没见过，存进 seen。", "stats": {"二分轮数": 1, "算过的窗口": 2, "left": -1, "right": 4}, "views": {"lens": {"type": "array", "items": ["哨兵", "0", "1", "2", "3", "4"], "hi": [2], "marks": {"0": "done", "5": "bad"}, "ptrs": {"left": 0, "right": 5, "mid": 2}, "labels": ["−1", "L=0", "L=1", "L=2", "L=3", "L=4"]}, "text": {"type": "array", "items": ["a", "b", "c", "d"], "hi": [], "marks": {"1": "cur"}, "ptrs": {"i": 1}}, "seen": {"type": "kv", "rows": [["0", "a", "0"], ["1", "b", "1"]], "hi": ["1"], "marks": {"1": "cur"}, "cols": ["指纹 hash_one", "窗口", "起点"]}}}, {"line": 50, "say": "窗口 [2, 2] = 「c」，指纹 2，没见过，存进 seen。", "stats": {"二分轮数": 1, "算过的窗口": 3, "left": -1, "right": 4}, "views": {"lens": {"type": "array", "items": ["哨兵", "0", "1", "2", "3", "4"], "hi": [2], "marks": {"0": "done", "5": "bad"}, "ptrs": {"left": 0, "right": 5, "mid": 2}, "labels": ["−1", "L=0", "L=1", "L=2", "L=3", "L=4"]}, "text": {"type": "array", "items": ["a", "b", "c", "d"], "hi": [], "marks": {"2": "cur"}, "ptrs": {"i": 2}}, "seen": {"type": "kv", "rows": [["0", "a", "0"], ["1", "b", "1"], ["2", "c", "2"]], "hi": ["2"], "marks": {"2": "cur"}, "cols": ["指纹 hash_one", "窗口", "起点"]}}}, {"line": 50, "say": "窗口 [3, 3] = 「d」，指纹 3，没见过，存进 seen。", "stats": {"二分轮数": 1, "算过的窗口": 4, "left": -1, "right": 4}, "views": {"lens": {"type": "array", "items": ["哨兵", "0", "1", "2", "3", "4"], "hi": [2], "marks": {"0": "done", "5": "bad"}, "ptrs": {"left": 0, "right": 5, "mid": 2}, "labels": ["−1", "L=0", "L=1", "L=2", "L=3", "L=4"]}, "text": {"type": "array", "items": ["a", "b", "c", "d"], "hi": [], "marks": {"3": "cur"}, "ptrs": {"i": 3}}, "seen": {"type": "kv", "rows": [["0", "a", "0"], ["1", "b", "1"], ["2", "c", "2"], ["3", "d", "3"]], "hi": ["3"], "marks": {"3": "cur"}, "cols": ["指纹 hash_one", "窗口", "起点"]}}}, {"line": 53, "say": "长度 1 的 4 个窗口指纹<b>两两不同<\/b>，没有重复，返回 −1。每个窗口 O(1) 算指纹 + 期望 O(1) 查 set，这一轮 O(N)。", "stats": {"二分轮数": 1, "算过的窗口": 4, "left": -1, "right": 4}, "views": {"lens": {"type": "array", "items": ["哨兵", "0", "1", "2", "3", "4"], "hi": [2], "marks": {"0": "done", "5": "bad"}, "ptrs": {"left": 0, "right": 5, "mid": 2}, "labels": ["−1", "L=0", "L=1", "L=2", "L=3", "L=4"]}, "text": {"type": "array", "items": ["a", "b", "c", "d"], "hi": [], "marks": {}, "ptrs": {}}, "seen": {"type": "kv", "rows": [["0", "a", "0"], ["1", "b", "1"], ["2", "c", "2"], ["3", "d", "3"]], "hi": [], "marks": {}, "cols": ["指纹 hash_one", "窗口", "起点"]}}}, {"line": 67, "say": "长度 1 <b>不可行<\/b> → 红，right = 1。更长的也一定不行（单调），往左找。", "stats": {"二分轮数": 1, "算过的窗口": 4, "left": -1, "right": 1}, "views": {"lens": {"type": "array", "items": ["哨兵", "0", "1", "2", "3", "4"], "hi": [2], "marks": {"0": "done", "2": "bad", "3": "bad", "4": "bad", "5": "bad"}, "ptrs": {"left": 0, "right": 2, "mid": 2}, "labels": ["−1", "L=0", "L=1", "L=2", "L=3", "L=4"]}, "text": {"type": "array", "items": ["a", "b", "c", "d"], "hi": [], "marks": {}, "ptrs": {}}, "seen": {"type": "kv", "rows": [["0", "a", "0"], ["1", "b", "1"], ["2", "c", "2"], ["3", "d", "3"]], "hi": [], "marks": {}, "cols": ["指纹 hash_one", "窗口", "起点"]}}}, {"line": 66, "say": "第 2 轮：left = -1、right = 1，mid = (-1 + 1) // 2 = <b>0<\/b>，问：长度 0 有没有出现两次的子串？ <b>mid = 0<\/b>：空串到处都是，永远可行，不用扫，直接当蓝，起点给 0。", "stats": {"二分轮数": 2, "算过的窗口": 4, "left": -1, "right": 1}, "views": {"lens": {"type": "array", "items": ["哨兵", "0", "1", "2", "3", "4"], "hi": [1], "marks": {"0": "done", "2": "bad", "3": "bad", "4": "bad", "5": "bad"}, "ptrs": {"left": 0, "right": 2, "mid": 1}, "labels": ["−1", "L=0", "L=1", "L=2", "L=3", "L=4"]}, "text": {"type": "array", "items": ["a", "b", "c", "d"], "hi": [], "marks": {}, "ptrs": {}}, "seen": {"type": "kv", "rows": [], "hi": [], "marks": {}, "cols": ["指纹 hash_one", "窗口", "起点"]}}}, {"line": 67, "say": "长度 0 <b>可行<\/b>（起点 0：「」）→ 蓝，left = 0，记下 answer_start = 0。left 和 right 已经挨上。", "stats": {"二分轮数": 2, "算过的窗口": 4, "left": 0, "right": 1}, "views": {"lens": {"type": "array", "items": ["哨兵", "0", "1", "2", "3", "4"], "hi": [1], "marks": {"0": "done", "1": "done", "2": "bad", "3": "bad", "4": "bad", "5": "bad"}, "ptrs": {"left": 1, "right": 2, "mid": 1}, "labels": ["−1", "L=0", "L=1", "L=2", "L=3", "L=4"]}, "text": {"type": "array", "items": ["a", "b", "c", "d"], "hi": [], "marks": {}, "ptrs": {}}, "seen": {"type": "kv", "rows": [], "hi": [], "marks": {}, "cols": ["指纹 hash_one", "窗口", "起点"]}}}, {"line": 72, "say": "left + 1 == right，停：left = 0 是最后一个蓝，right = 1 是第一个红。返回 text[0:0] = <b>\"\"<\/b>。 一共 2 轮二分，每轮滚动扫一遍 O(N)：<b>期望 O(N log N)<\/b>；空间 O(N)（字符编码 + seen）。", "stats": {"二分轮数": 2, "算过的窗口": 4, "left": 0, "right": 1}, "views": {"lens": {"type": "array", "items": ["哨兵", "0", "1", "2", "3", "4"], "hi": [], "marks": {"0": "done", "1": "ok", "2": "bad", "3": "bad", "4": "bad", "5": "bad"}, "ptrs": {"left": 1, "right": 2}, "labels": ["−1", "L=0", "L=1", "L=2", "L=3", "L=4"]}, "text": {"type": "array", "items": ["a", "b", "c", "d"], "hi": [], "marks": {}, "ptrs": {}}, "seen": {"type": "kv", "rows": [], "hi": [], "marks": {}, "cols": ["指纹 hash_one", "窗口", "起点"]}}}]}], "why": {"title": "为什么二分长度 + 滚动哈希，而不是直接找最长", "nav": "为什么二分 + 哈希", "intro": ["直接求「最长重复子串」很难；但<b>「长度 L 行不行」<\/b>很好判，而且行不行随 L 单调：长度 L 有重复，两处各砍掉末位就是 L−1 的重复。单调 + 两头已知（L = 0 一定行，L = N 一定不行）→ 二分找最后一个蓝。", "判定时最自然的写法是把每个窗口切出来放进 set，一个窗口 O(L)；滚动哈希把窗口当 26 进制数，右移一格只做一次乘加减，O(1)。"], "boxes": [{"win": true, "tag": "主解：红蓝二分 + 双模滚动哈希", "title": "log N 轮，每轮 O(N)", "items": ["不变量：left 永远在蓝区（可行），right 永远在红区（不可行）；初始 left = −1 哨兵、right = N。", "每轮 mid 判一次：蓝 left = mid 并记起点，红 right = mid；left + 1 == right 时 left 就是答案长度。", "滚动：hash = hash·26 + 新字符，再减出窗字符 × 26^L，每窗口 O(1)；set 查重期望 O(1)。", "两个 10⁹ 级模数：一对不同窗口同时撞的概率约 10⁻¹⁸，N = 30000 一轮误报约 4.5×10⁻¹⁰。", "总计期望 O(N log N)，空间 O(N)；N = 30000 约 15 轮。"]}, {"win": false, "tag": "最自然：暴力枚举两个起点", "title": "比最长公共前缀，O(N³)", "items": ["枚举起点 i &lt; j，逐字符比最长公共前缀，取最大。", "精确、O(1) 额外空间，适合对拍（sol 的穷举测试就是它）。", "notes 实跑：「a」×300 要 0.151 秒，N 放大 100 倍时间放大 10⁶ 倍，30000 跑不完。"]}, {"win": false, "tag": "不二分：L 从大到小逐个试", "title": "每个 L 都 O(N)，最坏试 N 次", "items": ["像 \"abcd…\" 这种全都不重复的串，要试遍所有长度：O(N²)。", "二分把 N 次降成 log N 次，这就是单调性的价值。"]}, {"win": false, "tag": "set 里直接存切片", "title": "不会误报，但每窗口 O(L)", "items": ["一轮 O(N·L) 时间、O(N·L) 内存，长度大时很慢。", "想要零误报更好的办法是 Follow-up 1：哈希撞上后再比原串，只在撞上时花 O(L)。"]}]}, "scale": {"title": "规模一变，谁先扛不住", "intro": ["滑块调字符串长度 N。条长是基本操作数（log 以 2 为底），每组按最大的那条画满。"], "params": [{"id": "N", "label": "字符串长度 N", "min": 1, "max": 6, "val": 4, "log": true}], "groups": [{"title": "时间：基本操作数", "unit": " 步", "rows": [["后缀自动机：N", "N", "g"], ["二分 + 滚动哈希：N·log N", "N*lg(N)", "g"], ["后缀数组 + LCP：N·log N", "N*lg(N)", ""], ["逐个长度试：N²", "N*N", "c"], ["二分 + 存切片：N²·log N / 2", "N*N*lg(N)/2", "c"], ["暴力两起点：N³", "N*N*N", "c"]]}, {"title": "额外空间", "unit": " 个", "rows": [["滚动哈希 / 后缀结构：N", "N", "g"], ["存切片：N²/2", "N*N/2", "c"], ["暴力：1", "1", "g"]]}], "note": "二分按 log₂N 轮、每轮扫 N 个窗口估算；存切片版按窗口平均长度 N/2 估。N = 30000 时主解约 45 万步（notes 实跑 0.084 秒），暴力约 2.7×10¹³ 步。"}, "ops": {"title": "每个操作到底花多少", "intro": ["外层是对长度的红蓝二分，内层是一轮定长判定；内层每个窗口都是常数次整数运算。"], "cols": ["操作", "代码", "做了什么", "代价", "动画里在哪"], "code_col": 1, "cost_col": 3, "rows": [["选一个长度", "mid = (left + right) // 2", "取未确认区间的中点", "O(1)，共 ⌈log₂(N+1)⌉ 轮", "上面红框"], ["算位权", "pow(base, length, modulus_one)", "出窗字符的位权 26^L", "O(log L) 快速幂，每轮一次", "每轮开头"], ["窗口右移", "hash_one = (hash_one * base + value) % ...", "整体左移一位、加入新字符", "O(1)", "黄色窗口往右走"], ["移出旧字符", "hash_one - values[i - length] * power_one", "减去出窗字符 × 26^L", "O(1)", "同上"], ["查重", "if fingerprint in seen", "指纹见过就是重复（可能误报）", "期望 O(1)", "seen 表绿色行"], ["染色", "left = mid / right = mid", "可行变蓝、不可行变红", "O(1)", "上面格子变色"], ["（Follow-up 1）原串验证", "text[start:start+length] == ...", "撞上后逐字符比，消除误报", "O(L)，只在撞上时", "无单独场景：本例不会撞"]]}, "cmp_note": "N 是字符串长度。面试先说「长度单调 → 二分」，再说「定长判定用滚动哈希 O(N)」，主动报出误报概率并给出原串验证的补救；面试官要确定性最坏界再提后缀数组 / 后缀自动机——这就是他想听的 trade-off。", "extra": [{"id": "proof", "title": "为什么答案一定对（不变量）", "nav": "为什么一定对", "html": "<ol><li><b>单调性<\/b>：ok(L) = 「存在长度 L、出现至少两次的子串」。若 ok(L)，两处出现各去掉最后一个字符，起点不变、仍不同，所以 ok(L−1)。ok(0) 恒真，ok(N) 恒假。<\/li><li><b>二分不变量<\/b>：left 始终蓝（ok 为真或哨兵 −1），right 始终红（ok 为假）。每轮只把 mid 染上真实颜色，仍成立；left + 1 == right 时 left 是最大可行长度。answer_start 只在判蓝时更新，所以它对应长度 left 的一个重复起点。<\/li><li><b>判定不漏<\/b>：两段相同子串的 26 进制值相同，取模后也相同，一定在 seen 里撞上。<\/li><li><b>判定可能误报<\/b>：不同子串可能两个模数同时撞上，概率约 10⁻¹⁸ 每对；面试里要主动说。Follow-up 1 撞上后比较原串，并且「撞了但不相等」的起点也保留在桶里，不会漏掉后面真正的重复。<\/li><li><b>边界<\/b>：mid = 0 直接当蓝（空串处处出现）；N = 0 时循环不进，left = −1，所以返回 max(left, 0) 长度的空串（场景 2）。<\/li><\/ol>"}, {"id": "bugs", "title": "易错现场", "nav": "易错现场", "html": "<table><tr><th>写错的地方<\/th><th>后果<\/th><\/tr><tr><td>两个模数都换成小的（notes 用 101 实跑）<\/td><td>\"abaaaccabcab\" 主解返回 \"aaacc\"（它只出现一次），验证版返回正确的 \"cab\"。<\/td><\/tr><tr><td>出窗字符位权写成 26^(L−1)<\/td><td>减法时机在乘 26 之后，此时出窗字符的位权已经是 26^L；写错会让同一子串在不同位置算出不同指纹，漏判。<\/td><\/tr><tr><td>返回时写 text[answer_start:answer_start + left]<\/td><td>N = 0 时 left = −1，切片变成 text[0:−1]；必须 max(left, 0)。<\/td><\/tr><tr><td>以为不能重叠<\/td><td>\"aaaa\" 的答案是 \"aaa\"（起点 0 和 1），不是 \"aa\"。<\/td><\/tr><tr><td>验证版撞了但不相等就不存起点<\/td><td>之后和它真正相等的窗口会漏判（sol 改动 4 专门处理）。<\/td><\/tr><\/table>"}], "uml": [{"title": "类图：函数和状态", "src": "classDiagram\n  class LdsModule {\n    +longest_dup_substring(text) str\n    +longest_dup_substring_verified(text) str\n    -_find_duplicate_start(values, length) int\n    -_find_duplicate_start_verified(text, values, length) int\n  }\n  class BinarySearchState {\n    +left int 蓝区末端\n    +right int 红区起点\n    +mid int\n    +answer_start int\n  }\n  class RollingWindow {\n    +hash_one int\n    +hash_two int\n    +power_one int\n    +seen set\n  }\n  LdsModule *-- BinarySearchState : 外层\n  LdsModule *-- RollingWindow : 每轮一个\n  BinarySearchState ..> RollingWindow : 问 长度 mid 可行吗"}, {"title": "主流程：红蓝二分", "src": "flowchart TD\n  A[left = -1, right = N] --> B{left + 1 != right?}\n  B -- 否 --> R[返回 text 从 answer_start 取 max left,0 个]\n  B -- 是 --> C[mid = left + right 整除 2]\n  C --> D{mid = 0?}\n  D -- 是 --> E[start = 0]\n  D -- 否 --> F[滚动哈希扫长度 mid 的窗口]\n  F --> G{有重复?}\n  E --> H[蓝: left = mid, 记起点]\n  G -- 是 --> H\n  G -- 否 --> I[红: right = mid]\n  H --> B\n  I --> B"}, {"title": "时序图：一轮定长判定", "src": "sequenceDiagram\n  participant B as 二分外层\n  participant F as _find_duplicate_start\n  participant S as seen\n  B->>F: 长度 mid\n  loop 每个字符 i\n    F->>F: hash 乘 26 加新字符\n    F->>F: 减出窗字符乘 26 的 L 次方\n    alt 窗口已满\n      F->>S: 指纹在吗\n      alt 在\n        F-->>B: 返回起点\n      else 不在\n        F->>S: 存入\n      end\n    end\n  end\n  F-->>B: -1"}], "understand": {"plain": ["给你一个字符串 <b>text<\/b>（小写字母，最长 30000）。", "找一段<b>连续<\/b>的子串，它在 text 里出现<b>至少两次<\/b>；两次出现<b>可以重叠<\/b>。", "要你求：<b>最长<\/b>的这种子串（返回子串本身，多个一样长的返回任意一个）；没有就返回空串 \"\"。"], "examples": [{"name": "样例 1", "input": {"text": {"type": "array", "items": ["b", "a", "n", "a", "n", "a"], "hi": [], "marks": {}, "ptrs": {}}}, "output": {"最长重复子串": {"type": "array", "items": ["a", "n", "a"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok"}, "ptrs": {}}}, "why": "\"ana\" 在起点 1 和 3 各出现一次（中间的 a 共用）；长度 4 的 bana、anan、nana 都只出现一次，所以答案是 <b>\"ana\"<\/b>。"}, {"name": "样例 2（没有重复）", "input": {"text": {"type": "array", "items": ["a", "b", "c", "d"], "hi": [], "marks": {}, "ptrs": {}}}, "output": {"最长重复子串": {"type": "array", "items": ["\"\""], "hi": [], "marks": {"0": "bad"}, "ptrs": {}}}, "why": "a、b、c、d 各出现一次，连长度 1 都没有重复，返回<b>空串<\/b>。"}], "rules": [{"rule": "两次出现可以重叠。", "eg": "\"aaaa\" -> \"aaa\"（起点 0 和 1）；当成不许重叠会得 \"aa\"。"}, {"rule": "要连续的子串，不是子序列。", "eg": "\"axbayb\" -> \"a\"；a…b 作为子序列出现两次，但 \"ab\" 没有连续出现。"}, {"rule": "返回子串本身，没有就返回空串。", "eg": "\"abcd\" -> \"\"。"}, {"rule": "多个最长的返回任意一个。", "eg": "\"abcabxdefde\" 的 \"ab\"、\"de\" 都长 2，sol 返回 \"ab\"。"}], "idea": {"signals": ["「最长」+「长度 L 有重复则 L − 1 也有」：可行性随长度单调 -> 二分长度。", "N 到 3e4：暴力 O(N³)、逐个长度试 O(N²) 都不行 -> 目标 O(N log N)。", "「同一长度的窗口有没有两个一样」：定长判重 -> set；但存子串本身每个 O(L) -> 滚动哈希把窗口变成 O(1) 的指纹。"], "derive": ["手算时我们按长度一层层问「有没有重复」：长度 3 有、长度 4 没有，答案就是 3。", "「有」是一段前缀、「没有」是后面的一段 -> 不用一层层问，二分找分界：left 停在最后一个「有」，right 停在第一个「没有」。", "每问一次就是列出长度 L 的所有窗口判重 -> 窗口右移一格只进一个字、出一个字，指纹 O(1) 更新，放进 seen 集合。", "指纹可能撞车 -> 双模数把概率压到极小；follow-up 1 撞上后再比原串，彻底消除。"], "why": ["<b>二分不会漏<\/b>：长度 L 有重复，两处各砍末位就是 L − 1 的重复，所以「有」是一段前缀，二分找到的最后一个「有」就是最大长度。", "<b>判定不会漏<\/b>：长度 L 的 N − L + 1 个窗口都算了指纹，两个窗口相同则指纹一定相同。", "<b>判定不多报<\/b>（follow-up 1）：指纹相同还要比原串；主解只靠双模数，误报概率极小但不是 0，面试时要说出来。"], "not": ["当成「两次不能重叠」：样例 1 会得 <b>\"an\"<\/b>，\"aaaa\" 会得 <b>\"aa\"<\/b>（都是实跑的不重叠暴力结果），正确是 \"ana\"、\"aaa\"。", "暴力枚举所有起点对比公共前缀：O(N³)，N = 3e4 时 30000³ ≈ 2.7×10^13 量级，跑不完。", "从长度 1 往上一个个试：要试 N 层，每层 O(N)，O(N²) 仍然太慢；二分只要 log N 层。"]}, "ask": ["两次出现可以重叠吗？（可以）", "多个最长答案返回哪个？（任意一个）", "字符集和长度？（小写字母，N 到 3e4）", "允许哈希极小概率出错吗？（要主动说，follow-up 1 消除）"], "card": "<p><b>题目<\/b>：在字符串里找出现至少两次的最长连续子串，两次可以重叠。<\/p><p><b>求<\/b>：返回这段子串；没有就返回 \"\"。<\/p><p><b>样例 1<\/b>：text = \"banana\" -> <b>\"ana\"<\/b>（起点 1 和 3）。<\/p><p>左边先像人一样手算一遍，不看代码。<\/p>"}, "code": "# ===== 题目理解 =====\n# 给定字符串 text，返回至少出现两次的最长子串；两次出现允许重叠。\n# 没有重复子串时返回空串，有多个最长答案时返回任意一个。\n# 假设：输入为小写英文字母，长度可达 30000；主解允许极小概率哈希冲突。\n# ===== 样例答案 =====\n# 输入 \"banana\" -> 输出 \"ana\"；输入 \"abcd\" -> 输出 \"\"。\n# 输入 \"aaaa\" -> 输出 \"aaa\"，两次出现可以重叠。\n# ===== 核心思路（分步骤）=====\n# 1. 长度 L 存在重复子串，则所有更短长度也存在，故可以二分长度。\n# 2. 固定长度后，用滚动哈希在 O(N) 时间计算所有窗口的双哈希。\n# 3. 相同哈希已出现时，记录当前窗口起点，说明该长度可行。\n# 4. 蓝区为可行长度，红区为不可行长度；收缩边界找到最大可行长度。\n# 5. 双哈希大幅降低碰撞概率，但不保证零碰撞；Follow-up 用原串比较消除。\n# ===== 代码结构 =====\n# - _find_duplicate_start(...)：检查固定长度，返回重复窗口起点或 -1。\n# - longest_dup_substring(text)：二分长度并返回最长重复子串；本题不需要建图。\n# - longest_dup_substring_verified(text)：命中哈希后比较原串，保证正确。\n# - main：初始化样例，执行断言和小规模暴力对拍。\n# ===== 复杂度 =====\n# N 表示字符串长度，L 表示窗口长度。\n# 主解时间期望 O(N log N)：二分 O(log N) 轮，每轮滚动扫描 O(N)。\n# 主解空间 O(N)：存字符编码和至多 N 个窗口哈希，N 是字符串长度。\n# 对比：暴力逐对起点比较最长公共前缀需 O(N^3)，主解用滚动哈希降至期望 O(N log N)。\n# ===== 解法对比 =====\n# - 暴力：时间 O(N^3)，空间 O(1)（不计返回值） | 优势：直观且精确 | 劣势：慢 | 适用：小输入对拍。\n# - 二分加双哈希：期望时间 O(N log N)，空间 O(N) | 优势：实现简洁 | 劣势：可能碰撞 | 适用：允许概率误差。\n# - 哈希加原串验证：通常时间 O(N log N)，空间 O(N) | 优势：精确 | 劣势：碰撞时退化 | 适用：必须保证正确。\n# - 后缀数组：时间 O(N log N)，空间 O(N) | 优势：精确且有最坏界 | 劣势：实现较长 | 适用：要求确定性性能。\n# - 后缀自动机：时间 O(N)，空间 O(N) | 优势：线性且精确 | 劣势：状态维护复杂 | 适用：熟悉字符串自动机。\n\n\ndef _find_duplicate_start(values, length):\n    \"\"\"输入字符编码 values 和窗口长度 length，返回重复起点或 -1。\"\"\"\n    base = 26  # 进制 base，每个小写字母对应一位\n    modulus_one = 1_000_000_007  # 第一模数 first modulus\n    modulus_two = 1_000_000_009  # 第二模数 second modulus\n    power_one = pow(base, length, modulus_one)  # 移出位权 outgoing power\n    power_two = pow(base, length, modulus_two)\n    hash_one = 0  # 第一窗口哈希 first rolling hash\n    hash_two = 0  # 第二窗口哈希 second rolling hash\n    seen = set()  # 已见双哈希 seen hash pairs\n    for i, value in enumerate(values):\n        hash_one = (hash_one * base + value) % modulus_one\n        hash_two = (hash_two * base + value) % modulus_two\n        if i >= length:\n            hash_one = (hash_one - values[i - length] * power_one) % modulus_one\n            hash_two = (hash_two - values[i - length] * power_two) % modulus_two\n        if i >= length - 1:\n            fingerprint = (hash_one, hash_two)  # 窗口指纹 window fingerprint\n            if fingerprint in seen:\n                return i - length + 1\n            seen.add(fingerprint)\n    return -1\n\n\n# 🔴 改动6：入参使用完整名称 text，保留函数名、参数顺序和返回值格式。\ndef longest_dup_substring(text: str) -> str:\n    \"\"\"二分长度加滚动哈希，输入字符串 text，返回任意最长重复子串。\"\"\"\n    size = len(text)  # 字符串长度 string size\n    values = [ord(character) - ord('a') for character in text]  # 字符编码 values\n    left = -1  # 蓝区右边界 blue boundary：可行长度，-1 为虚拟哨兵\n    right = size  # 红区左边界 red boundary：不可行长度，N 不可能重复\n    answer_start = 0  # 答案起点 answer start\n    while left + 1 != right:\n        mid = (left + right) // 2  # 当前检查长度 candidate length\n        start = 0 if mid == 0 else _find_duplicate_start(values, mid)\n        if start != -1:\n            left = mid\n            answer_start = start\n        else:\n            right = mid\n    return text[answer_start:answer_start + max(left, 0)]\n\n\n# ===== Follow-up 1：彻底避免哈希冲突 =====\n# 复杂度：单次检查通常时间 O(N)，最坏 O(N^2 L)，因为可能逐对比较长为 L 的窗口。\n# 空间 O(N)：哈希桶共保存 O(N) 个起点，比较时临时切片占 O(L)。\ndef _find_duplicate_start_verified(text, values, length):\n    \"\"\"检查固定长度；哈希相同后逐一比较原串，避免误判和漏判。\"\"\"\n    base = 26  # 进制 base\n    modulus_one = 1_000_000_007  # 第一模数 first modulus\n    modulus_two = 1_000_000_009  # 第二模数 second modulus\n    power_one = pow(base, length, modulus_one)  # 移出位权 outgoing power\n    power_two = pow(base, length, modulus_two)\n    hash_one = 0  # 第一滚动哈希 first rolling hash\n    hash_two = 0  # 第二滚动哈希 second rolling hash\n    # 🔴 改动1：集合改为哈希到起点列表的映射，保留所有碰撞候选。\n    seen = {}  # 哈希到起点列表 hash to start positions\n    for i, value in enumerate(values):\n        hash_one = (hash_one * base + value) % modulus_one\n        hash_two = (hash_two * base + value) % modulus_two\n        if i >= length:\n            hash_one = (hash_one - values[i - length] * power_one) % modulus_one\n            hash_two = (hash_two - values[i - length] * power_two) % modulus_two\n        if i >= length - 1:\n            fingerprint = (hash_one, hash_two)  # 窗口指纹 window fingerprint\n            # 🔴 改动2：保存当前起点，供原串验证和后续窗口匹配。\n            start = i - length + 1  # 当前窗口起点 current window start\n            # 🔴 改动3：逐个验证同哈希候选，仅完全相等才算重复。\n            for previous_start in seen.get(fingerprint, []):\n                if text[start:start + length] == text[previous_start:previous_start + length]:\n                    return start\n            # 🔴 改动4：碰撞但不相等也要保留起点，避免漏掉之后的真重复。\n            seen.setdefault(fingerprint, []).append(start)\n    return -1\n\n\n# 复杂度：整体通常时间 O(N log N)，碰撞少时每轮扫描和一次验证均为 O(N)。\n# 最坏时间上界 O(N^3 log N)：每轮最多 O(N^2) 次长度 O(N) 的原串比较。\n# 空间 O(N)：字符编码、起点哈希桶及临时切片均为线性规模。\ndef longest_dup_substring_verified(text: str) -> str:\n    \"\"\"输入字符串 text，返回经过原串验证的最长重复子串。\"\"\"\n    size = len(text)  # 字符串长度 string size\n    values = [ord(character) - ord('a') for character in text]  # 字符编码 values\n    left = -1  # 蓝区：可行长度 feasible lengths\n    right = size  # 红区：不可行长度 infeasible lengths\n    answer_start = 0  # 答案起点 answer start\n    while left + 1 != right:\n        mid = (left + right) // 2  # 当前检查长度 candidate length\n        # 🔴 改动5：调用原串验证版本，消除哈希碰撞造成的错误。\n        start = 0 if mid == 0 else _find_duplicate_start_verified(text, values, mid)\n        if start != -1:\n            left = mid\n            answer_start = start\n        else:\n            right = mid\n    return text[answer_start:answer_start + max(left, 0)]\n\n\n# ===== Follow-up 2：后缀数组 / 后缀自动机（只讲思路）=====\n# 复杂度：后缀数组时间 O(N log N)，因为倍增 O(log N) 轮，每轮计数排序 O(N)。\n# 空间 O(N)：保存后缀次序、排名和 LCP 数组。\n# 复杂度：后缀自动机时间 O(N)，因为线性构建后按长度计数排序并传播计数。\n# 空间 O(N)：固定字母表下只有 O(N) 个状态和转移。\n# 后缀数组：按字典序排列所有后缀，最长重复子串长度是相邻后缀 LCP 的最大值。\n# 倍增配合计数排序构建后缀数组 O(N log N)，Kasai 构建 LCP O(N)。\n# 直接用比较排序做每轮倍增通常为 O(N log^2 N)，不要混淆复杂度。\n# 后缀自动机：每个新字符的非克隆状态计数为 1，克隆状态计数为 0。\n# 按状态最大长度降序沿 suffix link 累加出现次数；取次数至少 2 的最长状态。\n# 用状态的末尾位置还原答案；固定字母表下时间、空间均为 O(N)。\n# ===== 常见追问：字符串放不进内存 =====\n# 复杂度：时间 O(Sort(N) log N)，Sort(N) 为一次外排序代价，二分需 O(log N) 轮。\n# 内存空间 O(B)，磁盘空间 O(N)：B 为排序和流式哈希的缓冲大小，磁盘保存窗口记录。\n# 此界适用于概率哈希版；精确验证还需计入读取、比较原窗口的成本。\n# 固定 L，流式计算窗口哈希，将哈希和起点写磁盘，外排序后检查相邻相同值。\n# 二分每轮重做，共 O(log N) 次外排序；精确验证需要从外存读取原窗口。\n# ===== 常见追问：多线程 =====\n# 复杂度：P 为线程数；理想均衡分片的检查时间 O(N/P)，总工作量 O(N log N)。\n# 二分理想墙钟时间 O((N/P) log N)，另加分发同步成本；倾斜分片可退化至 O(N log N)。\n# 总空间 O(N)：所有线程的本地哈希集合合计最多保存 N 个窗口指纹。\n# 每轮把窗口按哈希值分片，同一哈希必须送到同一线程，才能发现跨区重复。\n# 各线程维护本地集合；按位置分片时须合并哈希集合且处理窗口边界。\n# 也可并行检查多个长度，待结果返回后根据单调性更新可行和不可行边界。\n\n\nif __name__ == '__main__':\n    # 初始化输入 init input\n    sample = 'banana'  # 样例字符串 sample string\n    # 测试用例 test cases：空串、单字符、无重复、重叠、多个最优答案。\n    for solve in (longest_dup_substring, longest_dup_substring_verified):\n        assert solve(sample) == 'ana'\n        assert solve('') == ''\n        assert solve('a') == ''\n        assert solve('abcd') == ''\n        assert solve('aaaa') == 'aaa'\n        assert solve('abab') == 'ab'\n        assert solve('abcabxdefde') in ('ab', 'de')\n\n    # 穷举小字符串，与暴力最优长度对拍 exhaustive brute-force comparison。\n    from itertools import product\n\n    for size in range(8):\n        for characters in product('ab', repeat=size):\n            text = ''.join(characters)  # 测试字符串 test string\n            best_length = 0  # 暴力最优长度 brute-force optimal length\n            for i in range(size):\n                for j in range(i + 1, size):\n                    length = 0  # 公共前缀长度 common prefix length\n                    while j + length < size and text[i + length] == text[j + length]:\n                        length += 1\n                    best_length = max(best_length, length)\n            for solve in (longest_dup_substring, longest_dup_substring_verified):\n                answer = solve(text)  # 实际答案 actual answer\n                assert len(answer) == best_length\n                if answer:\n                    first_start = text.find(answer)  # 首次出现 first occurrence\n                    assert text.find(answer, first_start + 1) != -1\n    print('ok')\n"};
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const SRC = D.code, LINES = SRC.split('\n');
+const HLL = pyHL(SRC);
+const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { RED.add(i); if (/^\s*#/.test(l) && i + 1 < LINES.length && LINES[i + 1].trim()) RED.add(i + 1); } });
+
+/* ---------- 静态部分 ---------- */
+$('lead').innerHTML = D.lead;
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+$('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
+$('whyT').textContent = D.why.title;
+$('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('whyB').innerHTML = D.why.boxes.map(b => '<div class="box ' + (b.win ? 'win' : 'lose') + '"><span class="tag">' + esc(b.tag) + '</span><h3>' + b.title + '</h3><ol>' + b.items.map(x => '<li>' + x + '</li>').join('') + '</ol></div>').join('');
+
+/* 规模滑块：rows 的 expr 是参数的 JS 表达式 */
+const S = D.scale;
+$('scT').textContent = S.title;
+$('scI').innerHTML = (S.intro || []).map(p => '<p>' + p + '</p>').join('');
+const fmt = n => n >= 1e12 ? (n / 1e12).toFixed(1) + ' 万亿' : n >= 1e8 ? (n / 1e8).toFixed(1) + ' 亿' : n >= 1e4 ? (n / 1e4).toFixed(1) + ' 万' : (Math.round(n * 10) / 10).toString();
+$('scS').innerHTML = S.params.map(p => '<div class="sl"><label for="sp_' + p.id + '">' + esc(p.label) + '</label><input id="sp_' + p.id + '" type="range" min="' + p.min + '" max="' + p.max + '" step="' + (p.step || (p.log ? 0.1 : 1)) + '" value="' + p.val + '"><span class="big" id="spv_' + p.id + '"></span></div>').join('');
+const exprs = S.groups.map(g => g.rows.map(r => new Function(...S.params.map(p => p.id), 'const lg=x=>Math.max(1,Math.log2(Math.max(1,x)));return (' + r[1] + ');')));
+function scaleDraw() {
+  const vals = S.params.map(p => { const raw = +$('sp_' + p.id).value; let v = p.log ? Math.round(10 ** raw) : raw; if (p.min_of) v = Math.min(v, vals_tmp[p.min_of] ?? v); vals_tmp[p.id] = v; return v; });
+  S.params.forEach((p, i) => $('spv_' + p.id).textContent = fmt(vals[i]));
+  $('scB').innerHTML = S.groups.map((g, gi) => {
+    const v = g.rows.map((r, ri) => Math.max(0, exprs[gi][ri](...vals))); const mx = Math.max(...v, 1e-9);
+    return '<div class="bars"><h3>' + esc(g.title) + '</h3>' + g.rows.map((r, ri) => '<div class="row"><span>' + esc(r[0]) + '</span><div class="bar ' + (r[2] || '') + '" style="width:' + Math.max(1.5, v[ri] / mx * 100) + '%"></div><span class="v">' + fmt(v[ri]) + esc(g.unit || '') + '</span></div>').join('') + '</div>';
+  }).join('');
+}
+const vals_tmp = {};
+S.params.forEach(p => $('sp_' + p.id).oninput = scaleDraw); scaleDraw();
+$('scN').textContent = S.note || '';
+
+$('opT').textContent = D.ops.title;
+$('opI').innerHTML = (D.ops.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('opH').innerHTML = '<tr>' + D.ops.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>';
+$('opR').innerHTML = D.ops.rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + c + '</b>' : D.ops.code_col === i ? '<code>' + esc(c) + '</code>' : D.ops.cost_col === i ? '<span class="big">' + c + '</span>' : c) + '</td>').join('') + '</tr>').join('');
+
+/* 解法对比：解析代码里的「===== 解法对比 =====」注释 */
+{
+  const a = LINES.findIndex(l => /^# =+ 解法对比/.test(l)); const out = [];
+  if (a >= 0) {
+    let cur = null;
+    for (let i = a + 1; i < LINES.length && LINES[i].startsWith('#') && !/^# =+/.test(LINES[i]); i++) {
+      const l = LINES[i].replace(/^#\s?/, '');
+      if (/^- /.test(l)) { cur = l.slice(2); out.push(cur); } else if (cur !== null) out[out.length - 1] += ' ' + l.trim();
+    }
+  }
+  const KW = /(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/g;
+  const rows = out.map(t => {
+    const ci = t.search(/[：:]/); const name = ci >= 0 ? t.slice(0, ci) : t; const body = ci >= 0 ? t.slice(ci + 1) : '';
+    const fk = body.search(/(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/);
+    const head = (fk >= 0 ? body.slice(0, fk) : body).replace(/[|；;。，,\s]+$/, '');
+    const parts = {}; let m; const re = new RegExp(KW.source, 'g'); const idx = [];
+    while ((m = re.exec(body))) idx.push([m.index, m[1], m.index + m[0].length]);
+    idx.forEach(([i, k, j], n) => { const v = body.slice(j, n + 1 < idx.length ? idx[n + 1][0] : body.length).replace(/[|；;。，,\s]+$/, '').trim(); const key = k === '优势' ? 'a' : k === '劣势' ? 'd' : 'w'; parts[key] = parts[key] ? parts[key] + '；' + v : v; });
+    const spm = head.match(/(额外|辅助)?空间/); const sp = spm ? spm.index : -1;   // 「额外空间」整个算空间列的标签，别把「额外」留在时间列
+    let tm = (sp >= 0 ? head.slice(0, sp) : head).replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim();
+    let spc = sp >= 0 ? head.slice(sp + spm[0].length).replace(/^[\s：:]+/, '').trim() : '';
+    const both = head.match(/时间\s*[\/、和]\s*空间(?:均为|都是|均)?\s*(O\([^)]*\))/);   // 「初始化时间/空间 O(S)，抽样 O(1)」：两列共用 O(S)
+    if (both) { tm = head.replace(both[0], " " + both[1]).replace(/\s+/g, " ").replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim(); spc = both[1]; }
+    if (!parts.w && parts.d) { let k = parts.d.search(/\s*\|\s*/); if (k < 0) k = parts.d.search(/[；;，,]\s*(?=适合|适用|选用)/); if (k >= 0) { parts.w = parts.d.slice(k).replace(/^[\s|；;，,]+/, ''); parts.d = parts.d.slice(0, k).trim(); } }
+    if (!parts.w && parts.a) { const k = parts.a.search(/[；;]\s*(?=适合|适用)/); if (k >= 0) { parts.w = parts.a.slice(k + 1).trim(); parts.a = parts.a.slice(0, k).trim(); } }
+    parts.w = (parts.w || '').replace(/^(适合|适用|选用)(?:于|在)?[：:]?\s*/, '')   // 「适用于…」要连「于」一起去掉.replace(/[|。\s]+$/, '');
+    return [name, tm, spc, parts.a || '', parts.d || '', parts.w || ''];
+  });
+  $('cmpR').innerHTML = rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + esc(c) + '</b>' : i < 3 ? '<span class="big">' + esc(c) + '</span>' : esc(c)) + '</td>').join('') + '</tr>').join('');
+  $('cmpN').innerHTML = D.cmp_note || '';
+}
+
+$('extra').innerHTML = (D.extra || []).map((x, i) => '<section class="band" id="' + x.id + '"' + (i % 2 ? '' : ' style="background:var(--skyp)"') + '><div class="wrap"><h2>' + esc(x.title) + '</h2><div class="extra">' + x.html + '</div></div></section>').join('');
+$('umlB').innerHTML = D.uml.map((u, i) => '<div><h3>' + esc(u.title) + '</h3><div class="mermaid" id="m' + i + '">' + esc(u.src) + '</div></div>').join('');
+$('full').innerHTML = HLL.map((h, i) => RED.has(i) ? '<span class="red">' + h + '\n</span>' : h + '\n').join('');
+const copyTo = (id, text, label) => { $(id).onclick = async () => { try { await navigator.clipboard.writeText(text); $(id).textContent = '已复制'; setTimeout(() => $(id).textContent = label, 1500); } catch (e) { $(id).textContent = '复制失败，请手动选中'; } }; };
+copyTo('copy', SRC, '复制代码'); copyTo('copymd', '```python\n' + SRC + '\n```\n', '复制 Markdown');
+
+/* ---------- 代码面板：显示当前行所在的顶层函数/类 ---------- */
+const blocks = [];
+for (let i = 0; i < LINES.length; i++) {
+  if (/^(def |class |async def |@)/.test(LINES[i]) && !(i > 0 && /^@/.test(LINES[i - 1]))) {
+    let j = i + 1; while (j < LINES.length && (LINES[j] === '' || /^\s/.test(LINES[j]) || /^@/.test(LINES[j - 1]) && /^(def|class)/.test(LINES[j]))) j++;
+    while (j > i + 1 && LINES[j - 1] === '') j--;
+    blocks.push([i, j]);
+  }
+}
+let shown = null;
+function showCode(line) {
+  const idx = line - 1; let b = blocks.find(([s, e]) => idx >= s && idx < e);
+  if (!b) b = [Math.max(0, idx - 12), Math.min(LINES.length, idx + 13)];
+  const key = b.join(',');
+  if (shown !== key) {
+    shown = key;
+    $('code').innerHTML = LINES.slice(b[0], b[1]).map((l, k) => {
+      const n = b[0] + k; const body = HLL[n];
+      return '<span class="ln' + (RED.has(n) ? ' red' : '') + '" data-n="' + (n + 1) + '">' + (body || ' ') + '</span>';
+    }).join('');
+    const hd = LINES.slice(b[0], b[1]).find(l => /^(?:async )?(?:def|class) /.test(l)) || ''; const m = hd.match(/^(?:async )?(?:def|class) (\w+)/); $('fn').textContent = m ? (hd.startsWith('class') ? 'class ' : 'def ') + m[1] + '  ·  第 ' + (b[0] + 1) + '–' + b[1] + ' 行' : '第 ' + (b[0] + 1) + '–' + b[1] + ' 行';
+  }
+  document.querySelectorAll('.codep .ln').forEach(el => el.classList.toggle('hl', +el.dataset.n === line));
+  const hl = document.querySelector('.codep .ln.hl'); if (hl) { const pre = $('code'); pre.scrollTop = Math.max(0, hl.offsetTop - pre.clientHeight / 2); }
+}
+
+/* ---------- 视图渲染器 ---------- */
+const cls = (v, k) => (v.marks && v.marks[k]) || '';
+const hasHi = (v, k) => (v.hi || []).some(h => String(h) === String(k));
+const R = {
+  array(v) {
+    const ptr = {}; for (const [n, i] of Object.entries(v.ptrs || {})) { if (Array.isArray(i)) (ptr[n] = ptr[n] || []).push(...i); else if (i !== null && i !== undefined) (ptr[i] = ptr[i] || []).push(n); }
+    return '<div class="arr">' + v.items.map((x, i) => '<div class="c ' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '"><span class="i">' + esc(v.labels ? v.labels[i] : i) + '</span><div class="v">' + esc(x) + '</div><span class="p">' + esc((ptr[i] || []).join(' ')) + '</span></div>').join('') + (v.items.length ? '' : '<span class="note">空</span>') + '</div>';
+  },
+  grid(v) {
+    const rl = v.rowlab, cl = v.collab;
+    return '<div class="scroll"><table class="grid">' + (cl ? '<tr>' + (rl ? '<th></th>' : '') + cl.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + v.cells.map((row, r) => '<tr>' + (rl ? '<th>' + esc(rl[r]) + '</th>' : '') + row.map((x, c) => '<td><div class="' + cls(v, r + ',' + c) + (hasHi(v, r + ',' + c) ? ' hi' : '') + '">' + esc(x) + '</div></td>').join('') + '</tr>').join('') + '</table></div>';
+  },
+  list(v) {
+    return '<div class="lst' + (v.vertical ? ' vert' : '') + '">' + (v.items.length ? v.items.map((x, i) => '<span class="' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '">' + esc(x) + '</span>').join('') : '<span class="dim">空</span>') + '</div>';
+  },
+  kv(v) {
+    return '<div class="scroll"><table class="kv">' + (v.cols ? '<tr>' + v.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + (v.rows.length ? v.rows.map(r => '<tr class="' + cls(v, r[0]) + (hasHi(v, r[0]) ? ' cur' : '') + '">' + r.map(c => '<td>' + esc(c) + '</td>').join('') + '</tr>').join('') : '<tr><td class="note">空</td></tr>') + '</table></div>';
+  },
+  intervals(v) {
+    const lo = v.lo, hi = v.hi_x, span = Math.max(1e-9, hi - lo), x = t => (t - lo) / span * 100;
+    const rows = {}; v.bars.forEach(b => (rows[b.row ?? b.label] = rows[b.row ?? b.label] || []).push(b));
+    return '<div class="ivs">' + Object.entries(rows).map(([r, bs]) => '<div class="row"><span>' + esc(r) + '</span><div class="lane">' + bs.map(b => '<div class="b ' + (b.cls || '') + '" style="left:' + x(b.s) + '%;width:' + Math.max(1, x(b.e) - x(b.s)) + '%" title="' + esc(b.s + '–' + b.e) + '">' + esc(b.text ?? (b.s + '–' + b.e)) + '</div>').join('') + (v.cursor !== undefined && v.cursor !== null ? '<div class="cursor" style="left:' + x(v.cursor) + '%"></div>' : '') + '</div></div>').join('') + '<div class="axis"><span>' + esc(lo) + '</span><span>' + esc(hi) + '</span></div></div>';
+  },
+  text(v) { return '<div class="txt">' + v.html + '</div>'; },
+  heap(v) { return svgTree(v.items.map((it, i) => ({id: i, label: Array.isArray(it) ? it[0] : it, sub: Array.isArray(it) ? it[1] : '', parent: i ? (i - 1) >> 1 : null})), v, true); },
+  tree(v) { return svgTree(v.nodes, v, false); },
+  graph(v) {
+    const W = 460, H = v.height || 300, n = v.nodes.length, P = {};
+    v.nodes.forEach((nd, i) => { const a = 2 * Math.PI * i / Math.max(1, n) - Math.PI / 2; P[nd.id] = [(nd.x ?? (.5 + .4 * Math.cos(a))) * (W - 70) + 35, (nd.y ?? (.5 + .4 * Math.sin(a))) * (H - 70) + 35]; });
+    let s = '<defs><marker id="ar" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--mute)"/></marker><marker id="arh" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--coral)"/></marker></defs>';
+    for (const e of v.edges) {
+      const [a, b] = [P[e.a], P[e.b]]; if (!a || !b) continue; const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1, r = 22;
+      const x1 = a[0] + dx / L * r, y1 = a[1] + dy / L * r, x2 = b[0] - dx / L * r, y2 = b[1] - dy / L * r;
+      const col = e.cls === 'hi' || e.cls === 'cur' ? 'var(--coral)' : e.cls === 'ok' ? 'var(--good)' : e.cls === 'dim' ? 'var(--line)' : e.cls === 'bad' ? 'var(--coral)' : 'var(--mute)';
+      s += '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" stroke="' + col + '" stroke-width="' + (e.cls && e.cls !== 'dim' ? 4 : 2) + '"' + (e.cls === 'bad' ? ' stroke-dasharray="6 5"' : '') + (v.directed ? ' marker-end="url(#' + (e.cls === 'hi' || e.cls === 'cur' ? 'arh' : 'ar') + ')"' : '') + '/>';
+      if (e.label !== undefined && e.label !== '') s += '<text x="' + ((x1 + x2) / 2 + 4) + '" y="' + ((y1 + y2) / 2 - 4) + '" font-size="12" fill="var(--ink)">' + esc(e.label) + '</text>';
+    }
+    for (const nd of v.nodes) s += node(P[nd.id][0], P[nd.id][1], nd.label ?? nd.id, nd.sub, cls(v, nd.id), hasHi(v, nd.id), 22);
+    return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="图">' + s + '</svg>';
+  },
+};
+function node(x, y, label, sub, c, h, r) {
+  const fill = {cur: 'var(--sun)', ok: 'var(--good)', bad: 'var(--coral)', done: 'var(--sky)', sel: '#a78bfa', dim: 'var(--card)'}[c] || 'var(--card)';
+  const ink = c === 'done' || c === 'ok' || c === 'bad' ? '#fff' : c === 'cur' || c === 'sel' ? '#14142b' : 'var(--ink)';
+  let s = '<circle cx="' + x + '" cy="' + y + '" r="' + r + '" fill="' + fill + '" stroke="' + (h ? 'var(--coral)' : 'var(--line)') + '" stroke-width="' + (h ? 5 : 2) + '"' + (c === 'dim' ? ' opacity=".45"' : '') + '/>';
+  s += '<text x="' + x + '" y="' + (y + (sub !== undefined && sub !== '' ? -2 : 5)) + '" text-anchor="middle" font-size="' + (String(label).length > 4 ? 11 : 15) + '" font-weight="600" fill="' + ink + '">' + esc(String(label).slice(0, 9)) + '</text>';
+  if (sub !== undefined && sub !== '') s += '<text x="' + x + '" y="' + (y + 13) + '" text-anchor="middle" font-size="10" fill="' + ink + '">' + esc(String(sub).slice(0, 10)) + '</text>';
+  return s;
+}
+function svgTree(nodes, v, isHeap) {
+  if (!nodes.length) return '<p class="note">空</p>';
+  const kids = {}, byId = {}; let root = null;
+  nodes.forEach(n => { byId[n.id] = n; if (n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))) root = root ?? n.id; else (kids[n.parent] = kids[n.parent] || []).push(n.id); });
+  const roots = nodes.filter(n => n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))).map(n => n.id);
+  const pos = {}; let leaf = 0, maxd = 0;
+  const lay = (id, d) => { maxd = Math.max(maxd, d); const ks = kids[id] || []; if (!ks.length) { pos[id] = [leaf++, d]; return; } ks.forEach(k => lay(k, d + 1)); pos[id] = [(pos[ks[0]][0] + pos[ks[ks.length - 1]][0]) / 2, d]; };
+  roots.forEach(r => lay(r, 0));
+  const W = 460, rowH = 74, H = (maxd + 1) * rowH + 30, r = 24, X = i => (i + .5) / Math.max(1, leaf) * W, Y = d => 40 + d * rowH;
+  let s = '';
+  nodes.forEach(n => { if (pos[n.parent] && pos[n.id]) s += '<line x1="' + X(pos[n.parent][0]) + '" y1="' + Y(pos[n.parent][1]) + '" x2="' + X(pos[n.id][0]) + '" y2="' + Y(pos[n.id][1]) + '" stroke="var(--line)" stroke-width="3"/>'; });
+  nodes.forEach(n => { const [i, d] = pos[n.id]; s += node(X(i), Y(d), n.label ?? n.id, n.sub, cls(v, n.id), hasHi(v, n.id), r); if (isHeap) s += '<text x="' + (X(i) + r + 2) + '" y="' + (Y(d) - r + 4) + '" font-size="10" fill="var(--mute)">[' + n.id + ']</text>'; });
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="树">' + s + '</svg>';
+}
+
+/* ---------- 先把题目读懂：白话 + 样例输入输出图 + 易读错的规则 + 先问清 ---------- */
+const U = D.understand;
+const drawViews = vs => Object.entries(vs || {}).map(([lab, v]) => '<div class="lab">' + esc(lab) + '</div><div class="vw">' + (typeof v === 'string' ? '<p>' + v + '</p>' : R[v.type](v)) + '</div>').join('');
+if (U) {
+  let h = '<h2>先把题目读懂</h2>' + (U.plain || []).map(p => '<p>' + p + '</p>').join('');
+  (U.examples || []).forEach(ex => {
+    h += '<h3>' + esc(ex.name || '样例') + '</h3><div class="io"><div class="side"><h4>输入</h4>' + drawViews(ex.input) + '</div><div class="arrow" aria-hidden="true">→</div><div class="side"><h4>输出</h4>' + drawViews(ex.output) + '</div></div>' + (ex.why ? '<div class="why">' + ex.why + '</div>' : '');
+  });
+  const I = U.idea || {}; const ol = xs => '<ol>' + xs.map(x => '<li>' + x + '</li>').join('') + '</ol>';
+  if (I.signals || I.derive) h += '<h3>怎么想到这个算法</h3>' + (I.signals ? '<p><b>题目里的信号：</b></p>' + ol(I.signals) : '') + (I.derive ? '<p><b>从手算一步步推到算法：</b></p>' + ol(I.derive) : '');
+  if (I.why) h += '<h3>为什么这个算法能解这道题</h3>' + ol(I.why);
+  if (I.not) h += '<h3>直觉做法为什么不行</h3>' + ol(I.not);
+  if (U.rules && U.rules.length) h += '<h3>容易读错的规则</h3><table class="rules">' + U.rules.map(r => '<tr><td>' + r.rule + '</td><td>' + (r.eg || '') + '</td></tr>').join('') + '</table>';
+  if (U.ask && U.ask.length) h += '<h3>开写前先问清</h3><ol>' + U.ask.map(a => '<li>' + a + '</li>').join('') + '</ol>';
+  h += '<p class="note">下面第一个动画「' + esc((D.scenes.find(s => s.kind === 'read') || {}).name || '读题') + '」不跑代码，像人一样把样例手算一遍；后面的动画才跑真实代码。</p>';
+  $('und').innerHTML = h; $('und').hidden = false;
+  $('card').innerHTML = U.card || ((U.plain || []).map(p => '<p>' + p + '</p>').join(''));
+}
+
+/* ---------- 动画 ---------- */
+let SC = 0, step = -1, timer = null;
+$('scenes').innerHTML = D.scenes.length > 1 ? D.scenes.map((s, i) => '<button data-i="' + i + '" aria-pressed="' + (i === 0) + '">' + esc(s.name) + '</button>').join('') : '';
+$('scenes').onclick = e => { const b = e.target.closest('button'); if (!b) return; stop(); SC = +b.dataset.i; step = -1; document.querySelectorAll('#scenes button').forEach(x => x.setAttribute('aria-pressed', x === b)); build(); render(); };
+function build() {
+  const sc = D.scenes[SC];
+  $('views').className = 'views' + (sc.panels.length > 1 && sc.panels.every(p => !p.wide) && sc.panels.length % 2 === 0 ? ' two-col' : '');
+  $('views').innerHTML = sc.panels.map(p => '<div class="panel' + (p.wide ? ' wide' : '') + '"><h3>' + esc(p.title) + '</h3><div class="vw" id="v_' + p.id + '"></div>' + (p.note ? '<div class="note">' + esc(p.note) + '</div>' : '') + '</div>').join('');
+  shown = null;
+}
+function render() {
+  const sc = D.scenes[SC], F = sc.frames, st = step < 0 ? sc.start || F[0] : F[step];
+  for (const p of sc.panels) { const v = st.views[p.id]; $('v_' + p.id).innerHTML = v ? R[v.type || p.type](v) : '<p class="note">（这一步没用到）</p>'; }
+  const rd = sc.kind === 'read';
+  $('code').hidden = rd; $('card').hidden = !rd; $('codeT').textContent = rd ? '题目卡（读题，不跑代码）' : '正在执行哪一行';
+  if (rd) { $('fn').textContent = '照题意手算样例'; shown = null; } else showCode(st.line);
+  $('say').innerHTML = step < 0 ? (sc.intro || '点「下一步」开始。') : st.say;
+  $('stats').innerHTML = Object.entries(st.stats || {}).map(([k, v]) => '<span>' + esc(k) + ' <b>' + esc(v) + '</b></span>').join('');
+  $('bar').style.width = ((step + 1) / F.length * 100) + '%';
+}
+const go = d => { step = Math.max(-1, Math.min(D.scenes[SC].frames.length - 1, step + d)); render(); if (step === D.scenes[SC].frames.length - 1) stop(); };
+const stop = () => { clearInterval(timer); timer = null; $('play').textContent = '自动播放'; };
+$('next').onclick = () => go(1); $('prev').onclick = () => go(-1);
+$('reset').onclick = () => { stop(); step = -1; render(); };
+$('play').onclick = () => { if (timer) return stop(); if (step === D.scenes[SC].frames.length - 1) step = -1; $('play').textContent = '暂停'; timer = setInterval(() => go(1), +$('speed').value); };
+$('speed').onchange = () => { if (timer) { stop(); $('play').click(); } };
+document.addEventListener('keydown', e => { if (e.target.closest('input,select')) return; if (e.key === 'ArrowRight') go(1); if (e.key === 'ArrowLeft') go(-1); });
+build(); render();
+window.__viz = {scenes: D.scenes.length, frames: D.scenes.map(s => s.frames.length), go, pick: i => $('scenes').querySelectorAll('button')[i]?.click()};
+
+try { mermaid.initialize({startOnLoad: false, theme: matchMedia('(prefers-color-scheme: dark)').matches || document.documentElement.dataset.theme === 'dark' ? 'dark' : 'default'}); mermaid.run({nodes: document.querySelectorAll('.mermaid')}); } catch (e) {}
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,482 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 1 题 · 读题</title>
+<meta name="claude:search" content="第 1 题文件系统 Top-K 的读题部分：白话题意、样例输入输出图、手算动画。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=ZCOOL+KuaiLe&family=Noto+Sans+SC:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0e1020);--ink:light-dark(#14142b,#f1f1fa);--mute:light-dark(#5b5b78,#a9a9c4);
+--sky:light-dark(#2b6fff,#4d86ff);--skyp:light-dark(#e8efff,#161c3a);--coral:light-dark(#ff4f6d,#ff6b85);--sun:#ffc93c;
+--card:light-dark(#f6f7fb,#171a30);--line:light-dark(#dcdff0,#2a2e4c);--good:light-dark(#0f9d6b,#34d399);--code:light-dark(#0f1226,#0a0c1a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Noto Sans SC",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"ZCOOL KuaiLe","Noto Sans SC",sans-serif;font-weight:400;line-height:1.1;margin:0 0 .4em}
+h1{font-size:clamp(32px,5vw,50px)}h2{font-size:clamp(26px,3.4vw,38px)}h3{font-size:22px}
+p{margin:.3em 0 .8em;max-width:70ch}
+.band{padding-block:clamp(28px,4vw,60px);padding-inline:max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.hero{background:var(--sky);color:#fff}
+.hero p{color:#eaf0ff;font-size:17px}
+.hero b{color:var(--sun)}
+pre,.scroll{overflow-x:auto}
+code,pre{font-family:"JetBrains Mono",ui-monospace,monospace}
+nav.scroll{display:flex;gap:8px;flex-wrap:nowrap;margin-top:14px}
+nav.scroll a{flex:none;color:#fff;background:rgba(255,255,255,.16);padding:8px 14px;border-radius:999px;text-decoration:none;font-size:14px}
+/* stage */
+.stage{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.25fr) minmax(0,1.15fr);gap:14px;margin-top:18px}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.codep{grid-column:1/-1}}
+@media(max-width:640px){.stage{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.panel h3{font-size:19px;margin-bottom:8px}
+.tree div{display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:8px;font-size:14px;transition:background .25s}
+.tree .sz{margin-left:auto;font:600 13px "JetBrains Mono",monospace;padding:1px 7px;border-radius:999px;background:var(--card)}
+.tree .cur{background:var(--sun);color:#14142b}
+.tree .inheap .sz{background:var(--sky);color:#fff}
+.tree .gone{opacity:.45;text-decoration:line-through}
+.tree .queued{outline:2px dashed var(--sky)}
+.q{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;min-height:30px}
+.q span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:2px 8px}
+.qlab{font-size:13px;color:var(--mute);margin-top:10px}
+svg text{font-family:"JetBrains Mono",monospace}
+#heap{width:100%;height:300px;display:block}
+.incoming{display:flex;align-items:center;gap:10px;min-height:46px;font-size:15px}
+.chip{font:600 14px "JetBrains Mono",monospace;padding:6px 12px;border-radius:12px;background:var(--coral);color:#fff}
+.chip.ok{background:var(--good)}.chip.no{background:var(--mute)}
+.codep pre{margin:0;background:var(--code);color:#dfe3ff;border-radius:12px;padding:10px 0;font-size:12.5px;line-height:1.55;max-height:430px}
+.codep .ln{display:block;padding:0 12px;white-space:pre}
+.codep .ln.hl{background:rgba(255,201,60,.28);box-shadow:inset 4px 0 0 var(--sun)}
+.codep .cm{color:#8f97c9}
+.say{grid-column:1/-1;display:grid;grid-template-columns:auto minmax(0,1fr);gap:14px;align-items:center}
+.bubble{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px 18px;font-size:17px;position:relative;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.bubble:before{content:"";position:absolute;left:-12px;top:22px;border:8px solid transparent;border-right:12px solid var(--bg)}
+.ctl{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button,select{font:600 16px "Noto Sans SC",sans-serif;min-height:44px;padding:0 18px;border-radius:12px;border:0;background:#fff;color:#14142b;cursor:pointer}
+button.main{background:var(--sun)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--sun);outline-offset:2px}
+.stats{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}
+.stats span{background:rgba(255,255,255,.16);padding:6px 12px;border-radius:10px;font-size:14px}
+.stats b{font:600 16px "JetBrains Mono",monospace;color:var(--sun)}
+.prog{flex:1 1 160px;height:8px;background:rgba(255,255,255,.25);border-radius:9px;overflow:hidden}
+.prog i{display:block;height:100%;background:var(--sun);width:0}
+/* sections */
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}
+@media(max-width:760px){.two{grid-template-columns:minmax(0,1fr)}}
+.box{background:var(--card);border-radius:18px;padding:18px}
+.box.win{box-shadow:inset 0 0 0 3px var(--good)}
+.box.lose{box-shadow:inset 0 0 0 3px var(--coral)}
+.tag{display:inline-block;font-size:13px;font-weight:800;padding:2px 10px;border-radius:999px;color:#fff;background:var(--good);margin-bottom:8px}
+.box.lose .tag{background:var(--coral)}
+ol,ul{padding-left:1.3em;margin:.3em 0}li{margin:.25em 0}
+.bars .row{display:grid;grid-template-columns:7.5em minmax(0,1fr) 9em;gap:10px;align-items:center;margin:8px 0;font-size:15px}
+.bars .bar{height:22px;border-radius:7px;background:var(--sky);transition:width .3s}
+.bars .bar.c{background:var(--coral)}.bars .bar.g{background:var(--good)}
+.bars .v{font:13px "JetBrains Mono",monospace;color:var(--mute);text-align:right}
+.sl{display:grid;grid-template-columns:7.5em minmax(0,1fr) 6em;gap:10px;align-items:center;margin:10px 0}
+input[type=range]{width:100%;accent-color:var(--sky);height:32px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:800}
+td code{font-size:13px;background:var(--card);padding:1px 6px;border-radius:6px}
+.big{font:600 15px "JetBrains Mono",monospace;color:var(--sky)}
+.mermaid{background:var(--card);border-radius:18px;padding:14px;overflow-x:auto}
+.full pre{background:var(--code);color:#dfe3ff;border-radius:14px;padding:16px;font-size:13px;line-height:1.55;max-height:640px}
+.copy{float:right;margin-bottom:8px}
+.note{font-size:13px;color:var(--mute)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:800}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* ---- 通用视图 ---- */
+.stage{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr)}}
+.views{display:grid;gap:14px;align-content:start}
+.views.two-col{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+@media(max-width:640px){.views.two-col{grid-template-columns:minmax(0,1fr)}}
+.panel.wide{grid-column:1/-1}
+.panel .note{margin-top:6px}
+.vw svg{width:100%;display:block}
+.arr{display:flex;flex-wrap:wrap;gap:6px 4px}
+.arr .c{display:flex;flex-direction:column;align-items:center;min-width:42px}
+.arr .v{min-width:42px;min-height:40px;padding:0 8px;display:grid;place-items:center;border-radius:10px;background:var(--card);border:2px solid var(--line);font:600 15px "JetBrains Mono",monospace;transition:background .2s}
+.arr .i{font:11px "JetBrains Mono",monospace;color:var(--mute)}
+.arr .p{font:600 11px "Noto Sans SC",sans-serif;color:var(--coral);min-height:15px;text-align:center;line-height:1.2}
+.grid{border-collapse:separate;border-spacing:4px;width:auto}
+.grid td,.grid th{padding:0;border:0;text-align:center;font:600 14px "JetBrains Mono",monospace}
+.grid td>div{min-width:38px;height:38px;padding:0 4px;display:grid;place-items:center;border-radius:9px;background:var(--card);border:2px solid var(--line);transition:background .2s}
+.grid th{font:11px "JetBrains Mono",monospace;color:var(--mute);font-weight:400;padding:0 4px}
+.kv{width:100%;font-size:14px}
+.kv td,.kv th{padding:6px 8px}
+.kv td:first-child{font:600 13px "JetBrains Mono",monospace}
+.kv tr.cur td{background:var(--sun);color:#14142b}
+.kv tr.ok td{background:color-mix(in srgb,var(--good) 22%,transparent)}
+.kv tr.bad td{background:color-mix(in srgb,var(--coral) 22%,transparent)}
+.kv tr.dim td{opacity:.45}
+.lst{display:flex;flex-wrap:wrap;gap:6px;min-height:30px}
+.lst span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:3px 9px;border:2px solid transparent}
+.lst.vert{flex-direction:column;align-items:stretch}
+.ivs .row{display:grid;grid-template-columns:6.5em minmax(0,1fr);gap:8px;align-items:center;margin:5px 0;font-size:13px}
+.ivs .lane{position:relative;height:24px;background:var(--card);border-radius:7px}
+.ivs .b{position:absolute;top:2px;bottom:2px;border-radius:6px;background:var(--sky);color:#fff;font:600 11px "JetBrains Mono",monospace;display:grid;place-items:center;overflow:hidden;white-space:nowrap}
+.ivs .cursor{position:absolute;top:-4px;bottom:-4px;width:3px;background:var(--coral);border-radius:2px}
+.ivs .axis{display:flex;justify-content:space-between;font:11px "JetBrains Mono",monospace;color:var(--mute);margin-left:calc(6.5em + 8px)}
+.txt{font-size:15px}
+/* 标记颜色 */
+.cur{--mk:var(--sun)}.ok{--mk:var(--good)}.bad{--mk:var(--coral)}.done{--mk:var(--sky)}.sel{--mk:#a78bfa}
+.arr .cur .v,.arr .ok .v,.arr .bad .v,.arr .done .v,.arr .sel .v,.grid td>div.cur,.grid td>div.ok,.grid td>div.bad,.grid td>div.done,.grid td>div.sel,.lst span.cur,.lst span.ok,.lst span.bad,.lst span.done,.lst span.sel{background:var(--mk);border-color:var(--mk);color:#14142b}
+.arr .done .v,.grid td>div.done,.lst span.done,.ivs .b.done{color:#fff}
+.arr .hi .v,.grid td>div.hi,.lst span.hi{border-color:var(--coral);box-shadow:0 0 0 3px color-mix(in srgb,var(--coral) 35%,transparent)}
+.arr .dim,.grid td>div.dim,.lst span.dim{opacity:.4}
+.ivs .b.ok{background:var(--good)}.ivs .b.bad{background:var(--coral)}.ivs .b.cur{background:var(--sun);color:#14142b}.ivs .b.dim{opacity:.35}.ivs .b.sel{background:#a78bfa}
+.scenes{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.scenes button{background:rgba(255,255,255,.16);color:#fff}
+.scenes button[aria-pressed=true]{background:#fff;color:#14142b}
+.fnname{font:600 12px "JetBrains Mono",monospace;color:var(--mute);margin:-4px 0 6px}
+.extra{max-width:900px}
+.codep pre{position:relative}
+.und{background:var(--bg);color:var(--ink);border-radius:22px;padding:18px 20px;margin:16px 0 18px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.und h2{margin:0 0 8px;font-size:22px}.und h3{margin:16px 0 8px;font-size:17px}
+.und p,.und li{color:var(--ink);font-size:15.5px;line-height:1.7}.und p{margin:4px 0}
+.und .io{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:12px;align-items:center;margin:8px 0}
+.und .io .side{background:var(--card);border-radius:14px;padding:10px 12px;min-width:0}
+.und .io .side h4{margin:0 0 6px;font-size:13px;color:var(--mute);letter-spacing:.04em}
+.und .io .arrow{font-size:28px;font-weight:700;color:var(--sky)}
+.und .io .lab{font-size:12.5px;color:var(--mute);margin:6px 0 2px}
+.und .why{background:color-mix(in srgb,var(--sun) 22%,transparent);border-radius:12px;padding:8px 12px;margin:6px 0 4px}
+.und table.rules{width:100%;border-collapse:collapse;font-size:14.5px}.und table.rules td{border-top:1px solid var(--line);padding:7px 6px;vertical-align:top}
+.und table.rules td:first-child{width:46%;font-weight:600}
+@media(max-width:640px){.und .io{grid-template-columns:minmax(0,1fr)}.und .io .arrow{transform:rotate(90deg);justify-self:center}.und table.rules td{display:block;width:auto!important}}
+.codep .card{background:var(--bg);color:var(--ink);border-radius:12px;padding:12px 14px;font-size:14px;line-height:1.7;max-height:430px;overflow:auto}
+.codep .card p{margin:4px 0;color:var(--ink)}
+.und b,.codep .card b{color:var(--ink);background:color-mix(in srgb,var(--sun) 45%,transparent);padding:0 3px;border-radius:4px}
+td code{overflow-wrap:anywhere;word-break:break-all}
+.kv tr.sel td{background:color-mix(in srgb,#a78bfa 30%,transparent)}
+.kv tr.done td{background:color-mix(in srgb,var(--sky) 25%,transparent)}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+<style>#why,#scale,#ops,#cmp,#extra,#uml,#code-all,#nav,#h1,#lead,section.band:not(.hero){display:none!important}.hero{padding-top:6px!important;padding-bottom:10px!important}</style></head>
+<body>
+
+<section class="band hero" id="top">
+<div class="wrap">
+<h1 id="h1">第 1 题 · 读题</h1>
+<p id="lead"></p>
+<div class="und" id="und" hidden></div>
+<nav class="scroll" id="nav"></nav>
+<div class="scenes" id="scenes"></div>
+<div class="stage" id="stage">
+  <div class="views" id="views"></div>
+  <div class="panel codep">
+    <h3 id="codeT">正在执行哪一行</h3>
+    <div class="fnname" id="fn"></div>
+    <pre id="code"></pre>
+    <div class="card" id="card" hidden></div>
+  </div>
+  <div class="say">
+    <svg width="74" height="84" viewBox="0 0 74 84" aria-hidden="true">
+      <ellipse cx="37" cy="80" rx="22" ry="4" fill="rgba(0,0,0,.18)"/>
+      <path d="M14 70 Q37 46 60 70 Z" fill="#ff4f6d"/>
+      <circle cx="37" cy="36" r="24" fill="#ffe1cf"/>
+      <path d="M13 34 Q14 10 37 9 Q61 10 61 34 Q52 22 37 24 Q22 22 13 34Z" fill="#2a2350"/>
+      <path d="M24 8 L30 0 L37 7 L44 0 L50 8 Z" fill="#ffc93c"/>
+      <circle cx="28" cy="38" r="4.5" fill="#2a2350"/><circle cx="46" cy="38" r="4.5" fill="#2a2350"/>
+      <circle cx="29.5" cy="36.5" r="1.6" fill="#fff"/><circle cx="47.5" cy="36.5" r="1.6" fill="#fff"/>
+      <ellipse cx="22" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/><ellipse cx="52" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/>
+      <path d="M32 48 Q37 52 42 48" stroke="#2a2350" stroke-width="2" fill="none" stroke-linecap="round"/>
+    </svg>
+    <div class="bubble" id="say">点「下一步」开始。</div>
+  </div>
+  <div class="ctl">
+    <button id="prev">上一步</button>
+    <button id="next" class="main">下一步</button>
+    <button id="play">自动播放</button>
+    <select id="speed" aria-label="播放速度"><option value="1700">慢</option><option value="1050" selected>中</option><option value="550">快</option></select>
+    <button id="reset">重来</button>
+    <div class="prog" aria-hidden="true"><i id="bar"></i></div>
+    <div class="stats" id="stats"></div>
+  </div>
+</div>
+</div>
+</section>
+
+<section class="band" id="why">
+<div class="wrap">
+<h2 id="whyT"></h2>
+<div id="whyI"></div>
+<div class="two" id="whyB"></div>
+</div>
+</section>
+
+<section class="band" id="scale">
+<div class="wrap">
+<h2 id="scT"></h2>
+<div id="scI"></div>
+<div id="scS"></div>
+<div id="scB"></div>
+<p class="note" id="scN"></p>
+</div>
+</section>
+
+<section class="band" id="ops" style="background:var(--skyp)">
+<div class="wrap">
+<h2 id="opT"></h2>
+<div id="opI"></div>
+<table class="stack"><thead id="opH"></thead><tbody id="opR"></tbody></table>
+</div>
+</section>
+
+<section class="band" id="cmp">
+<div class="wrap">
+<h2>各解法的优势和劣势</h2>
+<p>下表直接取自题解文件里的「解法对比」注释，和代码同一处维护。</p>
+<table class="stack">
+<thead><tr><th>做法</th><th>时间</th><th>空间</th><th>优势</th><th>劣势</th><th>什么时候选</th></tr></thead>
+<tbody id="cmpR"></tbody>
+</table>
+<p class="note" id="cmpN"></p>
+</div>
+</section>
+
+<div id="extra"></div>
+
+<section class="band" id="uml" style="background:var(--card)">
+<div class="wrap">
+<h2>UML 与流程图</h2>
+<div class="two" id="umlB"></div>
+</div>
+</section>
+
+<section class="band full" id="code-all">
+<div class="wrap">
+<h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
+<button class="copy" id="copy">复制代码</button>
+<pre id="full"></pre>
+</div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<script>
+{
+const D = {"sol": "p_fs_topk", "title": "第 1 题 · 读题", "search": "第 1 题文件系统 Top-K 的读题部分：白话题意、样例输入输出图、手算动画。", "lead": "", "why": {"title": "", "boxes": []}, "scale": {"title": "", "params": [], "groups": [], "note": ""}, "ops": {"title": "", "intro": [], "cols": [], "rows": []}, "uml": [], "cmp_note": "", "understand": {"plain": ["面试官给你一个文件系统，但<b>不给整棵树<\/b>，只给两个 API：<b>get_size(path)<\/b> 是文件就返回大小，是文件夹就<b>抛错<\/b>；<b>list_dir(path)<\/b> 返回下一层的子项。", "要你求：root 下<b>所有层<\/b>的文件里最大的 <b>k<\/b> 个，按大小从大到小返回 (路径, 大小)；一样大时路径字典序小的在前。文件夹本身不算一项。"], "examples": [{"name": "样例 1", "input": {"目录树（括号里是大小）": {"type": "tree", "nodes": [{"id": "/", "label": "/", "sub": "根", "parent": null}, {"id": "/a", "label": "a", "sub": "文件夹", "parent": "/"}, {"id": "/b.txt", "label": "b.txt", "sub": "50", "parent": "/"}, {"id": "/a/x.txt", "label": "x.txt", "sub": "100", "parent": "/a"}, {"id": "/a/b", "label": "b", "sub": "文件夹", "parent": "/a"}, {"id": "/a/b/y.txt", "label": "y.txt", "sub": "70", "parent": "/a/b"}], "hi": [], "marks": {"/a": "sel", "/a/b": "sel", "/b.txt": "done", "/a/x.txt": "done", "/a/b/y.txt": "done"}}, "k": {"type": "array", "items": ["2"], "hi": [], "marks": {}, "ptrs": {}}}, "output": {"最大的 2 个文件": {"type": "kv", "rows": [["/a/x.txt", "100"], ["/a/b/y.txt", "70"]], "hi": [], "marks": {}, "cols": ["路径", "大小"]}}, "why": "三个文件 100、70、50，取最大的两个。70 那个在第三层，要一直往下走才找得到。"}, {"name": "follow-up：只看第一层，文件夹算里面文件之和", "input": {"同一棵树": {"type": "array", "items": ["/a", "/b.txt"], "hi": [], "marks": {}, "ptrs": {}}, "k": {"type": "array", "items": ["2"], "hi": [], "marks": {}, "ptrs": {}}}, "output": {"第一层最大的 2 项": {"type": "kv", "rows": [["/a", "170"], ["/b.txt", "50"]], "hi": [], "marks": {}, "cols": ["路径", "大小"]}}, "why": "/a 的大小 = 100 + 70 = 170（实跑）。"}], "idea": {"signals": ["「list_dir 只给下一层」：整棵树要自己走 -> BFS 或 DFS，文件夹靠 get_size 抛错来认。", "「最大的 k 个」：典型 top-k -> 全排序，或者只留 k 个候选的堆。", "「文件可能非常多、k 很小」：不能把所有文件都存下来 -> 只留 k 个，大小为 k 的最小堆。"], "derive": ["手算时「问一下多大，抛错就往里走」-> BFS 队列：弹出一个路径，是文件就处理，是文件夹就把子项入队。", "「一边走一边记着目前最大的 k 个」-> 手里一个最多 k 个的名单。", "「新来的只和名单里最差的那个比」-> 要随时拿到最差的那个 -> 最小堆，堆顶 = 守门员。", "走完后名单就是答案，按大小降序、路径升序排一下输出。"], "why": ["<b>每个文件都会被看到<\/b>：BFS 把每个文件夹的子项都入队，任何深度都走得到。", "<b>堆里始终是「已看过的文件里最好的 k 个」<\/b>：新文件比堆顶好才换进来，被换掉的堆顶不可能进最终前 k（已经有 k 个比它好）。", "所以走完时堆里就是全体文件的前 k 个；时间 O(N log k)，内存只留 k 个。"], "not": ["只看 root 下一层：样例 1 只找到 [(\"/b.txt\", 50)]，漏了 100 和 70（实跑）。", "用最大堆：要把所有 F 个文件都放进堆再弹 k 次，内存 O(F)；k 很小、文件很多时浪费。"]}, "rules": [{"rule": "要递归到所有层，不是只看 root 下一层。", "eg": "样例 1 只看第一层只能得到 [(\"/b.txt\", 50)]。"}, {"rule": "一样大时路径字典序小的在前。", "eg": "/b.txt 50、/a.txt 50，k = 1 -> [(\"/a.txt\", 50)]。"}, {"rule": "k 比文件数大就全返回，k <= 0 返回空。", "eg": "样例 1 里 k = 10 -> 3 个全返回；k = 0 -> []。"}, {"rule": "主问题里文件夹本身不算一项。", "eg": "只有 follow-up 才把文件夹当成「里面文件之和」来比。"}], "ask": ["文件夹怎么区分？（get_size 抛错）", "一样大怎么排？（路径字典序小的在前）", "k 可能比文件数大吗？k 会是 0 吗？", "文件会不会多到内存放不下？（会 -> 只留 k 个的堆）"], "card": "<p><b>题目<\/b>：只给 get_size / list_dir 两个 API，找 root 下所有层里最大的 k 个文件。<\/p><p><b>样例 1<\/b>：/a/x.txt 100、/a/b/y.txt 70、/b.txt 50，k = 2 -> <b>[/a/x.txt 100, /a/b/y.txt 70]<\/b>。<\/p><p>左边先像人一样手算一遍，不看代码。<\/p>"}, "scenes": [{"name": "读题：手算样例 1", "kind": "read", "intro": "先不看代码，像人一样把样例 1 手算一遍。点「下一步」开始。", "panels": [{"id": "tree", "type": "tree", "wide": true, "title": "目录树（灰 = 还不知道，黄 = 正在问，紫 = 文件夹，蓝 = 文件，绿 = 进前 k，红 = 出局）"}, {"id": "found", "type": "kv", "wide": true, "title": "目前找到的文件（按大小排）"}], "frames": [{"line": 0, "say": "题目只给你一个根目录 <b>/<\/b> 和两个 API：<b>list_dir<\/b> 看下一层有什么，<b>get_size<\/b> 问多大（是文件夹就抛错）。整棵树你看不见，右边这棵是「上帝视角」，灰的 = 你还不知道。要找所有层里最大的 <b>k = 2<\/b> 个文件。", "stats": {}, "views": {"tree": {"type": "tree", "nodes": [{"id": "/", "label": "/", "sub": "根", "parent": null}, {"id": "/a", "label": "a", "sub": "文件夹", "parent": "/"}, {"id": "/b.txt", "label": "b.txt", "sub": "50", "parent": "/"}, {"id": "/a/x.txt", "label": "x.txt", "sub": "100", "parent": "/a"}, {"id": "/a/b", "label": "b", "sub": "文件夹", "parent": "/a"}, {"id": "/a/b/y.txt", "label": "y.txt", "sub": "70", "parent": "/a/b"}], "hi": [], "marks": {"/": "dim", "/a": "dim", "/b.txt": "dim", "/a/x.txt": "dim", "/a/b": "dim", "/a/b/y.txt": "dim"}}, "found": {"type": "kv", "rows": [["（还没有）", "", ""]], "hi": [], "marks": {}, "cols": ["文件", "大小", "排名"]}}}, {"line": 0, "say": "第一步：list_dir(\"/\") -> 得到 <b>/a<\/b>、<b>/b.txt<\/b> 两个子项。现在只知道名字，不知道谁是文件。", "stats": {}, "views": {"tree": {"type": "tree", "nodes": [{"id": "/", "label": "/", "sub": "根", "parent": null}, {"id": "/a", "label": "a", "sub": "文件夹", "parent": "/"}, {"id": "/b.txt", "label": "b.txt", "sub": "50", "parent": "/"}, {"id": "/a/x.txt", "label": "x.txt", "sub": "100", "parent": "/a"}, {"id": "/a/b", "label": "b", "sub": "文件夹", "parent": "/a"}, {"id": "/a/b/y.txt", "label": "y.txt", "sub": "70", "parent": "/a/b"}], "hi": [], "marks": {"/": "done", "/a": "cur", "/b.txt": "cur", "/a/x.txt": "dim", "/a/b": "dim", "/a/b/y.txt": "dim"}}, "found": {"type": "kv", "rows": [["（还没有）", "", ""]], "hi": [], "marks": {}, "cols": ["文件", "大小", "排名"]}}}, {"line": 0, "say": "问 get_size(\"/a\")：<b>抛错<\/b> -> 它是文件夹（紫），记下来待会儿往里走。问 get_size(\"/b.txt\")：<b>50<\/b>，是文件（蓝），记进名单。", "stats": {}, "views": {"tree": {"type": "tree", "nodes": [{"id": "/", "label": "/", "sub": "根", "parent": null}, {"id": "/a", "label": "a", "sub": "文件夹", "parent": "/"}, {"id": "/b.txt", "label": "b.txt", "sub": "50", "parent": "/"}, {"id": "/a/x.txt", "label": "x.txt", "sub": "100", "parent": "/a"}, {"id": "/a/b", "label": "b", "sub": "文件夹", "parent": "/a"}, {"id": "/a/b/y.txt", "label": "y.txt", "sub": "70", "parent": "/a/b"}], "hi": ["/b.txt"], "marks": {"/": "done", "/a": "sel", "/b.txt": "done", "/a/x.txt": "dim", "/a/b": "dim", "/a/b/y.txt": "dim"}}, "found": {"type": "kv", "rows": [["/b.txt", "50", "1"]], "hi": ["/b.txt"], "marks": {}, "cols": ["文件", "大小", "排名"]}}}, {"line": 0, "say": "进 /a：list_dir(\"/a\") -> <b>/a/x.txt<\/b>、<b>/a/b<\/b>。", "stats": {}, "views": {"tree": {"type": "tree", "nodes": [{"id": "/", "label": "/", "sub": "根", "parent": null}, {"id": "/a", "label": "a", "sub": "文件夹", "parent": "/"}, {"id": "/b.txt", "label": "b.txt", "sub": "50", "parent": "/"}, {"id": "/a/x.txt", "label": "x.txt", "sub": "100", "parent": "/a"}, {"id": "/a/b", "label": "b", "sub": "文件夹", "parent": "/a"}, {"id": "/a/b/y.txt", "label": "y.txt", "sub": "70", "parent": "/a/b"}], "hi": [], "marks": {"/": "done", "/a": "sel", "/b.txt": "done", "/a/x.txt": "cur", "/a/b": "cur", "/a/b/y.txt": "dim"}}, "found": {"type": "kv", "rows": [["/b.txt", "50", "1"]], "hi": [], "marks": {}, "cols": ["文件", "大小", "排名"]}}}, {"line": 0, "say": "get_size(\"/a/x.txt\") = <b>100<\/b>，文件，比 50 大，排第一。get_size(\"/a/b\") 抛错 -> 又一个文件夹，还得往里走。", "stats": {}, "views": {"tree": {"type": "tree", "nodes": [{"id": "/", "label": "/", "sub": "根", "parent": null}, {"id": "/a", "label": "a", "sub": "文件夹", "parent": "/"}, {"id": "/b.txt", "label": "b.txt", "sub": "50", "parent": "/"}, {"id": "/a/x.txt", "label": "x.txt", "sub": "100", "parent": "/a"}, {"id": "/a/b", "label": "b", "sub": "文件夹", "parent": "/a"}, {"id": "/a/b/y.txt", "label": "y.txt", "sub": "70", "parent": "/a/b"}], "hi": ["/a/x.txt"], "marks": {"/": "done", "/a": "sel", "/b.txt": "done", "/a/x.txt": "done", "/a/b": "sel", "/a/b/y.txt": "dim"}}, "found": {"type": "kv", "rows": [["/a/x.txt", "100", "1"], ["/b.txt", "50", "2"]], "hi": ["/a/x.txt"], "marks": {}, "cols": ["文件", "大小", "排名"]}}}, {"line": 0, "say": "进 /a/b：list_dir -> <b>/a/b/y.txt<\/b>，get_size = <b>70<\/b>。它在第三层——只看第一层的话就漏了它。", "stats": {}, "views": {"tree": {"type": "tree", "nodes": [{"id": "/", "label": "/", "sub": "根", "parent": null}, {"id": "/a", "label": "a", "sub": "文件夹", "parent": "/"}, {"id": "/b.txt", "label": "b.txt", "sub": "50", "parent": "/"}, {"id": "/a/x.txt", "label": "x.txt", "sub": "100", "parent": "/a"}, {"id": "/a/b", "label": "b", "sub": "文件夹", "parent": "/a"}, {"id": "/a/b/y.txt", "label": "y.txt", "sub": "70", "parent": "/a/b"}], "hi": ["/a/b/y.txt"], "marks": {"/": "done", "/a": "sel", "/b.txt": "done", "/a/x.txt": "done", "/a/b": "sel", "/a/b/y.txt": "done"}}, "found": {"type": "kv", "rows": [["/a/x.txt", "100", "1"], ["/a/b/y.txt", "70", "2"], ["/b.txt", "50", "3"]], "hi": ["/a/b/y.txt"], "marks": {}, "cols": ["文件", "大小", "排名"]}}}, {"line": 0, "say": "树走完了：一共 3 个文件 100、70、50。文件夹 /a、/a/b 自己<b>不算<\/b>文件。要最大的 2 个 -> 50 那个出局。", "stats": {}, "views": {"tree": {"type": "tree", "nodes": [{"id": "/", "label": "/", "sub": "根", "parent": null}, {"id": "/a", "label": "a", "sub": "文件夹", "parent": "/"}, {"id": "/b.txt", "label": "b.txt", "sub": "50", "parent": "/"}, {"id": "/a/x.txt", "label": "x.txt", "sub": "100", "parent": "/a"}, {"id": "/a/b", "label": "b", "sub": "文件夹", "parent": "/a"}, {"id": "/a/b/y.txt", "label": "y.txt", "sub": "70", "parent": "/a/b"}], "hi": [], "marks": {"/": "done", "/a": "sel", "/b.txt": "bad", "/a/x.txt": "ok", "/a/b": "sel", "/a/b/y.txt": "ok"}}, "found": {"type": "kv", "rows": [["/a/x.txt", "100", "1"], ["/a/b/y.txt", "70", "2"], ["/b.txt", "50", "出局"]], "hi": [], "marks": {}, "cols": ["文件", "大小", "排名"]}}}, {"line": 0, "say": "答案：<b>[(\"/a/x.txt\", 100), (\"/a/b/y.txt\", 70)]<\/b>，大的在前。一样大时路径字典序小的在前（比如 /a.txt 和 /b.txt 都是 50、k = 1，要 /a.txt）。", "stats": {}, "views": {"tree": {"type": "tree", "nodes": [{"id": "/", "label": "/", "sub": "根", "parent": null}, {"id": "/a", "label": "a", "sub": "文件夹", "parent": "/"}, {"id": "/b.txt", "label": "b.txt", "sub": "50", "parent": "/"}, {"id": "/a/x.txt", "label": "x.txt", "sub": "100", "parent": "/a"}, {"id": "/a/b", "label": "b", "sub": "文件夹", "parent": "/a"}, {"id": "/a/b/y.txt", "label": "y.txt", "sub": "70", "parent": "/a/b"}], "hi": [], "marks": {"/": "done", "/a": "sel", "/b.txt": "bad", "/a/x.txt": "ok", "/a/b": "sel", "/a/b/y.txt": "ok"}}, "found": {"type": "kv", "rows": [["/a/x.txt", "100", "1"], ["/a/b/y.txt", "70", "2"]], "hi": [], "marks": {}, "cols": ["文件", "大小", "排名"]}}}, {"line": 0, "say": "手算的套路：<b>一层层问下去<\/b>（抛错就往里走），<b>手里只记着目前最大的 k 个<\/b>，新来的只和名单里最差的那个比。下面的动画看代码怎么把这两件事写出来：BFS + 大小为 k 的最小堆。", "stats": {}, "views": {"tree": {"type": "tree", "nodes": [{"id": "/", "label": "/", "sub": "根", "parent": null}, {"id": "/a", "label": "a", "sub": "文件夹", "parent": "/"}, {"id": "/b.txt", "label": "b.txt", "sub": "50", "parent": "/"}, {"id": "/a/x.txt", "label": "x.txt", "sub": "100", "parent": "/a"}, {"id": "/a/b", "label": "b", "sub": "文件夹", "parent": "/a"}, {"id": "/a/b/y.txt", "label": "y.txt", "sub": "70", "parent": "/a/b"}], "hi": [], "marks": {"/": "done", "/a": "sel", "/b.txt": "bad", "/a/x.txt": "ok", "/a/b": "sel", "/a/b/y.txt": "ok"}}, "found": {"type": "kv", "rows": [["/a/x.txt", "100", "1"], ["/a/b/y.txt", "70", "2"]], "hi": [], "marks": {}, "cols": ["文件", "大小", "排名"]}}}]}], "code": "# ===== 题目理解 =====\n# 给定文件系统 API，递归找 root 下最大的 k 个文件，返回 (路径, 大小)。\n# 结果按大小降序排列；同大小时，路径字典序小的在前。\n# 假设：root 是目录，没有软链接或环；文件夹只抛 IsADirectoryError。\n# k <= 0 返回空列表；k 超过文件数时返回全部文件。\n# ===== 样例答案 =====\n# /a/x.txt=100，/a/b/y.txt=70，/b.txt=50，root='/'，k=2\n# -> [('/a/x.txt', 100), ('/a/b/y.txt', 70)]。\n# Follow-up -> [('/a', 170), ('/b.txt', 50)]。\n# ===== 核心思路（分步骤）=====\n# 1. 用 BFS 遍历目录；只有 get_size 抛 IsADirectoryError 才展开子项。\n# 2. Candidate 按“更差”比较：大小更小更差，同大小时路径更大更差。\n# 3. 最小堆只留前 k 名，堆顶 = 当前前 k 名里最差的那个 = 守门员。\n# 4. 未满 k 个就入堆；满了后，新文件比守门员好才替换，否则直接丢。\n#    每次都保留已访问文件的前 k 名，所以遍历结束后堆中就是答案。\n# 5. 最后将堆中候选按 (-size, path) 排序，返回 (路径, 大小)。\n# ===== 代码结构 =====\n# - FS：原样保留合同提供的模拟 API；kids 已建好树，无需另写建图函数。\n# - Candidate：用 __lt__ 定义谁更差，让最差候选在堆顶。\n# - top_k_files(fs, root, k)：BFS 加大小为 k 的最小堆。\n# - top_k_files_by_sort / top_k_files_max_heap：完整排序 / 全量最大堆对照。\n# - subtree_size(fs, root)：显式栈遍历，求一个子树的文件总大小。\n# - top_k_first_level(fs, root, k)：汇总直接子项，排序后截取。\n# - main：初始化样例和边界输入，assert 验证，最后打印 ok。\n# ===== 复杂度 =====\n# F=文件数，N=全部节点数，m=第一级子项数，W=BFS 最大队列长度，S=DFS 最大栈长度。\n# k 按 min(k,F) 计；路径比较和 API 调用按 O(1) 计，log k 在 k<=1 时按常数计。\n# 最小堆主解：时间 O(N + F log k)，因为遍历 N 个节点、维护 k 大小堆并排序 k 项；空间 O(W+k)，因为队列及候选堆、输出各占这些空间。\n# 排序对照：时间 O(N + F log F)，因为遍历后排序 F 项；空间 O(W+F)，因为队列、全部文件、排序临时空间和输出。\n# 最大堆对照：时间 O(N + F + k log F)，因为遍历、heapify F 项和弹出 k 次；空间 O(W+F)，因为队列、全量堆和输出。\n# 第一级 follow-up：时间 O(N + m log(m+1))，因为每个节点求和一次、排序 m 项；空间 O(S+m)，因为 DFS 栈、子项汇总表和排序临时空间。\n# 对比：排序 O(F log F) vs 最小堆 O(F log k)，k 远小于 F 时主解减少筛选时间及候选存储。\n# ===== 解法对比 =====\n# - 最小堆：时间 O(N+F log k)，空间 O(W+k) | 优势：只留 k 个候选 | 劣势：需定义同分比较、最后排序 | 什么时候选它：k 远小于 F、文件流式到达。\n# - 全排序：时间 O(N+F log F)，空间 O(W+F) | 优势：最直白、可直接得到全部排名 | 劣势：存并排序全部文件 | 什么时候选它：数据较少或需要全部排名。\n# - 最大堆：时间 O(N+F+k log F)，空间 O(W+F) | 优势：线性建堆，逐个弹出就是排名顺序 | 劣势：必须存全部文件 | 什么时候选它：文件已在内存、需要持续按排名取下一项。\n\nfrom collections import deque\nimport heapq\n\n\n# 面试官提供的 API，按接口合同原样保留。\nclass FS:  # 模拟面试官给的 API\n    def __init__(self, nodes):          # nodes: [(path, 'F'/'D', size)]\n        self.kind = {'/': 'D'}\n        self.size = {}\n        self.kids = {'/': []}\n        for p, t, s in nodes:\n            self.kind[p] = t\n            if t == 'F': self.size[p] = s\n            else: self.kids.setdefault(p, [])\n            parent = p.rsplit('/', 1)[0] or '/'\n            self.kids.setdefault(parent, []).append(p)\n    def get_size(self, p):\n        if self.kind[p] == 'D': raise IsADirectoryError(p)\n        return self.size[p]\n    def list_dir(self, p):\n        return self.kids[p]\n\n\nclass Candidate:\n    def __init__(self, size, path):\n        self.size = size  # 文件大小 file size。\n        self.path = path  # 文件路径 file path。\n\n    def __lt__(self, other):\n        # 更差 means worse：大小更小，或同大小时路径字典序更大。\n        if self.size != other.size:\n            return self.size < other.size\n        return self.path > other.path\n\n\ndef top_k_files(fs: FS, root: str, k: int) -> list:\n    if k <= 0:\n        return []\n    pending_paths = deque([root])  # BFS 队列 BFS queue，存待访问路径。\n    best_files = []  # 最小堆 min-heap，最多存 k 个 Candidate。\n    while pending_paths:\n        current_path = pending_paths.popleft()  # 当前路径 current path。\n        # API 规定文件夹会抛错，只能这样区分。\n        try:\n            file_size = fs.get_size(current_path)  # 文件大小 file size。\n        except IsADirectoryError:\n            pending_paths.extend(fs.list_dir(current_path))\n            continue\n        candidate = Candidate(file_size, current_path)  # 新候选 new candidate。\n        if len(best_files) < k:\n            heapq.heappush(best_files, candidate)\n        # 堆顶 = 当前前 k 名里最差的那个 = 守门员；更好的新文件才换掉它。\n        elif best_files[0] < candidate:\n            heapq.heappushpop(best_files, candidate)\n        # 否则直接丢弃，新文件进不了当前前 k 名。\n    ordered_files = sorted(best_files, key=lambda item: (-item.size, item.path))\n    return [(item.path, item.size) for item in ordered_files]\n\n\n# ===== 对照 1：全收集再排序 =====\n# 复杂度：时间 O(N+F log F)，因为遍历并排序全部文件；空间 O(W+F)，因为 BFS 队列和全量文件列表、排序临时空间。\ndef top_k_files_by_sort(fs: FS, root: str, k: int) -> list:\n    if k <= 0:\n        return []\n    pending_paths = deque([root])  # BFS 队列 BFS queue，存待访问路径。\n    # 🔴 改动1：用列表存全部 F 个文件，替代主解只留 k 个候选的堆。\n    all_files = []  # 全部文件 all files，存 (路径, 大小)。\n    while pending_paths:\n        current_path = pending_paths.popleft()  # 当前路径 current path。\n        # API 规定文件夹会抛错，只能这样区分。\n        try:\n            file_size = fs.get_size(current_path)  # 文件大小 file size。\n        except IsADirectoryError:\n            pending_paths.extend(fs.list_dir(current_path))\n            continue\n        # 🔴 改动2：每个文件都保留，不与守门员比较。\n        all_files.append((current_path, file_size))\n    # 🔴 改动3：排序全部 F 个文件，再截取；主解只排序堆里的 k 个。\n    all_files.sort(key=lambda entry: (-entry[1], entry[0]))\n    return all_files[:k]\n\n\n# ===== 对照 2：全部文件放进最大堆 =====\n# 复杂度：时间 O(N+F+k log F)，因为遍历、线性建堆并弹出 k 次；空间 O(W+F)，因为 BFS 队列和全量堆、输出。\ndef top_k_files_max_heap(fs: FS, root: str, k: int) -> list:\n    if k <= 0:\n        return []\n    pending_paths = deque([root])  # BFS 队列 BFS queue。\n    # 🔴 改动1：存全部 F 个文件，候选内存 O(F)；主解只保留 k 个，候选内存 O(k)。\n    all_files = []  # 最大堆数据 max-heap entries，存 (-大小, 路径)。\n    while pending_paths:\n        current_path = pending_paths.popleft()\n        # API 规定文件夹会抛错，只能这样区分。\n        try:\n            file_size = fs.get_size(current_path)\n        except IsADirectoryError:\n            pending_paths.extend(fs.list_dir(current_path))\n            continue\n        # 🔴 改动2：负大小让最大文件先弹出，同大小时路径小的先弹出。\n        all_files.append((-file_size, current_path))\n    # 🔴 改动3：全量收集后一次 heapify，建堆时间 O(F)。\n    heapq.heapify(all_files)\n    result = []  # 返回结果 result，存 (路径, 大小)。\n    # 🔴 改动4：按顺序弹出最多 k 项，替代主解对 k 个候选做最终排序。\n    for i in range(min(k, len(all_files))):\n        negative_size, file_path = heapq.heappop(all_files)\n        result.append((file_path, -negative_size))\n    return result\n\n\n# ===== Follow-up 1：第一级子项里最大的 k 个 =====\n# 复杂度：时间 O(N+m log(m+1))，因为遍历求和再排序 m 项；空间 O(S+m)，因为 DFS 栈和第一级汇总表、排序临时空间。\n# 从主解复用遍历思想，将遍历提取为求和函数；每个直接子项分别求和。\n# 单次子树求和：时间 O(子树节点数)，每个节点访问一次；空间 O(S)，因为显式 DFS 栈。\ndef subtree_size(fs, root):\n    # 🔴 改动1：队列改成显式 DFS 栈，避免递归深度超过 1000 的限制。\n    pending_paths = [root]  # 待访问路径栈 pending path stack。\n    # 🔴 改动2：候选堆改成总大小，因为这里只需要一个子树的汇总值。\n    total_size = 0  # 子树总大小 subtree total size。\n    while pending_paths:\n        current_path = pending_paths.pop()\n        # API 规定文件夹会抛错，只能这样区分。\n        try:\n            file_size = fs.get_size(current_path)\n        except IsADirectoryError:\n            pending_paths.extend(fs.list_dir(current_path))\n            continue\n        # 🔴 改动3：累加每个文件的大小，空目录自然返回 0。\n        total_size += file_size\n    return total_size\n\n\ndef top_k_first_level(fs: FS, root: str, k: int) -> list:\n    if k <= 0:\n        return []\n    # 🔴 改动4：从 root 的直接子项开始分别汇总，保留第一级路径作为答案。\n    child_totals = [\n        (child_path, subtree_size(fs, child_path))\n        for child_path in fs.list_dir(root)\n    ]  # 第一级子项及总大小 first-level child totals。\n    # 🔴 改动5：第一级项通常不多，直接按大小降序、路径升序排序。\n    child_totals.sort(key=lambda entry: (-entry[1], entry[0]))\n    return child_totals[:k]\n\n\n# ===== 常见追问：文件多到内存放不下 =====\n# 主解流式维护大小为 k 的堆，避免存全部文件；BFS 队列仍可能很大。\n# 可以改显式 DFS，或使用支持分页的\n# list_dir 按批遍历；当前 API 返回完整子项列表，不能保证总内存只有 O(k)。\n# ===== 常见追问：多线程 / 目录很多 =====\n# get_size 和 list_dir 是 IO，可把互不重叠的子树分给线程，各自保留 top k。\n# 合并各线程的候选再求 top k。若某项不在所属线程的 top k，那个线程内就有\n# 至少 k 项排在它之前，因此它不可能属于全局 top k（含路径打破平局）。\n\n\nif __name__ == '__main__':\n    # 初始化输入 init input。\n    nodes = [\n        ('/a', 'D', 0),\n        ('/a/x.txt', 'F', 100),\n        ('/b.txt', 'F', 50),\n        ('/a/b', 'D', 0),\n        ('/a/b/y.txt', 'F', 70),\n    ]\n    filesystem = FS(nodes)  # 文件系统 filesystem。\n    # 测试用例 test cases：样例、空输入、边界、平局、前缀和深目录。\n    assert top_k_first_level(filesystem, '/', 2) == [('/a', 170), ('/b.txt', 50)]\n    assert top_k_first_level(filesystem, '/', -1) == []\n    assert top_k_first_level(FS([]), '/', 3) == []\n    tied_filesystem = FS([('/ab', 'F', 5), ('/a', 'F', 5), ('/z', 'F', 5)])\n    assert top_k_first_level(tied_filesystem, '/', 2) == [('/a', 5), ('/ab', 5)]\n    empty_directory_fs = FS([('/empty', 'D', 0), ('/zero', 'F', 0)])\n    assert top_k_first_level(empty_directory_fs, '/', 5) == [('/empty', 0), ('/zero', 0)]\n    deep_nodes = []  # 深目录输入 deep directory input。\n    directory_path = ''  # 当前目录路径 current directory path。\n    for i in range(1100):\n        directory_path += '/a'\n        deep_nodes.append((directory_path, 'D', 0))\n    deep_nodes.append((directory_path + '/file', 'F', 7))\n    deep_filesystem = FS(deep_nodes)\n    assert top_k_first_level(deep_filesystem, '/', 1) == [('/a', 7)]\n    # 三个版本共享同一组断言，包括大小相同、路径为前缀的情况。\n    for solve_files in (top_k_files, top_k_files_by_sort, top_k_files_max_heap):\n        assert solve_files(filesystem, '/', 2) == [('/a/x.txt', 100), ('/a/b/y.txt', 70)]\n        assert solve_files(filesystem, '/', 0) == []\n        assert solve_files(filesystem, '/', -1) == []\n        assert solve_files(FS([]), '/', 3) == []\n        assert solve_files(filesystem, '/a/b', 8) == [('/a/b/y.txt', 70)]\n        assert len(solve_files(filesystem, '/', 100)) == 3\n        assert solve_files(tied_filesystem, '/', 1) == [('/a', 5)]\n        assert solve_files(tied_filesystem, '/', 2) == [('/a', 5), ('/ab', 5)]\n        assert solve_files(empty_directory_fs, '/', 5) == [('/zero', 0)]\n        assert solve_files(deep_filesystem, '/', 1) == [(directory_path + '/file', 7)]\n    print('ok')\n"};
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const SRC = D.code, LINES = SRC.split('\n');
+
+/* ---------- 静态部分 ---------- */
+$('lead').innerHTML = D.lead;
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+$('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
+$('whyT').textContent = D.why.title;
+$('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('whyB').innerHTML = D.why.boxes.map(b => '<div class="box ' + (b.win ? 'win' : 'lose') + '"><span class="tag">' + esc(b.tag) + '</span><h3>' + b.title + '</h3><ol>' + b.items.map(x => '<li>' + x + '</li>').join('') + '</ol></div>').join('');
+
+/* 规模滑块：rows 的 expr 是参数的 JS 表达式 */
+const S = D.scale;
+$('scT').textContent = S.title;
+$('scI').innerHTML = (S.intro || []).map(p => '<p>' + p + '</p>').join('');
+const fmt = n => n >= 1e12 ? (n / 1e12).toFixed(1) + ' 万亿' : n >= 1e8 ? (n / 1e8).toFixed(1) + ' 亿' : n >= 1e4 ? (n / 1e4).toFixed(1) + ' 万' : (Math.round(n * 10) / 10).toString();
+$('scS').innerHTML = S.params.map(p => '<div class="sl"><label for="sp_' + p.id + '">' + esc(p.label) + '</label><input id="sp_' + p.id + '" type="range" min="' + p.min + '" max="' + p.max + '" step="' + (p.step || (p.log ? 0.1 : 1)) + '" value="' + p.val + '"><span class="big" id="spv_' + p.id + '"></span></div>').join('');
+const exprs = S.groups.map(g => g.rows.map(r => new Function(...S.params.map(p => p.id), 'const lg=x=>Math.max(1,Math.log2(Math.max(1,x)));return (' + r[1] + ');')));
+function scaleDraw() {
+  const vals = S.params.map(p => { const raw = +$('sp_' + p.id).value; let v = p.log ? Math.round(10 ** raw) : raw; if (p.min_of) v = Math.min(v, vals_tmp[p.min_of] ?? v); vals_tmp[p.id] = v; return v; });
+  S.params.forEach((p, i) => $('spv_' + p.id).textContent = fmt(vals[i]));
+  $('scB').innerHTML = S.groups.map((g, gi) => {
+    const v = g.rows.map((r, ri) => Math.max(0, exprs[gi][ri](...vals))); const mx = Math.max(...v, 1e-9);
+    return '<div class="bars"><h3>' + esc(g.title) + '</h3>' + g.rows.map((r, ri) => '<div class="row"><span>' + esc(r[0]) + '</span><div class="bar ' + (r[2] || '') + '" style="width:' + Math.max(1.5, v[ri] / mx * 100) + '%"></div><span class="v">' + fmt(v[ri]) + esc(g.unit || '') + '</span></div>').join('') + '</div>';
+  }).join('');
+}
+const vals_tmp = {};
+S.params.forEach(p => $('sp_' + p.id).oninput = scaleDraw); scaleDraw();
+$('scN').textContent = S.note || '';
+
+$('opT').textContent = D.ops.title;
+$('opI').innerHTML = (D.ops.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('opH').innerHTML = '<tr>' + D.ops.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>';
+$('opR').innerHTML = D.ops.rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + c + '</b>' : D.ops.code_col === i ? '<code>' + esc(c) + '</code>' : D.ops.cost_col === i ? '<span class="big">' + c + '</span>' : c) + '</td>').join('') + '</tr>').join('');
+
+/* 解法对比：解析代码里的「===== 解法对比 =====」注释 */
+{
+  const a = LINES.findIndex(l => /^# =+ 解法对比/.test(l)); const out = [];
+  if (a >= 0) {
+    let cur = null;
+    for (let i = a + 1; i < LINES.length && LINES[i].startsWith('#') && !/^# =+/.test(LINES[i]); i++) {
+      const l = LINES[i].replace(/^#\s?/, '');
+      if (/^- /.test(l)) { cur = l.slice(2); out.push(cur); } else if (cur !== null) out[out.length - 1] += ' ' + l.trim();
+    }
+  }
+  const KW = /(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/g;
+  const rows = out.map(t => {
+    const ci = t.search(/[：:]/); const name = ci >= 0 ? t.slice(0, ci) : t; const body = ci >= 0 ? t.slice(ci + 1) : '';
+    const fk = body.search(/(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/);
+    const head = (fk >= 0 ? body.slice(0, fk) : body).replace(/[|；;。，,\s]+$/, '');
+    const parts = {}; let m; const re = new RegExp(KW.source, 'g'); const idx = [];
+    while ((m = re.exec(body))) idx.push([m.index, m[1], m.index + m[0].length]);
+    idx.forEach(([i, k, j], n) => { const v = body.slice(j, n + 1 < idx.length ? idx[n + 1][0] : body.length).replace(/[|；;。，,\s]+$/, '').trim(); const key = k === '优势' ? 'a' : k === '劣势' ? 'd' : 'w'; parts[key] = parts[key] ? parts[key] + '；' + v : v; });
+    const spm = head.match(/(额外|辅助)?空间/); const sp = spm ? spm.index : -1;   // 「额外空间」整个算空间列的标签，别把「额外」留在时间列
+    let tm = (sp >= 0 ? head.slice(0, sp) : head).replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim();
+    let spc = sp >= 0 ? head.slice(sp + spm[0].length).replace(/^[\s：:]+/, '').trim() : '';
+    const both = head.match(/时间\s*[\/、和]\s*空间(?:均为|都是|均)?\s*(O\([^)]*\))/);   // 「初始化时间/空间 O(S)，抽样 O(1)」：两列共用 O(S)
+    if (both) { tm = head.replace(both[0], " " + both[1]).replace(/\s+/g, " ").replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim(); spc = both[1]; }
+    if (!parts.w && parts.d) { let k = parts.d.search(/\s*\|\s*/); if (k < 0) k = parts.d.search(/[；;，,]\s*(?=适合|适用|选用)/); if (k >= 0) { parts.w = parts.d.slice(k).replace(/^[\s|；;，,]+/, ''); parts.d = parts.d.slice(0, k).trim(); } }
+    if (!parts.w && parts.a) { const k = parts.a.search(/[；;]\s*(?=适合|适用)/); if (k >= 0) { parts.w = parts.a.slice(k + 1).trim(); parts.a = parts.a.slice(0, k).trim(); } }
+    parts.w = (parts.w || '').replace(/^(适合|适用|选用)(?:于|在)?[：:]?\s*/, '')   // 「适用于…」要连「于」一起去掉.replace(/[|。\s]+$/, '');
+    return [name, tm, spc, parts.a || '', parts.d || '', parts.w || ''];
+  });
+  $('cmpR').innerHTML = rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + esc(c) + '</b>' : i < 3 ? '<span class="big">' + esc(c) + '</span>' : esc(c)) + '</td>').join('') + '</tr>').join('');
+  $('cmpN').innerHTML = D.cmp_note || '';
+}
+
+$('extra').innerHTML = (D.extra || []).map((x, i) => '<section class="band" id="' + x.id + '"' + (i % 2 ? '' : ' style="background:var(--skyp)"') + '><div class="wrap"><h2>' + esc(x.title) + '</h2><div class="extra">' + x.html + '</div></div></section>').join('');
+$('umlB').innerHTML = D.uml.map((u, i) => '<div><h3>' + esc(u.title) + '</h3><div class="mermaid" id="m' + i + '">' + esc(u.src) + '</div></div>').join('');
+$('full').textContent = SRC;
+$('copy').onclick = async () => { try { await navigator.clipboard.writeText(SRC); $('copy').textContent = '已复制'; } catch (e) { $('copy').textContent = '复制失败，请手动选中'; } };
+
+/* ---------- 代码面板：显示当前行所在的顶层函数/类 ---------- */
+const blocks = [];
+for (let i = 0; i < LINES.length; i++) {
+  if (/^(def |class |async def |@)/.test(LINES[i]) && !(i > 0 && /^@/.test(LINES[i - 1]))) {
+    let j = i + 1; while (j < LINES.length && (LINES[j] === '' || /^\s/.test(LINES[j]) || /^@/.test(LINES[j - 1]) && /^(def|class)/.test(LINES[j]))) j++;
+    while (j > i + 1 && LINES[j - 1] === '') j--;
+    blocks.push([i, j]);
+  }
+}
+let shown = null;
+function showCode(line) {
+  const idx = line - 1; let b = blocks.find(([s, e]) => idx >= s && idx < e);
+  if (!b) b = [Math.max(0, idx - 12), Math.min(LINES.length, idx + 13)];
+  const key = b.join(',');
+  if (shown !== key) {
+    shown = key;
+    $('code').innerHTML = LINES.slice(b[0], b[1]).map((l, k) => {
+      const h = l.search(/#(?=[^'"]*$)/); const body = h >= 0 ? esc(l.slice(0, h)) + '<span class="cm">' + esc(l.slice(h)) + '</span>' : esc(l);
+      return '<span class="ln" data-n="' + (b[0] + k + 1) + '">' + (body || ' ') + '</span>';
+    }).join('');
+    const hd = LINES.slice(b[0], b[1]).find(l => /^(?:async )?(?:def|class) /.test(l)) || ''; const m = hd.match(/^(?:async )?(?:def|class) (\w+)/); $('fn').textContent = m ? (hd.startsWith('class') ? 'class ' : 'def ') + m[1] + '  ·  第 ' + (b[0] + 1) + '–' + b[1] + ' 行' : '第 ' + (b[0] + 1) + '–' + b[1] + ' 行';
+  }
+  document.querySelectorAll('.codep .ln').forEach(el => el.classList.toggle('hl', +el.dataset.n === line));
+  const hl = document.querySelector('.codep .ln.hl'); if (hl) { const pre = $('code'); pre.scrollTop = Math.max(0, hl.offsetTop - pre.clientHeight / 2); }
+}
+
+/* ---------- 视图渲染器 ---------- */
+const cls = (v, k) => (v.marks && v.marks[k]) || '';
+const hasHi = (v, k) => (v.hi || []).some(h => String(h) === String(k));
+const R = {
+  array(v) {
+    const ptr = {}; for (const [n, i] of Object.entries(v.ptrs || {})) { if (Array.isArray(i)) (ptr[n] = ptr[n] || []).push(...i); else if (i !== null && i !== undefined) (ptr[i] = ptr[i] || []).push(n); }
+    return '<div class="arr">' + v.items.map((x, i) => '<div class="c ' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '"><span class="i">' + esc(v.labels ? v.labels[i] : i) + '</span><div class="v">' + esc(x) + '</div><span class="p">' + esc((ptr[i] || []).join(' ')) + '</span></div>').join('') + (v.items.length ? '' : '<span class="note">空</span>') + '</div>';
+  },
+  grid(v) {
+    const rl = v.rowlab, cl = v.collab;
+    return '<div class="scroll"><table class="grid">' + (cl ? '<tr>' + (rl ? '<th></th>' : '') + cl.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + v.cells.map((row, r) => '<tr>' + (rl ? '<th>' + esc(rl[r]) + '</th>' : '') + row.map((x, c) => '<td><div class="' + cls(v, r + ',' + c) + (hasHi(v, r + ',' + c) ? ' hi' : '') + '">' + esc(x) + '</div></td>').join('') + '</tr>').join('') + '</table></div>';
+  },
+  list(v) {
+    return '<div class="lst' + (v.vertical ? ' vert' : '') + '">' + (v.items.length ? v.items.map((x, i) => '<span class="' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '">' + esc(x) + '</span>').join('') : '<span class="dim">空</span>') + '</div>';
+  },
+  kv(v) {
+    return '<div class="scroll"><table class="kv">' + (v.cols ? '<tr>' + v.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + (v.rows.length ? v.rows.map(r => '<tr class="' + cls(v, r[0]) + (hasHi(v, r[0]) ? ' cur' : '') + '">' + r.map(c => '<td>' + esc(c) + '</td>').join('') + '</tr>').join('') : '<tr><td class="note">空</td></tr>') + '</table></div>';
+  },
+  intervals(v) {
+    const lo = v.lo, hi = v.hi_x, span = Math.max(1e-9, hi - lo), x = t => (t - lo) / span * 100;
+    const rows = {}; v.bars.forEach(b => (rows[b.row ?? b.label] = rows[b.row ?? b.label] || []).push(b));
+    return '<div class="ivs">' + Object.entries(rows).map(([r, bs]) => '<div class="row"><span>' + esc(r) + '</span><div class="lane">' + bs.map(b => '<div class="b ' + (b.cls || '') + '" style="left:' + x(b.s) + '%;width:' + Math.max(1, x(b.e) - x(b.s)) + '%" title="' + esc(b.s + '–' + b.e) + '">' + esc(b.text ?? (b.s + '–' + b.e)) + '</div>').join('') + (v.cursor !== undefined && v.cursor !== null ? '<div class="cursor" style="left:' + x(v.cursor) + '%"></div>' : '') + '</div></div>').join('') + '<div class="axis"><span>' + esc(lo) + '</span><span>' + esc(hi) + '</span></div></div>';
+  },
+  text(v) { return '<div class="txt">' + v.html + '</div>'; },
+  heap(v) { return svgTree(v.items.map((it, i) => ({id: i, label: Array.isArray(it) ? it[0] : it, sub: Array.isArray(it) ? it[1] : '', parent: i ? (i - 1) >> 1 : null})), v, true); },
+  tree(v) { return svgTree(v.nodes, v, false); },
+  graph(v) {
+    const W = 460, H = v.height || 300, n = v.nodes.length, P = {};
+    v.nodes.forEach((nd, i) => { const a = 2 * Math.PI * i / Math.max(1, n) - Math.PI / 2; P[nd.id] = [(nd.x ?? (.5 + .4 * Math.cos(a))) * (W - 70) + 35, (nd.y ?? (.5 + .4 * Math.sin(a))) * (H - 70) + 35]; });
+    let s = '<defs><marker id="ar" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--mute)"/></marker><marker id="arh" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--coral)"/></marker></defs>';
+    for (const e of v.edges) {
+      const [a, b] = [P[e.a], P[e.b]]; if (!a || !b) continue; const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1, r = 22;
+      const x1 = a[0] + dx / L * r, y1 = a[1] + dy / L * r, x2 = b[0] - dx / L * r, y2 = b[1] - dy / L * r;
+      const col = e.cls === 'hi' || e.cls === 'cur' ? 'var(--coral)' : e.cls === 'ok' ? 'var(--good)' : e.cls === 'dim' ? 'var(--line)' : e.cls === 'bad' ? 'var(--coral)' : 'var(--mute)';
+      s += '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" stroke="' + col + '" stroke-width="' + (e.cls && e.cls !== 'dim' ? 4 : 2) + '"' + (e.cls === 'bad' ? ' stroke-dasharray="6 5"' : '') + (v.directed ? ' marker-end="url(#' + (e.cls === 'hi' || e.cls === 'cur' ? 'arh' : 'ar') + ')"' : '') + '/>';
+      if (e.label !== undefined && e.label !== '') s += '<text x="' + ((x1 + x2) / 2 + 4) + '" y="' + ((y1 + y2) / 2 - 4) + '" font-size="12" fill="var(--ink)">' + esc(e.label) + '</text>';
+    }
+    for (const nd of v.nodes) s += node(P[nd.id][0], P[nd.id][1], nd.label ?? nd.id, nd.sub, cls(v, nd.id), hasHi(v, nd.id), 22);
+    return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="图">' + s + '</svg>';
+  },
+};
+function node(x, y, label, sub, c, h, r) {
+  const fill = {cur: 'var(--sun)', ok: 'var(--good)', bad: 'var(--coral)', done: 'var(--sky)', sel: '#a78bfa', dim: 'var(--card)'}[c] || 'var(--card)';
+  const ink = c === 'done' || c === 'ok' || c === 'bad' ? '#fff' : c === 'cur' || c === 'sel' ? '#14142b' : 'var(--ink)';
+  let s = '<circle cx="' + x + '" cy="' + y + '" r="' + r + '" fill="' + fill + '" stroke="' + (h ? 'var(--coral)' : 'var(--line)') + '" stroke-width="' + (h ? 5 : 2) + '"' + (c === 'dim' ? ' opacity=".45"' : '') + '/>';
+  s += '<text x="' + x + '" y="' + (y + (sub !== undefined && sub !== '' ? -2 : 5)) + '" text-anchor="middle" font-size="' + (String(label).length > 4 ? 11 : 15) + '" font-weight="600" fill="' + ink + '">' + esc(String(label).slice(0, 9)) + '</text>';
+  if (sub !== undefined && sub !== '') s += '<text x="' + x + '" y="' + (y + 13) + '" text-anchor="middle" font-size="10" fill="' + ink + '">' + esc(String(sub).slice(0, 10)) + '</text>';
+  return s;
+}
+function svgTree(nodes, v, isHeap) {
+  if (!nodes.length) return '<p class="note">空</p>';
+  const kids = {}, byId = {}; let root = null;
+  nodes.forEach(n => { byId[n.id] = n; if (n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))) root = root ?? n.id; else (kids[n.parent] = kids[n.parent] || []).push(n.id); });
+  const roots = nodes.filter(n => n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))).map(n => n.id);
+  const pos = {}; let leaf = 0, maxd = 0;
+  const lay = (id, d) => { maxd = Math.max(maxd, d); const ks = kids[id] || []; if (!ks.length) { pos[id] = [leaf++, d]; return; } ks.forEach(k => lay(k, d + 1)); pos[id] = [(pos[ks[0]][0] + pos[ks[ks.length - 1]][0]) / 2, d]; };
+  roots.forEach(r => lay(r, 0));
+  const W = 460, rowH = 74, H = (maxd + 1) * rowH + 30, r = 24, X = i => (i + .5) / Math.max(1, leaf) * W, Y = d => 40 + d * rowH;
+  let s = '';
+  nodes.forEach(n => { if (pos[n.parent] && pos[n.id]) s += '<line x1="' + X(pos[n.parent][0]) + '" y1="' + Y(pos[n.parent][1]) + '" x2="' + X(pos[n.id][0]) + '" y2="' + Y(pos[n.id][1]) + '" stroke="var(--line)" stroke-width="3"/>'; });
+  nodes.forEach(n => { const [i, d] = pos[n.id]; s += node(X(i), Y(d), n.label ?? n.id, n.sub, cls(v, n.id), hasHi(v, n.id), r); if (isHeap) s += '<text x="' + (X(i) + r + 2) + '" y="' + (Y(d) - r + 4) + '" font-size="10" fill="var(--mute)">[' + n.id + ']</text>'; });
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="树">' + s + '</svg>';
+}
+
+/* ---------- 先把题目读懂：白话 + 样例输入输出图 + 易读错的规则 + 先问清 ---------- */
+const U = D.understand;
+const drawViews = vs => Object.entries(vs || {}).map(([lab, v]) => '<div class="lab">' + esc(lab) + '</div><div class="vw">' + (typeof v === 'string' ? '<p>' + v + '</p>' : R[v.type](v)) + '</div>').join('');
+if (U) {
+  let h = '<h2>先把题目读懂</h2>' + (U.plain || []).map(p => '<p>' + p + '</p>').join('');
+  (U.examples || []).forEach(ex => {
+    h += '<h3>' + esc(ex.name || '样例') + '</h3><div class="io"><div class="side"><h4>输入</h4>' + drawViews(ex.input) + '</div><div class="arrow" aria-hidden="true">→</div><div class="side"><h4>输出</h4>' + drawViews(ex.output) + '</div></div>' + (ex.why ? '<div class="why">' + ex.why + '</div>' : '');
+  });
+  const I = U.idea || {}; const ol = xs => '<ol>' + xs.map(x => '<li>' + x + '</li>').join('') + '</ol>';
+  if (I.signals || I.derive) h += '<h3>怎么想到这个算法</h3>' + (I.signals ? '<p><b>题目里的信号：</b></p>' + ol(I.signals) : '') + (I.derive ? '<p><b>从手算一步步推到算法：</b></p>' + ol(I.derive) : '');
+  if (I.why) h += '<h3>为什么这个算法能解这道题</h3>' + ol(I.why);
+  if (I.not) h += '<h3>直觉做法为什么不行</h3>' + ol(I.not);
+  if (U.rules && U.rules.length) h += '<h3>容易读错的规则</h3><table class="rules">' + U.rules.map(r => '<tr><td>' + r.rule + '</td><td>' + (r.eg || '') + '</td></tr>').join('') + '</table>';
+  if (U.ask && U.ask.length) h += '<h3>开写前先问清</h3><ol>' + U.ask.map(a => '<li>' + a + '</li>').join('') + '</ol>';
+  h += '<p class="note">下面第一个动画「' + esc((D.scenes.find(s => s.kind === 'read') || {}).name || '读题') + '」不跑代码，像人一样把样例手算一遍；后面的动画才跑真实代码。</p>';
+  $('und').innerHTML = h; $('und').hidden = false;
+  $('card').innerHTML = U.card || ((U.plain || []).map(p => '<p>' + p + '</p>').join(''));
+}
+
+/* ---------- 动画 ---------- */
+let SC = 0, step = -1, timer = null;
+$('scenes').innerHTML = D.scenes.length > 1 ? D.scenes.map((s, i) => '<button data-i="' + i + '" aria-pressed="' + (i === 0) + '">' + esc(s.name) + '</button>').join('') : '';
+$('scenes').onclick = e => { const b = e.target.closest('button'); if (!b) return; stop(); SC = +b.dataset.i; step = -1; document.querySelectorAll('#scenes button').forEach(x => x.setAttribute('aria-pressed', x === b)); build(); render(); };
+function build() {
+  const sc = D.scenes[SC];
+  $('views').className = 'views' + (sc.panels.length > 1 && sc.panels.every(p => !p.wide) && sc.panels.length % 2 === 0 ? ' two-col' : '');
+  $('views').innerHTML = sc.panels.map(p => '<div class="panel' + (p.wide ? ' wide' : '') + '"><h3>' + esc(p.title) + '</h3><div class="vw" id="v_' + p.id + '"></div>' + (p.note ? '<div class="note">' + esc(p.note) + '</div>' : '') + '</div>').join('');
+  shown = null;
+}
+function render() {
+  const sc = D.scenes[SC], F = sc.frames, st = step < 0 ? sc.start || F[0] : F[step];
+  for (const p of sc.panels) { const v = st.views[p.id]; $('v_' + p.id).innerHTML = v ? R[v.type || p.type](v) : '<p class="note">（这一步没用到）</p>'; }
+  const rd = sc.kind === 'read';
+  $('code').hidden = rd; $('card').hidden = !rd; $('codeT').textContent = rd ? '题目卡（读题，不跑代码）' : '正在执行哪一行';
+  if (rd) { $('fn').textContent = '照题意手算样例'; shown = null; } else showCode(st.line);
+  $('say').innerHTML = step < 0 ? (sc.intro || '点「下一步」开始。') : st.say;
+  $('stats').innerHTML = Object.entries(st.stats || {}).map(([k, v]) => '<span>' + esc(k) + ' <b>' + esc(v) + '</b></span>').join('');
+  $('bar').style.width = ((step + 1) / F.length * 100) + '%';
+}
+const go = d => { step = Math.max(-1, Math.min(D.scenes[SC].frames.length - 1, step + d)); render(); if (step === D.scenes[SC].frames.length - 1) stop(); };
+const stop = () => { clearInterval(timer); timer = null; $('play').textContent = '自动播放'; };
+$('next').onclick = () => go(1); $('prev').onclick = () => go(-1);
+$('reset').onclick = () => { stop(); step = -1; render(); };
+$('play').onclick = () => { if (timer) return stop(); if (step === D.scenes[SC].frames.length - 1) step = -1; $('play').textContent = '暂停'; timer = setInterval(() => go(1), +$('speed').value); };
+$('speed').onchange = () => { if (timer) { stop(); $('play').click(); } };
+document.addEventListener('keydown', e => { if (e.target.closest('input,select')) return; if (e.key === 'ArrowRight') go(1); if (e.key === 'ArrowLeft') go(-1); });
+build(); render();
+window.__viz = {scenes: D.scenes.length, frames: D.scenes.map(s => s.frames.length), go, pick: i => $('scenes').querySelectorAll('button')[i]?.click()};
+
+try { mermaid.initialize({startOnLoad: false, theme: matchMedia('(prefers-color-scheme: dark)').matches || document.documentElement.dataset.theme === 'dark' ? 'dark' : 'default'}); mermaid.run({nodes: document.querySelectorAll('.mermaid')}); } catch (e) {}
+}
+</script>
+<script>(function(){const send=()=>parent.postMessage({g01read:document.documentElement.scrollHeight},"*");new ResizeObserver(send).observe(document.body);addEventListener("load",send);setTimeout(send,500);})();</script></body>
+</html>

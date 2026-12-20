@@ -1,0 +1,532 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 20 题 · 俄罗斯套娃信封</title>
+<meta name="claude:search" content="一个讲解俄罗斯套娃信封（Russian Doll Envelopes，LC 354，二维偏序最长链 / LIS）的交互动画页：看为什么按宽升序、同宽高降序排序就能把二维压成一维，tails 数组怎么用红蓝边界二分（left=-1、right=len）决定 append 还是替换，为什么替换成更小的结尾，再看 follow-up 里用 previous 前驱数组恢复一条真实的最长链。页面对比暴力、O(N²) DP、tails 二分的时间空间，有规模滑块、操作代价表、流程图和类图、完整 Python 代码。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=ZCOOL+KuaiLe&family=Noto+Sans+SC:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0e1020);--ink:light-dark(#14142b,#f1f1fa);--mute:light-dark(#5b5b78,#a9a9c4);
+--sky:light-dark(#2b6fff,#4d86ff);--skyp:light-dark(#e8efff,#161c3a);--coral:light-dark(#ff4f6d,#ff6b85);--sun:#ffc93c;
+--card:light-dark(#f6f7fb,#171a30);--line:light-dark(#dcdff0,#2a2e4c);--good:light-dark(#0f9d6b,#34d399);--code:light-dark(#0f1226,#0a0c1a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Noto Sans SC",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"ZCOOL KuaiLe","Noto Sans SC",sans-serif;font-weight:400;line-height:1.1;margin:0 0 .4em}
+h1{font-size:clamp(32px,5vw,50px)}h2{font-size:clamp(26px,3.4vw,38px)}h3{font-size:22px}
+p{margin:.3em 0 .8em;max-width:70ch}
+.band{padding-block:clamp(28px,4vw,60px);padding-inline:max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.hero{background:var(--sky);color:#fff}
+.hero p{color:#eaf0ff;font-size:17px}
+.hero b{color:var(--sun)}
+pre,.scroll{overflow-x:auto}
+code,pre{font-family:"JetBrains Mono",ui-monospace,monospace}
+nav.scroll{display:flex;gap:8px;flex-wrap:nowrap;margin-top:14px}
+nav.scroll a{flex:none;color:#fff;background:rgba(255,255,255,.16);padding:8px 14px;border-radius:999px;text-decoration:none;font-size:14px}
+/* stage */
+.stage{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.25fr) minmax(0,1.15fr);gap:14px;margin-top:18px}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.codep{grid-column:1/-1}}
+@media(max-width:640px){.stage{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.panel h3{font-size:19px;margin-bottom:8px}
+.tree div{display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:8px;font-size:14px;transition:background .25s}
+.tree .sz{margin-left:auto;font:600 13px "JetBrains Mono",monospace;padding:1px 7px;border-radius:999px;background:var(--card)}
+.tree .cur{background:var(--sun);color:#14142b}
+.tree .inheap .sz{background:var(--sky);color:#fff}
+.tree .gone{opacity:.45;text-decoration:line-through}
+.tree .queued{outline:2px dashed var(--sky)}
+.q{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;min-height:30px}
+.q span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:2px 8px}
+.qlab{font-size:13px;color:var(--mute);margin-top:10px}
+svg text{font-family:"JetBrains Mono",monospace}
+#heap{width:100%;height:300px;display:block}
+.incoming{display:flex;align-items:center;gap:10px;min-height:46px;font-size:15px}
+.chip{font:600 14px "JetBrains Mono",monospace;padding:6px 12px;border-radius:12px;background:var(--coral);color:#fff}
+.chip.ok{background:var(--good)}.chip.no{background:var(--mute)}
+.codep pre{margin:0;background:var(--code);color:#dfe3ff;border-radius:12px;padding:10px 0;font-size:12.5px;line-height:1.55;max-height:430px}
+.codep .ln{display:block;padding:0 12px;white-space:pre}
+.codep .ln.hl{background:rgba(255,201,60,.28);box-shadow:inset 4px 0 0 var(--sun)}
+.codep .cm{color:#8f97c9}
+.say{grid-column:1/-1;display:grid;grid-template-columns:auto minmax(0,1fr);gap:14px;align-items:center}
+.bubble{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px 18px;font-size:17px;position:relative;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.bubble:before{content:"";position:absolute;left:-12px;top:22px;border:8px solid transparent;border-right:12px solid var(--bg)}
+.ctl{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button,select{font:600 16px "Noto Sans SC",sans-serif;min-height:44px;padding:0 18px;border-radius:12px;border:0;background:#fff;color:#14142b;cursor:pointer}
+button.main{background:var(--sun)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--sun);outline-offset:2px}
+.stats{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}
+.stats span{background:rgba(255,255,255,.16);padding:6px 12px;border-radius:10px;font-size:14px}
+.stats b{font:600 16px "JetBrains Mono",monospace;color:var(--sun)}
+.prog{flex:1 1 160px;height:8px;background:rgba(255,255,255,.25);border-radius:9px;overflow:hidden}
+.prog i{display:block;height:100%;background:var(--sun);width:0}
+/* sections */
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}
+@media(max-width:760px){.two{grid-template-columns:minmax(0,1fr)}}
+.box{background:var(--card);border-radius:18px;padding:18px}
+.box.win{box-shadow:inset 0 0 0 3px var(--good)}
+.box.lose{box-shadow:inset 0 0 0 3px var(--coral)}
+.tag{display:inline-block;font-size:13px;font-weight:800;padding:2px 10px;border-radius:999px;color:#fff;background:var(--good);margin-bottom:8px}
+.box.lose .tag{background:var(--coral)}
+ol,ul{padding-left:1.3em;margin:.3em 0}li{margin:.25em 0}
+.bars .row{display:grid;grid-template-columns:7.5em minmax(0,1fr) 9em;gap:10px;align-items:center;margin:8px 0;font-size:15px}
+.bars .bar{height:22px;border-radius:7px;background:var(--sky);transition:width .3s}
+.bars .bar.c{background:var(--coral)}.bars .bar.g{background:var(--good)}
+.bars .v{font:13px "JetBrains Mono",monospace;color:var(--mute);text-align:right}
+.sl{display:grid;grid-template-columns:7.5em minmax(0,1fr) 6em;gap:10px;align-items:center;margin:10px 0}
+input[type=range]{width:100%;accent-color:var(--sky);height:32px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:800}
+td code{font-size:13px;background:var(--card);padding:1px 6px;border-radius:6px}
+.big{font:600 15px "JetBrains Mono",monospace;color:var(--sky)}
+.mermaid{background:var(--card);border-radius:18px;padding:14px;overflow-x:auto}
+.full pre{background:var(--code);color:#dfe3ff;border-radius:14px;padding:16px;font-size:13px;line-height:1.55;max-height:640px}
+.copy{float:right;margin-bottom:8px}
+.note{font-size:13px;color:var(--mute)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:800}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* Python 高亮配色（深色代码底，两种主题都用同一套） */
+pre .kw{color:#c792ea}pre .bi{color:#82aaff}pre .fn{color:#ffcb6b;font-weight:600}pre .ca{color:#89ddff}
+pre .st{color:#c3e88d}pre .nu{color:#f78c6c}pre .dc{color:#f07178}pre .cm{color:#8f97c9;font-style:italic}
+pre .red{display:block;background:rgba(255,80,80,.16);box-shadow:inset 3px 0 #ff5a5a}
+code,pre{font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0}
+.copyrow{display:flex;gap:8px;margin:0 0 10px}
+
+/* ---- 通用视图 ---- */
+.stage{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr)}}
+.views{display:grid;gap:14px;align-content:start}
+.views.two-col{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+@media(max-width:640px){.views.two-col{grid-template-columns:minmax(0,1fr)}}
+.panel.wide{grid-column:1/-1}
+.panel .note{margin-top:6px}
+.vw svg{width:100%;display:block}
+.arr{display:flex;flex-wrap:wrap;gap:6px 4px}
+.arr .c{display:flex;flex-direction:column;align-items:center;min-width:42px}
+.arr .v{min-width:42px;min-height:40px;padding:0 8px;display:grid;place-items:center;border-radius:10px;background:var(--card);border:2px solid var(--line);font:600 15px "JetBrains Mono",monospace;transition:background .2s}
+.arr .i{font:11px "JetBrains Mono",monospace;color:var(--mute)}
+.arr .p{font:600 11px "Noto Sans SC",sans-serif;color:var(--coral);min-height:15px;text-align:center;line-height:1.2}
+.grid{border-collapse:separate;border-spacing:4px;width:auto}
+.grid td,.grid th{padding:0;border:0;text-align:center;font:600 14px "JetBrains Mono",monospace}
+.grid td>div{min-width:38px;height:38px;padding:0 4px;display:grid;place-items:center;border-radius:9px;background:var(--card);border:2px solid var(--line);transition:background .2s}
+.grid th{font:11px "JetBrains Mono",monospace;color:var(--mute);font-weight:400;padding:0 4px}
+.kv{width:100%;font-size:14px}
+.kv td,.kv th{padding:6px 8px}
+.kv td:first-child{font:600 13px "JetBrains Mono",monospace}
+.kv tr.cur td{background:var(--sun);color:#14142b}
+.kv tr.ok td{background:color-mix(in srgb,var(--good) 22%,transparent)}
+.kv tr.bad td{background:color-mix(in srgb,var(--coral) 22%,transparent)}
+.kv tr.dim td{opacity:.45}
+.lst{display:flex;flex-wrap:wrap;gap:6px;min-height:30px}
+.lst span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:3px 9px;border:2px solid transparent}
+.lst.vert{flex-direction:column;align-items:stretch}
+.ivs .row{display:grid;grid-template-columns:6.5em minmax(0,1fr);gap:8px;align-items:center;margin:5px 0;font-size:13px}
+.ivs .lane{position:relative;height:24px;background:var(--card);border-radius:7px}
+.ivs .b{position:absolute;top:2px;bottom:2px;border-radius:6px;background:var(--sky);color:#fff;font:600 11px "JetBrains Mono",monospace;display:grid;place-items:center;overflow:hidden;white-space:nowrap}
+.ivs .cursor{position:absolute;top:-4px;bottom:-4px;width:3px;background:var(--coral);border-radius:2px}
+.ivs .axis{display:flex;justify-content:space-between;font:11px "JetBrains Mono",monospace;color:var(--mute);margin-left:calc(6.5em + 8px)}
+.txt{font-size:15px}
+/* 标记颜色 */
+.cur{--mk:var(--sun)}.ok{--mk:var(--good)}.bad{--mk:var(--coral)}.done{--mk:var(--sky)}.sel{--mk:#a78bfa}
+.arr .cur .v,.arr .ok .v,.arr .bad .v,.arr .done .v,.arr .sel .v,.grid td>div.cur,.grid td>div.ok,.grid td>div.bad,.grid td>div.done,.grid td>div.sel,.lst span.cur,.lst span.ok,.lst span.bad,.lst span.done,.lst span.sel{background:var(--mk);border-color:var(--mk);color:#14142b}
+.arr .done .v,.grid td>div.done,.lst span.done,.ivs .b.done{color:#fff}
+.arr .hi .v,.grid td>div.hi,.lst span.hi{border-color:var(--coral);box-shadow:0 0 0 3px color-mix(in srgb,var(--coral) 35%,transparent)}
+.arr .dim,.grid td>div.dim,.lst span.dim{opacity:.4}
+.ivs .b.ok{background:var(--good)}.ivs .b.bad{background:var(--coral)}.ivs .b.cur{background:var(--sun);color:#14142b}.ivs .b.dim{opacity:.35}.ivs .b.sel{background:#a78bfa}
+.scenes{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.scenes button{background:rgba(255,255,255,.16);color:#fff}
+.scenes button[aria-pressed=true]{background:#fff;color:#14142b}
+.fnname{font:600 12px "JetBrains Mono",monospace;color:var(--mute);margin:-4px 0 6px}
+.extra{max-width:900px}
+.codep pre{position:relative}
+.und{background:var(--bg);color:var(--ink);border-radius:22px;padding:18px 20px;margin:16px 0 18px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.und h2{margin:0 0 8px;font-size:22px}.und h3{margin:16px 0 8px;font-size:17px}
+.und p,.und li{color:var(--ink);font-size:15.5px;line-height:1.7}.und p{margin:4px 0}
+.und .io{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:12px;align-items:center;margin:8px 0}
+.und .io .side{background:var(--card);border-radius:14px;padding:10px 12px;min-width:0}
+.und .io .side h4{margin:0 0 6px;font-size:13px;color:var(--mute);letter-spacing:.04em}
+.und .io .arrow{font-size:28px;font-weight:700;color:var(--sky)}
+.und .io .lab{font-size:12.5px;color:var(--mute);margin:6px 0 2px}
+.und .why{background:color-mix(in srgb,var(--sun) 22%,transparent);border-radius:12px;padding:8px 12px;margin:6px 0 4px}
+.und table.rules{width:100%;border-collapse:collapse;font-size:14.5px}.und table.rules td{border-top:1px solid var(--line);padding:7px 6px;vertical-align:top}
+.und table.rules td:first-child{width:46%;font-weight:600}
+@media(max-width:640px){.und .io{grid-template-columns:minmax(0,1fr)}.und .io .arrow{transform:rotate(90deg);justify-self:center}.und table.rules td{display:block;width:auto!important}}
+.codep .card{background:var(--bg);color:var(--ink);border-radius:12px;padding:12px 14px;font-size:14px;line-height:1.7;max-height:430px;overflow:auto}
+.codep .card p{margin:4px 0;color:var(--ink)}
+.und b,.codep .card b{color:var(--ink);background:color-mix(in srgb,var(--sun) 45%,transparent);padding:0 3px;border-radius:4px}
+td code{overflow-wrap:anywhere;word-break:break-all}
+.kv tr.sel td{background:color-mix(in srgb,#a78bfa 30%,transparent)}
+.kv tr.done td{background:color-mix(in srgb,var(--sky) 25%,transparent)}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<section class="band hero" id="top">
+<div class="wrap">
+<h1 id="h1">第 20 题 · 俄罗斯套娃信封</h1>
+<p id="lead"></p>
+<div class="und" id="und" hidden></div>
+<nav class="scroll" id="nav"></nav>
+<div class="scenes" id="scenes"></div>
+<div class="stage" id="stage">
+  <div class="views" id="views"></div>
+  <div class="panel codep">
+    <h3 id="codeT">正在执行哪一行</h3>
+    <div class="fnname" id="fn"></div>
+    <pre id="code"></pre>
+    <div class="card" id="card" hidden></div>
+  </div>
+  <div class="say">
+    <svg width="74" height="84" viewBox="0 0 74 84" aria-hidden="true">
+      <ellipse cx="37" cy="80" rx="22" ry="4" fill="rgba(0,0,0,.18)"/>
+      <path d="M14 70 Q37 46 60 70 Z" fill="#ff4f6d"/>
+      <circle cx="37" cy="36" r="24" fill="#ffe1cf"/>
+      <path d="M13 34 Q14 10 37 9 Q61 10 61 34 Q52 22 37 24 Q22 22 13 34Z" fill="#2a2350"/>
+      <path d="M24 8 L30 0 L37 7 L44 0 L50 8 Z" fill="#ffc93c"/>
+      <circle cx="28" cy="38" r="4.5" fill="#2a2350"/><circle cx="46" cy="38" r="4.5" fill="#2a2350"/>
+      <circle cx="29.5" cy="36.5" r="1.6" fill="#fff"/><circle cx="47.5" cy="36.5" r="1.6" fill="#fff"/>
+      <ellipse cx="22" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/><ellipse cx="52" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/>
+      <path d="M32 48 Q37 52 42 48" stroke="#2a2350" stroke-width="2" fill="none" stroke-linecap="round"/>
+    </svg>
+    <div class="bubble" id="say">点「下一步」开始。</div>
+  </div>
+  <div class="ctl">
+    <button id="prev">上一步</button>
+    <button id="next" class="main">下一步</button>
+    <button id="play">自动播放</button>
+    <select id="speed" aria-label="播放速度"><option value="1700">慢</option><option value="1050" selected>中</option><option value="550">快</option></select>
+    <button id="reset">重来</button>
+    <div class="prog" aria-hidden="true"><i id="bar"></i></div>
+    <div class="stats" id="stats"></div>
+  </div>
+</div>
+</div>
+</section>
+
+<section class="band" id="why">
+<div class="wrap">
+<h2 id="whyT"></h2>
+<div id="whyI"></div>
+<div class="two" id="whyB"></div>
+</div>
+</section>
+
+<section class="band" id="scale">
+<div class="wrap">
+<h2 id="scT"></h2>
+<div id="scI"></div>
+<div id="scS"></div>
+<div id="scB"></div>
+<p class="note" id="scN"></p>
+</div>
+</section>
+
+<section class="band" id="ops" style="background:var(--skyp)">
+<div class="wrap">
+<h2 id="opT"></h2>
+<div id="opI"></div>
+<table class="stack"><thead id="opH"></thead><tbody id="opR"></tbody></table>
+</div>
+</section>
+
+<section class="band" id="cmp">
+<div class="wrap">
+<h2>各解法的优势和劣势</h2>
+<p>下表直接取自题解文件里的「解法对比」注释，和代码同一处维护。</p>
+<table class="stack">
+<thead><tr><th>做法</th><th>时间</th><th>空间</th><th>优势</th><th>劣势</th><th>什么时候选</th></tr></thead>
+<tbody id="cmpR"></tbody>
+</table>
+<p class="note" id="cmpN"></p>
+</div>
+</section>
+
+<div id="extra"></div>
+
+<section class="band" id="uml" style="background:var(--card)">
+<div class="wrap">
+<h2>UML 与流程图</h2>
+<div class="two" id="umlB"></div>
+</div>
+</section>
+
+<section class="band full" id="code-all">
+<div class="wrap">
+<h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
+<div class="copyrow"><button class="copy" id="copy">复制代码</button><button class="copy" id="copymd">复制 Markdown</button></div>
+<pre id="full"></pre>
+</div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<script>
+{
+/* 12-14 用户要求「我要高亮的」：Python 语法高亮。整段源码一次切 token（三引号字符串可跨行），再按行拆，
+   这样逐行渲染的代码框和完整代码共用同一套。返回每行一段 HTML。🔴 所在行整行加红底。 */
+function pyHL(src) {
+  const KW = 'False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case';
+  const BI = 'abs all any bool dict enumerate filter float frozenset getattr hasattr heapq int isinstance len list map max min next object print range repr reversed round self set sorted str sum super tuple type zip deque defaultdict Counter bisect_left bisect_right heappush heappop heapify heappushpop heapreplace cls';
+  const kw = new Set(KW.split(' ')), bi = new Set(BI.split(' '));
+  const re = /(#[^\n]*)|([rRbBuUfF]{0,2}(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'))|(@[\w.]+)|\b(\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)\b|([A-Za-z_]\w*)/g;
+  const out = []; let last = 0, m, prevWord = '';
+  const push = (cls, t) => out.push([cls, t]);
+  while ((m = re.exec(src))) {
+    if (m.index > last) push('', src.slice(last, m.index));
+    if (m[1]) push('cm', m[1]);
+    else if (m[2]) push('st', m[2]);
+    else if (m[3]) push('dc', m[3]);
+    else if (m[4]) push('nu', m[4]);
+    else {
+      const w = m[5];
+      if (prevWord === 'def' || prevWord === 'class') push('fn', w);
+      else if (kw.has(w)) push('kw', w);
+      else if (bi.has(w)) push('bi', w);
+      else if (src[re.lastIndex] === '(') push('ca', w);
+      else push('', w);
+      prevWord = w;
+      last = re.lastIndex; continue;
+    }
+    prevWord = '';
+    last = re.lastIndex;
+  }
+  if (last < src.length) push('', src.slice(last));
+  const e = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const lines = [''];
+  for (const [cls, t] of out) {
+    t.split('\n').forEach((piece, i) => {
+      if (i > 0) lines.push('');
+      if (piece) lines[lines.length - 1] += cls ? '<span class="' + cls + '">' + e(piece) + '</span>' : e(piece);
+    });
+  }
+  return lines;
+}
+
+const D = {"sol": "p_russian_doll", "title": "第 20 题 · 俄罗斯套娃信封", "search": "一个讲解俄罗斯套娃信封（Russian Doll Envelopes，LC 354，二维偏序最长链 / LIS）的交互动画页：看为什么按宽升序、同宽高降序排序就能把二维压成一维，tails 数组怎么用红蓝边界二分（left=-1、right=len）决定 append 还是替换，为什么替换成更小的结尾，再看 follow-up 里用 previous 前驱数组恢复一条真实的最长链。页面对比暴力、O(N²) DP、tails 二分的时间空间，有规模滑块、操作代价表、流程图和类图、完整 Python 代码。", "lead": "骨架一句话：<b>按宽升序、同宽高降序排序<\/b>，把二维压成一维，再对高求<b>严格 LIS<\/b>：tails[k] 是长度 k+1 的链的最小结尾，每个高用红蓝二分找第一个 &gt;= 它的位置，替换或 append。下面的动画跑的是 Codex 写的真实代码，每一步都是执行时记录下来的。", "scenes": [{"name": "读题：手算样例 1", "kind": "read", "intro": "先不看代码，像人一样把样例 1 两两比一遍，再找最长的一串。点「下一步」开始。", "panels": [{"id": "plot", "type": "graph", "title": "每个信封一个点：越往右越宽，越往上越高（绿箭头 a -> b = a 能装进 b，红虚线 = 套不进）", "wide": true, "note": "点的位置只保留宽、高的大小顺序（拉开了距离）。绿色节点 = 当前这条链上的信封；红框 = 正在比较的。"}, {"id": "pairs", "type": "kv", "title": "两两比一比：宽、高是不是都严格更小", "wide": true}], "frames": [{"line": 0, "say": "先看清题目给了什么：4 个信封 [宽, 高]：<b>[5,4]、[6,4]、[6,7]、[2,3]<\/b>。把每个信封画成一个点：越往右越宽，越往上越高。问：最多能<b>一个套一个<\/b>套几层？", "stats": {"信封": 4}, "views": {"plot": {"type": "graph", "nodes": [{"id": "5x4", "label": "5×4", "sub": "宽×高", "x": 0.35, "y": 0.38}, {"id": "6x4", "label": "6×4", "sub": "宽×高", "x": 0.95, "y": 0.38}, {"id": "6x7", "label": "6×7", "sub": "宽×高", "x": 0.95, "y": 0.03}, {"id": "2x3", "label": "2×3", "sub": "宽×高", "x": 0.03, "y": 0.97}], "edges": [], "hi": [], "marks": {}, "directed": true, "height": 300}, "pairs": {"type": "kv", "rows": [["-", "-", "-", "-", "-"]], "hi": [], "marks": {}, "cols": ["小的", "大的", "宽严格小？", "高严格小？", "能套？"]}}}, {"line": 0, "say": "规则：小的能装进大的，必须<b>宽和高都严格更小<\/b>。试 2×3 和 5×4：2 &lt; 5，3 &lt; 4，<b>能<\/b>。画一个箭头 2×3 -> 5×4。", "stats": {"能套的对": 1}, "views": {"plot": {"type": "graph", "nodes": [{"id": "5x4", "label": "5×4", "sub": "宽×高", "x": 0.35, "y": 0.38}, {"id": "6x4", "label": "6×4", "sub": "宽×高", "x": 0.95, "y": 0.38}, {"id": "6x7", "label": "6×7", "sub": "宽×高", "x": 0.95, "y": 0.03}, {"id": "2x3", "label": "2×3", "sub": "宽×高", "x": 0.03, "y": 0.97}], "edges": [{"a": "2x3", "b": "5x4", "cls": "hi", "label": ""}], "hi": ["2x3", "5x4"], "marks": {}, "directed": true, "height": 300}, "pairs": {"type": "kv", "rows": [["2×3", "5×4", "2 < 5 是", "3 < 4 是", "能"]], "hi": [], "marks": {}, "cols": ["小的", "大的", "宽严格小？", "高严格小？", "能套？"]}}}, {"line": 0, "say": "试 5×4 和 6×4：宽 5 &lt; 6 可以，但高 <b>4 = 4<\/b>，不是严格更小 -> <b>不能套<\/b>（红虚线）。", "stats": {"能套的对": 1}, "views": {"plot": {"type": "graph", "nodes": [{"id": "5x4", "label": "5×4", "sub": "宽×高", "x": 0.35, "y": 0.38}, {"id": "6x4", "label": "6×4", "sub": "宽×高", "x": 0.95, "y": 0.38}, {"id": "6x7", "label": "6×7", "sub": "宽×高", "x": 0.95, "y": 0.03}, {"id": "2x3", "label": "2×3", "sub": "宽×高", "x": 0.03, "y": 0.97}], "edges": [{"a": "2x3", "b": "5x4", "cls": "ok", "label": ""}, {"a": "5x4", "b": "6x4", "cls": "bad", "label": "套不进"}], "hi": ["5x4", "6x4"], "marks": {}, "directed": true, "height": 300}, "pairs": {"type": "kv", "rows": [["2×3", "5×4", "2 < 5 是", "3 < 4 是", "能"], ["5×4", "6×4", "5 < 6 是", "4 = 4 否", "不能"]], "hi": [], "marks": {}, "cols": ["小的", "大的", "宽严格小？", "高严格小？", "能套？"]}}}, {"line": 0, "say": "试 6×4 和 6×7：高 4 &lt; 7 可以，但宽 <b>6 = 6<\/b> -> 也<b>不能套<\/b>。宽一样的两个信封永远互相套不进。", "stats": {"能套的对": 1}, "views": {"plot": {"type": "graph", "nodes": [{"id": "5x4", "label": "5×4", "sub": "宽×高", "x": 0.35, "y": 0.38}, {"id": "6x4", "label": "6×4", "sub": "宽×高", "x": 0.95, "y": 0.38}, {"id": "6x7", "label": "6×7", "sub": "宽×高", "x": 0.95, "y": 0.03}, {"id": "2x3", "label": "2×3", "sub": "宽×高", "x": 0.03, "y": 0.97}], "edges": [{"a": "2x3", "b": "5x4", "cls": "ok", "label": ""}, {"a": "5x4", "b": "6x4", "cls": "bad", "label": "套不进"}, {"a": "6x4", "b": "6x7", "cls": "bad", "label": "套不进"}], "hi": ["6x4", "6x7"], "marks": {}, "directed": true, "height": 300}, "pairs": {"type": "kv", "rows": [["2×3", "5×4", "2 < 5 是", "3 < 4 是", "能"], ["5×4", "6×4", "5 < 6 是", "4 = 4 否", "不能"], ["6×4", "6×7", "6 = 6 否", "4 < 7 是", "不能"]], "hi": [], "marks": {}, "cols": ["小的", "大的", "宽严格小？", "高严格小？", "能套？"]}}}, {"line": 0, "say": "剩下的对：5×4 -> 6×7 能；2×3 -> 6×4 能；2×3 -> 6×7 能。所有「能装进」的关系都画成绿箭头了。", "stats": {"能套的对": 4}, "views": {"plot": {"type": "graph", "nodes": [{"id": "5x4", "label": "5×4", "sub": "宽×高", "x": 0.35, "y": 0.38}, {"id": "6x4", "label": "6×4", "sub": "宽×高", "x": 0.95, "y": 0.38}, {"id": "6x7", "label": "6×7", "sub": "宽×高", "x": 0.95, "y": 0.03}, {"id": "2x3", "label": "2×3", "sub": "宽×高", "x": 0.03, "y": 0.97}], "edges": [{"a": "2x3", "b": "5x4", "cls": "ok", "label": ""}, {"a": "5x4", "b": "6x7", "cls": "ok", "label": ""}, {"a": "2x3", "b": "6x4", "cls": "ok", "label": ""}, {"a": "2x3", "b": "6x7", "cls": "ok", "label": ""}, {"a": "5x4", "b": "6x4", "cls": "bad", "label": "套不进"}, {"a": "6x4", "b": "6x7", "cls": "bad", "label": "套不进"}], "hi": [], "marks": {}, "directed": true, "height": 300}, "pairs": {"type": "kv", "rows": [["2×3", "5×4", "2 < 5 是", "3 < 4 是", "能"], ["5×4", "6×4", "5 < 6 是", "4 = 4 否", "不能"], ["6×4", "6×7", "6 = 6 否", "4 < 7 是", "不能"], ["5×4", "6×7", "是", "是", "能"], ["2×3", "6×4", "是", "是", "能"], ["2×3", "6×7", "是", "是", "能"]], "hi": [], "marks": {}, "cols": ["小的", "大的", "宽严格小？", "高严格小？", "能套？"]}}}, {"line": 0, "say": "现在找<b>沿箭头能走多长<\/b>。从 2×3 出发走到 6×4：6×4 再也没有出去的箭头了，只有 <b>2 层<\/b>。", "stats": {"这条链": "2×3 -> 6×4", "层数": 2}, "views": {"plot": {"type": "graph", "nodes": [{"id": "5x4", "label": "5×4", "sub": "宽×高", "x": 0.35, "y": 0.38}, {"id": "6x4", "label": "6×4", "sub": "宽×高", "x": 0.95, "y": 0.38}, {"id": "6x7", "label": "6×7", "sub": "宽×高", "x": 0.95, "y": 0.03}, {"id": "2x3", "label": "2×3", "sub": "宽×高", "x": 0.03, "y": 0.97}], "edges": [{"a": "2x3", "b": "5x4", "cls": "ok", "label": ""}, {"a": "5x4", "b": "6x7", "cls": "ok", "label": ""}, {"a": "2x3", "b": "6x4", "cls": "ok", "label": ""}, {"a": "2x3", "b": "6x7", "cls": "ok", "label": ""}], "hi": ["6x4"], "marks": {"2x3": "ok", "6x4": "ok"}, "directed": true, "height": 300}, "pairs": {"type": "kv", "rows": [["2×3", "5×4", "2 < 5 是", "3 < 4 是", "能"], ["5×4", "6×4", "5 < 6 是", "4 = 4 否", "不能"], ["6×4", "6×7", "6 = 6 否", "4 < 7 是", "不能"], ["5×4", "6×7", "是", "是", "能"], ["2×3", "6×4", "是", "是", "能"], ["2×3", "6×7", "是", "是", "能"]], "hi": [], "marks": {}, "cols": ["小的", "大的", "宽严格小？", "高严格小？", "能套？"]}}}, {"line": 0, "say": "换一条：2×3 -> 5×4 -> 6×7，每一步宽高都严格变大，<b>3 层<\/b>。", "stats": {"这条链": "2×3 -> 5×4 -> 6×7", "层数": 3}, "views": {"plot": {"type": "graph", "nodes": [{"id": "5x4", "label": "5×4", "sub": "宽×高", "x": 0.35, "y": 0.38}, {"id": "6x4", "label": "6×4", "sub": "宽×高", "x": 0.95, "y": 0.38}, {"id": "6x7", "label": "6×7", "sub": "宽×高", "x": 0.95, "y": 0.03}, {"id": "2x3", "label": "2×3", "sub": "宽×高", "x": 0.03, "y": 0.97}], "edges": [{"a": "2x3", "b": "5x4", "cls": "ok", "label": ""}, {"a": "5x4", "b": "6x7", "cls": "ok", "label": ""}, {"a": "2x3", "b": "6x4", "cls": "ok", "label": ""}, {"a": "2x3", "b": "6x7", "cls": "ok", "label": ""}], "hi": ["6x7"], "marks": {"2x3": "ok", "5x4": "ok", "6x7": "ok"}, "directed": true, "height": 300}, "pairs": {"type": "kv", "rows": [["2×3", "5×4", "2 < 5 是", "3 < 4 是", "能"], ["5×4", "6×4", "5 < 6 是", "4 = 4 否", "不能"], ["6×4", "6×7", "6 = 6 否", "4 < 7 是", "不能"], ["5×4", "6×7", "是", "是", "能"], ["2×3", "6×4", "是", "是", "能"], ["2×3", "6×7", "是", "是", "能"]], "hi": [], "marks": {}, "cols": ["小的", "大的", "宽严格小？", "高严格小？", "能套？"]}}}, {"line": 0, "say": "能不能 4 层？要把 4 个全用上，可 5×4、6×4、6×7 里 6×4 和谁都连不成一串（和 5×4 高一样，和 6×7 宽一样）。所以最多 <b>3 层<\/b>，答案 <b>3<\/b>。", "stats": {"答案": 3}, "views": {"plot": {"type": "graph", "nodes": [{"id": "5x4", "label": "5×4", "sub": "宽×高", "x": 0.35, "y": 0.38}, {"id": "6x4", "label": "6×4", "sub": "宽×高", "x": 0.95, "y": 0.38}, {"id": "6x7", "label": "6×7", "sub": "宽×高", "x": 0.95, "y": 0.03}, {"id": "2x3", "label": "2×3", "sub": "宽×高", "x": 0.03, "y": 0.97}], "edges": [{"a": "2x3", "b": "5x4", "cls": "ok", "label": ""}, {"a": "5x4", "b": "6x7", "cls": "ok", "label": ""}, {"a": "2x3", "b": "6x4", "cls": "ok", "label": ""}, {"a": "2x3", "b": "6x7", "cls": "ok", "label": ""}, {"a": "5x4", "b": "6x4", "cls": "bad", "label": "套不进"}, {"a": "6x4", "b": "6x7", "cls": "bad", "label": "套不进"}], "hi": [], "marks": {"2x3": "ok", "5x4": "ok", "6x7": "ok", "6x4": "bad"}, "directed": true, "height": 300}, "pairs": {"type": "kv", "rows": [["2×3", "5×4", "2 < 5 是", "3 < 4 是", "能"], ["5×4", "6×4", "5 < 6 是", "4 = 4 否", "不能"], ["6×4", "6×7", "6 = 6 否", "4 < 7 是", "不能"], ["5×4", "6×7", "是", "是", "能"], ["2×3", "6×4", "是", "是", "能"], ["2×3", "6×7", "是", "是", "能"]], "hi": [], "marks": {}, "cols": ["小的", "大的", "宽严格小？", "高严格小？", "能套？"]}}}, {"line": 0, "say": "手算的套路：按宽从小到大看信封，链上的宽自然往大走；剩下只要<b>高也严格往上走<\/b>。按宽排好是 2×3、5×4、6×7、6×4（同宽的把高的放前面），高依次是 <b>3, 4, 7, 4<\/b>，最长的严格上升是 3, 4, 7 -> 3 层。后面的动画看代码怎么排序 + 用 tails 数组二分求这个最长上升。", "stats": {"答案": 3}, "views": {"plot": {"type": "graph", "nodes": [{"id": "5x4", "label": "5×4", "sub": "宽×高", "x": 0.35, "y": 0.38}, {"id": "6x4", "label": "6×4", "sub": "宽×高", "x": 0.95, "y": 0.38}, {"id": "6x7", "label": "6×7", "sub": "宽×高", "x": 0.95, "y": 0.03}, {"id": "2x3", "label": "2×3", "sub": "宽×高", "x": 0.03, "y": 0.97}], "edges": [{"a": "2x3", "b": "5x4", "cls": "ok", "label": ""}, {"a": "5x4", "b": "6x7", "cls": "ok", "label": ""}, {"a": "2x3", "b": "6x4", "cls": "ok", "label": ""}, {"a": "2x3", "b": "6x7", "cls": "ok", "label": ""}], "hi": [], "marks": {"2x3": "ok", "5x4": "ok", "6x7": "ok"}, "directed": true, "height": 300}, "pairs": {"type": "kv", "rows": [["2×3", "3", "取"], ["5×4", "4", "取"], ["6×7", "7", "取"], ["6×4", "4", "不取（不比 7 高）"]], "hi": [], "marks": {}, "cols": ["按宽排好（同宽高的在前）", "高", "最长严格上升"]}}}]}, {"name": "主解：排序 + tails 红蓝二分", "intro": "envelopes = [[5,4],[6,4],[6,7],[2,3],[3,1],[4,2]]：有需要「替换成更小」的 3→1，也有同宽的 6×7 和 6×4。点「下一步」开始。", "panels": [{"id": "env", "type": "array", "title": "envelopes（排序后，宽×高）", "note": "黄色是正在处理的信封，蓝色是处理过的，绿色是刚放进 tails 的。第一帧紫色是同宽的一组（高降序）。", "wide": true}, {"id": "tails", "type": "array", "title": "tails 红蓝：left / right / mid（-1 和 len 是哨兵）", "note": "蓝 = tails[k] < h（h 能接上），红 = tails[k] >= h（接不上），白色是还不知道的，黄色是 mid，绿色是刚写入的位置。", "wide": true}, {"id": "meaning", "type": "kv", "title": "tails 每一项的含义", "note": "每一行是「这个长度的链，目前最小的结尾高」，来源信封各自独立，连起来不一定是一条真链。", "wide": true}], "frames": [{"line": 33, "say": "先排序：<b>宽升序、同宽高降序<\/b>。原来是 5×4 6×4 6×7 2×3 3×1 4×2，排完是 <b>2×3 3×1 4×2 5×4 6×7 6×4<\/b>。排完以后，后面的信封宽一定 &gt;= 前面的，<b>二维问题压成一维<\/b>：只要在高上找严格递增子序列（LIS）。<br>注意：这一行是 <b>原地 sort<\/b>，会改掉调用方传进来的列表。", "stats": {"当前答案 len(tails)": 0, "二分比较": 0, "append": 0, "替换": 0}, "views": {"env": {"type": "array", "items": ["2×3", "3×1", "4×2", "5×4", "6×7", "6×4"], "hi": [], "marks": {"4": "sel", "5": "sel"}, "ptrs": {}}, "tails": {"type": "array", "items": ["哨兵", "哨兵"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["-1", "0"]}, "meaning": {"type": "kv", "rows": [], "hi": [], "marks": {}, "cols": ["链长", "tails 里的最小结尾高", "来自信封"]}}}, {"line": 37, "say": "第 0 个信封 <b>2×3<\/b>，看它的高 <b>h=3<\/b>。left=-1（蓝哨兵）、right=len(tails)=0（红哨兵）。蓝 = tails[k] &lt; h（h 能接在长度 k+1 的链后面），红 = tails[k] &gt;= h（接不上）。 tails 是空的，left+1 == right，一步都不用比。", "stats": {"当前答案 len(tails)": 0, "二分比较": 0, "append": 0, "替换": 0}, "views": {"env": {"type": "array", "items": ["2×3", "3×1", "4×2", "5×4", "6×7", "6×4"], "hi": [], "marks": {"0": "cur"}, "ptrs": {}}, "tails": {"type": "array", "items": ["哨兵", "哨兵"], "hi": [], "marks": {"0": "done", "1": "bad"}, "ptrs": {"left": 0, "right": 1}, "labels": ["-1", "0"]}, "meaning": {"type": "kv", "rows": [], "hi": [], "marks": {}, "cols": ["链长", "tails 里的最小结尾高", "来自信封"]}}}, {"line": 44, "say": "停：right=0 == len(tails)，<b>全是蓝<\/b>，h=3 比所有链的结尾都大，接在最长那条后面，<b>append<\/b>。最长链变成 <b>1<\/b>。", "stats": {"当前答案 len(tails)": 1, "二分比较": 0, "append": 1, "替换": 0}, "views": {"env": {"type": "array", "items": ["2×3", "3×1", "4×2", "5×4", "6×7", "6×4"], "hi": [], "marks": {"0": "ok", "1": "cur"}, "ptrs": {}}, "tails": {"type": "array", "items": ["哨兵", "3", "哨兵"], "hi": [1], "marks": {"1": "ok"}, "ptrs": {}, "labels": ["-1", "0", "1"]}, "meaning": {"type": "kv", "rows": [["长度 1", "3", "2×3"]], "hi": ["长度 1"], "marks": {}, "cols": ["链长", "tails 里的最小结尾高", "来自信封"]}}}, {"line": 37, "say": "第 1 个信封 <b>3×1<\/b>，看它的高 <b>h=1<\/b>。left=-1（蓝哨兵）、right=len(tails)=1（红哨兵）。蓝 = tails[k] &lt; h（h 能接在长度 k+1 的链后面），红 = tails[k] &gt;= h（接不上）。", "stats": {"当前答案 len(tails)": 1, "二分比较": 0, "append": 1, "替换": 0}, "views": {"env": {"type": "array", "items": ["2×3", "3×1", "4×2", "5×4", "6×7", "6×4"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {}}, "tails": {"type": "array", "items": ["哨兵", "3", "哨兵"], "hi": [], "marks": {"0": "done", "2": "bad"}, "ptrs": {"left": 0, "right": 2}, "labels": ["-1", "0", "1"]}, "meaning": {"type": "kv", "rows": [["长度 1", "3", "2×3"]], "hi": [], "marks": {}, "cols": ["链长", "tails 里的最小结尾高", "来自信封"]}}}, {"line": 40, "say": "mid=(-1+1)//2=0：tails[0]=<b>3<\/b> &gt;= h=1，是<b>红<\/b>，right=0。", "stats": {"当前答案 len(tails)": 1, "二分比较": 1, "append": 1, "替换": 0}, "views": {"env": {"type": "array", "items": ["2×3", "3×1", "4×2", "5×4", "6×7", "6×4"], "hi": [], "marks": {"0": "done", "1": "cur"}, "ptrs": {}}, "tails": {"type": "array", "items": ["哨兵", "3", "哨兵"], "hi": [1], "marks": {"0": "done", "1": "cur", "2": "bad"}, "ptrs": {"left": 0, "right": 1, "mid": 1}, "labels": ["-1", "0", "1"]}, "meaning": {"type": "kv", "rows": [["长度 1", "3", "2×3"]], "hi": [], "marks": {}, "cols": ["链长", "tails 里的最小结尾高", "来自信封"]}}}, {"line": 44, "say": "停：left=-1 是最后一个蓝，right=0 是第一个红。h=1 能接在长度 0 的链后面，形成长度 <b>1<\/b> 的链；原来这个长度的最小结尾是 3，现在换成更小的 <b>1<\/b>：<b>结尾越小，后面越容易接上<\/b>。tails 长度不变。", "stats": {"当前答案 len(tails)": 1, "二分比较": 1, "append": 1, "替换": 1}, "views": {"env": {"type": "array", "items": ["2×3", "3×1", "4×2", "5×4", "6×7", "6×4"], "hi": [], "marks": {"0": "done", "1": "ok", "2": "cur"}, "ptrs": {}}, "tails": {"type": "array", "items": ["哨兵", "1", "哨兵"], "hi": [1], "marks": {"1": "ok"}, "ptrs": {}, "labels": ["-1", "0", "1"]}, "meaning": {"type": "kv", "rows": [["长度 1", "1", "3×1"]], "hi": ["长度 1"], "marks": {}, "cols": ["链长", "tails 里的最小结尾高", "来自信封"]}}}, {"line": 37, "say": "第 2 个信封 <b>4×2<\/b>，看它的高 <b>h=2<\/b>。left=-1（蓝哨兵）、right=len(tails)=1（红哨兵）。蓝 = tails[k] &lt; h（h 能接在长度 k+1 的链后面），红 = tails[k] &gt;= h（接不上）。", "stats": {"当前答案 len(tails)": 1, "二分比较": 1, "append": 1, "替换": 1}, "views": {"env": {"type": "array", "items": ["2×3", "3×1", "4×2", "5×4", "6×7", "6×4"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {}}, "tails": {"type": "array", "items": ["哨兵", "1", "哨兵"], "hi": [], "marks": {"0": "done", "2": "bad"}, "ptrs": {"left": 0, "right": 2}, "labels": ["-1", "0", "1"]}, "meaning": {"type": "kv", "rows": [["长度 1", "1", "3×1"]], "hi": [], "marks": {}, "cols": ["链长", "tails 里的最小结尾高", "来自信封"]}}}, {"line": 40, "say": "mid=(-1+1)//2=0：tails[0]=<b>1<\/b> &lt; h=2，是<b>蓝<\/b>，left=0。", "stats": {"当前答案 len(tails)": 1, "二分比较": 2, "append": 1, "替换": 1}, "views": {"env": {"type": "array", "items": ["2×3", "3×1", "4×2", "5×4", "6×7", "6×4"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {}}, "tails": {"type": "array", "items": ["哨兵", "1", "哨兵"], "hi": [1], "marks": {"0": "done", "1": "cur", "2": "bad"}, "ptrs": {"left": 1, "right": 2, "mid": 1}, "labels": ["-1", "0", "1"]}, "meaning": {"type": "kv", "rows": [["长度 1", "1", "3×1"]], "hi": [], "marks": {}, "cols": ["链长", "tails 里的最小结尾高", "来自信封"]}}}, {"line": 44, "say": "停：right=1 == len(tails)，<b>全是蓝<\/b>，h=2 比所有链的结尾都大，接在最长那条后面，<b>append<\/b>。最长链变成 <b>2<\/b>。", "stats": {"当前答案 len(tails)": 2, "二分比较": 2, "append": 2, "替换": 1}, "views": {"env": {"type": "array", "items": ["2×3", "3×1", "4×2", "5×4", "6×7", "6×4"], "hi": [], "marks": {"0": "done", "1": "done", "2": "ok", "3": "cur"}, "ptrs": {}}, "tails": {"type": "array", "items": ["哨兵", "1", "2", "哨兵"], "hi": [2], "marks": {"2": "ok"}, "ptrs": {}, "labels": ["-1", "0", "1", "2"]}, "meaning": {"type": "kv", "rows": [["长度 1", "1", "3×1"], ["长度 2", "2", "4×2"]], "hi": ["长度 2"], "marks": {}, "cols": ["链长", "tails 里的最小结尾高", "来自信封"]}}}, {"line": 37, "say": "第 3 个信封 <b>5×4<\/b>，看它的高 <b>h=4<\/b>。left=-1（蓝哨兵）、right=len(tails)=2（红哨兵）。蓝 = tails[k] &lt; h（h 能接在长度 k+1 的链后面），红 = tails[k] &gt;= h（接不上）。", "stats": {"当前答案 len(tails)": 2, "二分比较": 2, "append": 2, "替换": 1}, "views": {"env": {"type": "array", "items": ["2×3", "3×1", "4×2", "5×4", "6×7", "6×4"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "cur"}, "ptrs": {}}, "tails": {"type": "array", "items": ["哨兵", "1", "2", "哨兵"], "hi": [], "marks": {"0": "done", "3": "bad"}, "ptrs": {"left": 0, "right": 3}, "labels": ["-1", "0", "1", "2"]}, "meaning": {"type": "kv", "rows": [["长度 1", "1", "3×1"], ["长度 2", "2", "4×2"]], "hi": [], "marks": {}, "cols": ["链长", "tails 里的最小结尾高", "来自信封"]}}}, {"line": 40, "say": "mid=(-1+2)//2=0：tails[0]=<b>1<\/b> &lt; h=4，是<b>蓝<\/b>，left=0。", "stats": {"当前答案 len(tails)": 2, "二分比较": 3, "append": 2, "替换": 1}, "views": {"env": {"type": "array", "items": ["2×3", "3×1", "4×2", "5×4", "6×7", "6×4"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "cur"}, "ptrs": {}}, "tails": {"type": "array", "items": ["哨兵", "1", "2", "哨兵"], "hi": [1], "marks": {"0": "done", "1": "cur", "3": "bad"}, "ptrs": {"left": 1, "right": 3, "mid": 1}, "labels": ["-1", "0", "1", "2"]}, "meaning": {"type": "kv", "rows": [["长度 1", "1", "3×1"], ["长度 2", "2", "4×2"]], "hi": [], "marks": {}, "cols": ["链长", "tails 里的最小结尾高", "来自信封"]}}}, {"line": 40, "say": "mid=(0+2)//2=1：tails[1]=<b>2<\/b> &lt; h=4，是<b>蓝<\/b>，left=1。", "stats": {"当前答案 len(tails)": 2, "二分比较": 4, "append": 2, "替换": 1}, "views": {"env": {"type": "array", "items": ["2×3", "3×1", "4×2", "5×4", "6×7", "6×4"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "cur"}, "ptrs": {}}, "tails": {"type": "array", "items": ["哨兵", "1", "2", "哨兵"], "hi": [2], "marks": {"0": "done", "1": "done", "2": "cur", "3": "bad"}, "ptrs": {"left": 2, "right": 3, "mid": 2}, "labels": ["-1", "0", "1", "2"]}, "meaning": {"type": "kv", "rows": [["长度 1", "1", "3×1"], ["长度 2", "2", "4×2"]], "hi": [], "marks": {}, "cols": ["链长", "tails 里的最小结尾高", "来自信封"]}}}, {"line": 44, "say": "停：right=2 == len(tails)，<b>全是蓝<\/b>，h=4 比所有链的结尾都大，接在最长那条后面，<b>append<\/b>。最长链变成 <b>3<\/b>。", "stats": {"当前答案 len(tails)": 3, "二分比较": 4, "append": 3, "替换": 1}, "views": {"env": {"type": "array", "items": ["2×3", "3×1", "4×2", "5×4", "6×7", "6×4"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "ok", "4": "cur"}, "ptrs": {}}, "tails": {"type": "array", "items": ["哨兵", "1", "2", "4", "哨兵"], "hi": [3], "marks": {"3": "ok"}, "ptrs": {}, "labels": ["-1", "0", "1", "2", "3"]}, "meaning": {"type": "kv", "rows": [["长度 1", "1", "3×1"], ["长度 2", "2", "4×2"], ["长度 3", "4", "5×4"]], "hi": ["长度 3"], "marks": {}, "cols": ["链长", "tails 里的最小结尾高", "来自信封"]}}}, {"line": 37, "say": "第 4 个信封 <b>6×7<\/b>，看它的高 <b>h=7<\/b>。left=-1（蓝哨兵）、right=len(tails)=3（红哨兵）。蓝 = tails[k] &lt; h（h 能接在长度 k+1 的链后面），红 = tails[k] &gt;= h（接不上）。", "stats": {"当前答案 len(tails)": 3, "二分比较": 4, "append": 3, "替换": 1}, "views": {"env": {"type": "array", "items": ["2×3", "3×1", "4×2", "5×4", "6×7", "6×4"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "cur"}, "ptrs": {}}, "tails": {"type": "array", "items": ["哨兵", "1", "2", "4", "哨兵"], "hi": [], "marks": {"0": "done", "4": "bad"}, "ptrs": {"left": 0, "right": 4}, "labels": ["-1", "0", "1", "2", "3"]}, "meaning": {"type": "kv", "rows": [["长度 1", "1", "3×1"], ["长度 2", "2", "4×2"], ["长度 3", "4", "5×4"]], "hi": [], "marks": {}, "cols": ["链长", "tails 里的最小结尾高", "来自信封"]}}}, {"line": 40, "say": "mid=(-1+3)//2=1：tails[1]=<b>2<\/b> &lt; h=7，是<b>蓝<\/b>，left=1。", "stats": {"当前答案 len(tails)": 3, "二分比较": 5, "append": 3, "替换": 1}, "views": {"env": {"type": "array", "items": ["2×3", "3×1", "4×2", "5×4", "6×7", "6×4"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "cur"}, "ptrs": {}}, "tails": {"type": "array", "items": ["哨兵", "1", "2", "4", "哨兵"], "hi": [2], "marks": {"0": "done", "1": "done", "2": "cur", "4": "bad"}, "ptrs": {"left": 2, "right": 4, "mid": 2}, "labels": ["-1", "0", "1", "2", "3"]}, "meaning": {"type": "kv", "rows": [["长度 1", "1", "3×1"], ["长度 2", "2", "4×2"], ["长度 3", "4", "5×4"]], "hi": [], "marks": {}, "cols": ["链长", "tails 里的最小结尾高", "来自信封"]}}}, {"line": 40, "say": "mid=(1+3)//2=2：tails[2]=<b>4<\/b> &lt; h=7，是<b>蓝<\/b>，left=2。", "stats": {"当前答案 len(tails)": 3, "二分比较": 6, "append": 3, "替换": 1}, "views": {"env": {"type": "array", "items": ["2×3", "3×1", "4×2", "5×4", "6×7", "6×4"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "cur"}, "ptrs": {}}, "tails": {"type": "array", "items": ["哨兵", "1", "2", "4", "哨兵"], "hi": [3], "marks": {"0": "done", "1": "done", "2": "done", "3": "cur", "4": "bad"}, "ptrs": {"left": 3, "right": 4, "mid": 3}, "labels": ["-1", "0", "1", "2", "3"]}, "meaning": {"type": "kv", "rows": [["长度 1", "1", "3×1"], ["长度 2", "2", "4×2"], ["长度 3", "4", "5×4"]], "hi": [], "marks": {}, "cols": ["链长", "tails 里的最小结尾高", "来自信封"]}}}, {"line": 44, "say": "停：right=3 == len(tails)，<b>全是蓝<\/b>，h=7 比所有链的结尾都大，接在最长那条后面，<b>append<\/b>。最长链变成 <b>4<\/b>。", "stats": {"当前答案 len(tails)": 4, "二分比较": 6, "append": 4, "替换": 1}, "views": {"env": {"type": "array", "items": ["2×3", "3×1", "4×2", "5×4", "6×7", "6×4"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "ok", "5": "cur"}, "ptrs": {}}, "tails": {"type": "array", "items": ["哨兵", "1", "2", "4", "7", "哨兵"], "hi": [4], "marks": {"4": "ok"}, "ptrs": {}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "meaning": {"type": "kv", "rows": [["长度 1", "1", "3×1"], ["长度 2", "2", "4×2"], ["长度 3", "4", "5×4"], ["长度 4", "7", "6×7"]], "hi": ["长度 4"], "marks": {}, "cols": ["链长", "tails 里的最小结尾高", "来自信封"]}}}, {"line": 37, "say": "第 5 个信封 <b>6×4<\/b>，看它的高 <b>h=4<\/b>。left=-1（蓝哨兵）、right=len(tails)=4（红哨兵）。蓝 = tails[k] &lt; h（h 能接在长度 k+1 的链后面），红 = tails[k] &gt;= h（接不上）。", "stats": {"当前答案 len(tails)": 4, "二分比较": 6, "append": 4, "替换": 1}, "views": {"env": {"type": "array", "items": ["2×3", "3×1", "4×2", "5×4", "6×7", "6×4"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "cur"}, "ptrs": {}}, "tails": {"type": "array", "items": ["哨兵", "1", "2", "4", "7", "哨兵"], "hi": [], "marks": {"0": "done", "5": "bad"}, "ptrs": {"left": 0, "right": 5}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "meaning": {"type": "kv", "rows": [["长度 1", "1", "3×1"], ["长度 2", "2", "4×2"], ["长度 3", "4", "5×4"], ["长度 4", "7", "6×7"]], "hi": [], "marks": {}, "cols": ["链长", "tails 里的最小结尾高", "来自信封"]}}}, {"line": 40, "say": "mid=(-1+4)//2=1：tails[1]=<b>2<\/b> &lt; h=4，是<b>蓝<\/b>，left=1。", "stats": {"当前答案 len(tails)": 4, "二分比较": 7, "append": 4, "替换": 1}, "views": {"env": {"type": "array", "items": ["2×3", "3×1", "4×2", "5×4", "6×7", "6×4"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "cur"}, "ptrs": {}}, "tails": {"type": "array", "items": ["哨兵", "1", "2", "4", "7", "哨兵"], "hi": [2], "marks": {"0": "done", "1": "done", "2": "cur", "5": "bad"}, "ptrs": {"left": 2, "right": 5, "mid": 2}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "meaning": {"type": "kv", "rows": [["长度 1", "1", "3×1"], ["长度 2", "2", "4×2"], ["长度 3", "4", "5×4"], ["长度 4", "7", "6×7"]], "hi": [], "marks": {}, "cols": ["链长", "tails 里的最小结尾高", "来自信封"]}}}, {"line": 40, "say": "mid=(1+4)//2=2：tails[2]=<b>4<\/b> &gt;= h=4，是<b>红<\/b>，right=2。 相等算红：严格套娃要求高<b>严格<\/b>更大，高一样的链接不上。", "stats": {"当前答案 len(tails)": 4, "二分比较": 8, "append": 4, "替换": 1}, "views": {"env": {"type": "array", "items": ["2×3", "3×1", "4×2", "5×4", "6×7", "6×4"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "cur"}, "ptrs": {}}, "tails": {"type": "array", "items": ["哨兵", "1", "2", "4", "7", "哨兵"], "hi": [3], "marks": {"0": "done", "1": "done", "2": "done", "3": "cur", "4": "bad", "5": "bad"}, "ptrs": {"left": 2, "right": 3, "mid": 3}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "meaning": {"type": "kv", "rows": [["长度 1", "1", "3×1"], ["长度 2", "2", "4×2"], ["长度 3", "4", "5×4"], ["长度 4", "7", "6×7"]], "hi": [], "marks": {}, "cols": ["链长", "tails 里的最小结尾高", "来自信封"]}}}, {"line": 44, "say": "停：left=1 是最后一个蓝，right=2 是第一个红。h=4 能接在长度 2 的链后面，形成长度 <b>3<\/b> 的链；原来这个长度的最小结尾是 4，和 h 一样大，替换后值不变，但「来源」换成了 6×4。 它和前一个 6×7 同宽：因为同宽按高<b>降序<\/b>，它没能接在 7 后面，同宽不会互套。", "stats": {"当前答案 len(tails)": 4, "二分比较": 8, "append": 4, "替换": 2}, "views": {"env": {"type": "array", "items": ["2×3", "3×1", "4×2", "5×4", "6×7", "6×4"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "ok"}, "ptrs": {}}, "tails": {"type": "array", "items": ["哨兵", "1", "2", "4", "7", "哨兵"], "hi": [3], "marks": {"3": "ok"}, "ptrs": {}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "meaning": {"type": "kv", "rows": [["长度 1", "1", "3×1"], ["长度 2", "2", "4×2"], ["长度 3", "4", "6×4"], ["长度 4", "7", "6×7"]], "hi": ["长度 3"], "marks": {}, "cols": ["链长", "tails 里的最小结尾高", "来自信封"]}}}, {"line": 48, "say": "返回 len(tails) = <b>4<\/b>，比如 3×1 → 4×2 → 5×4 → 6×7。注意 tails 只保证<b>长度<\/b>对，它本身不一定是一条真实的链（要输出链看场景 2）。排序 O(N log N) + 每个信封一次 O(log L) 的二分，总 <b>O(N log N)<\/b>；排序临时空间最多 O(N)，tails O(L)。", "stats": {"当前答案 len(tails)": 4, "二分比较": 8, "append": 4, "替换": 2}, "views": {"env": {"type": "array", "items": ["2×3", "3×1", "4×2", "5×4", "6×7", "6×4"], "hi": [], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "done", "5": "done"}, "ptrs": {}}, "tails": {"type": "array", "items": ["哨兵", "1", "2", "4", "7", "哨兵"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["-1", "0", "1", "2", "3", "4"]}, "meaning": {"type": "kv", "rows": [["长度 1", "1", "3×1"], ["长度 2", "2", "4×2"], ["长度 3", "4", "6×4"], ["长度 4", "7", "6×7"]], "hi": [], "marks": {}, "cols": ["链长", "tails 里的最小结尾高", "来自信封"]}}}]}, {"name": "Follow-up 1：previous 恢复最长链", "intro": "envelopes = [[1,5],[2,6],[3,1],[4,2],[5,3]]（已按宽排好）。tails 改成存下标，多一个 previous 前驱数组。", "panels": [{"id": "envs", "type": "array", "title": "envelopes（下标 #i）", "note": "黄色是当前信封，红框是它记下的前驱；回溯时绿色是链上的信封。", "wide": true}, {"id": "tails", "type": "array", "title": "tails（存下标 #i，括号里是它的高）", "note": "绿色是这一步写入的位置。", "wide": true}, {"id": "previous", "type": "array", "title": "previous[i]（-1 = 链头）", "note": "黄色是这一步写入/走到的位置，绿色是回溯走过的。", "wide": true}], "frames": [{"line": 71, "say": "信封 #0 <b>1×5<\/b>（h=5）：二分得到 <b>right=0<\/b>，它能形成长度 1 的链。right=0，它是链头，previous 保持 <b>-1<\/b>。 再 append #0。", "stats": {"len(tails)": 1, "二分比较": 0, "回溯链长": 0}, "views": {"envs": {"type": "array", "items": ["1×5", "2×6", "3×1", "4×2", "5×3"], "hi": [], "marks": {"0": "cur"}, "ptrs": {}}, "tails": {"type": "array", "items": ["哨兵", "#0 h=5", "哨兵"], "hi": [1], "marks": {"1": "ok"}, "ptrs": {}, "labels": ["-1", "0", "1"]}, "previous": {"type": "array", "items": ["-1", "-1", "-1", "-1", "-1"], "hi": [0], "marks": {"0": "cur"}, "ptrs": {}}}}, {"line": 71, "say": "信封 #1 <b>2×6<\/b>（h=6）：二分得到 <b>right=1<\/b>，它能形成长度 2 的链。先记前驱 <b>previous[1] = tails[0] = #0<\/b>（1×5）：就是「长度 1 的链里结尾最小的那个信封」，它此刻就在那里，是真实存在的信封。 再 append #1。", "stats": {"len(tails)": 2, "二分比较": 1, "回溯链长": 0}, "views": {"envs": {"type": "array", "items": ["1×5", "2×6", "3×1", "4×2", "5×3"], "hi": [0], "marks": {"0": "done", "1": "cur"}, "ptrs": {}}, "tails": {"type": "array", "items": ["哨兵", "#0 h=5", "#1 h=6", "哨兵"], "hi": [2], "marks": {"2": "ok"}, "ptrs": {}, "labels": ["-1", "0", "1", "2"]}, "previous": {"type": "array", "items": ["-1", "0", "-1", "-1", "-1"], "hi": [1], "marks": {"1": "cur"}, "ptrs": {}}}}, {"line": 71, "say": "信封 #2 <b>3×1<\/b>（h=1）：二分得到 <b>right=0<\/b>，它能形成长度 1 的链。right=0，它是链头，previous 保持 <b>-1<\/b>。 再把 tails[0] 从 #0 <b>换成 #2<\/b>。 换掉以后 tails = [#2, #1]，高 1 和 6，但 3×1 装不进 2×6：<b>tails 不是一条真链<\/b>，所以才需要 previous。", "stats": {"len(tails)": 2, "二分比较": 2, "回溯链长": 0}, "views": {"envs": {"type": "array", "items": ["1×5", "2×6", "3×1", "4×2", "5×3"], "hi": [], "marks": {"0": "done", "1": "done", "2": "cur"}, "ptrs": {}}, "tails": {"type": "array", "items": ["哨兵", "#2 h=1", "#1 h=6", "哨兵"], "hi": [1], "marks": {"1": "ok"}, "ptrs": {}, "labels": ["-1", "0", "1", "2"]}, "previous": {"type": "array", "items": ["-1", "0", "-1", "-1", "-1"], "hi": [2], "marks": {"2": "cur"}, "ptrs": {}}}}, {"line": 71, "say": "信封 #3 <b>4×2<\/b>（h=2）：二分得到 <b>right=1<\/b>，它能形成长度 2 的链。先记前驱 <b>previous[3] = tails[0] = #2<\/b>（3×1）：就是「长度 1 的链里结尾最小的那个信封」，它此刻就在那里，是真实存在的信封。 再把 tails[1] 从 #1 <b>换成 #3<\/b>。", "stats": {"len(tails)": 2, "二分比较": 4, "回溯链长": 0}, "views": {"envs": {"type": "array", "items": ["1×5", "2×6", "3×1", "4×2", "5×3"], "hi": [2], "marks": {"0": "done", "1": "done", "2": "done", "3": "cur"}, "ptrs": {}}, "tails": {"type": "array", "items": ["哨兵", "#2 h=1", "#3 h=2", "哨兵"], "hi": [2], "marks": {"2": "ok"}, "ptrs": {}, "labels": ["-1", "0", "1", "2"]}, "previous": {"type": "array", "items": ["-1", "0", "-1", "2", "-1"], "hi": [3], "marks": {"3": "cur"}, "ptrs": {}}}}, {"line": 71, "say": "信封 #4 <b>5×3<\/b>（h=3）：二分得到 <b>right=2<\/b>，它能形成长度 3 的链。先记前驱 <b>previous[4] = tails[1] = #3<\/b>（4×2）：就是「长度 2 的链里结尾最小的那个信封」，它此刻就在那里，是真实存在的信封。 再 append #4。", "stats": {"len(tails)": 3, "二分比较": 6, "回溯链长": 0}, "views": {"envs": {"type": "array", "items": ["1×5", "2×6", "3×1", "4×2", "5×3"], "hi": [3], "marks": {"0": "done", "1": "done", "2": "done", "3": "done", "4": "cur"}, "ptrs": {}}, "tails": {"type": "array", "items": ["哨兵", "#2 h=1", "#3 h=2", "#4 h=3", "哨兵"], "hi": [3], "marks": {"3": "ok"}, "ptrs": {}, "labels": ["-1", "0", "1", "2", "3"]}, "previous": {"type": "array", "items": ["-1", "0", "-1", "2", "3"], "hi": [4], "marks": {"4": "cur"}, "ptrs": {}}}}, {"line": 83, "say": "开始回溯：从最长链的结尾 <b>tails[-1] = #4<\/b> 出发。回溯：把 #4 <b>5×3<\/b> 放进 chain，然后跳到 previous[4] = <b>3<\/b>。", "stats": {"len(tails)": 3, "二分比较": 6, "回溯链长": 1}, "views": {"envs": {"type": "array", "items": ["1×5", "2×6", "3×1", "4×2", "5×3"], "hi": [], "marks": {"4": "ok"}, "ptrs": {}}, "tails": {"type": "array", "items": ["哨兵", "#2 h=1", "#3 h=2", "#4 h=3", "哨兵"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["-1", "0", "1", "2", "3"]}, "previous": {"type": "array", "items": ["-1", "0", "-1", "2", "3"], "hi": [4], "marks": {"4": "cur"}, "ptrs": {}}}}, {"line": 83, "say": "回溯：把 #3 <b>4×2<\/b> 放进 chain，然后跳到 previous[3] = <b>2<\/b>。", "stats": {"len(tails)": 3, "二分比较": 6, "回溯链长": 2}, "views": {"envs": {"type": "array", "items": ["1×5", "2×6", "3×1", "4×2", "5×3"], "hi": [], "marks": {"4": "ok", "3": "ok"}, "ptrs": {}}, "tails": {"type": "array", "items": ["哨兵", "#2 h=1", "#3 h=2", "#4 h=3", "哨兵"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["-1", "0", "1", "2", "3"]}, "previous": {"type": "array", "items": ["-1", "0", "-1", "2", "3"], "hi": [3], "marks": {"4": "ok", "3": "cur"}, "ptrs": {}}}}, {"line": 83, "say": "回溯：把 #2 <b>3×1<\/b> 放进 chain，然后跳到 previous[2] = <b>-1<\/b>。 -1 表示链头，停。", "stats": {"len(tails)": 3, "二分比较": 6, "回溯链长": 3}, "views": {"envs": {"type": "array", "items": ["1×5", "2×6", "3×1", "4×2", "5×3"], "hi": [], "marks": {"4": "ok", "3": "ok", "2": "ok"}, "ptrs": {}}, "tails": {"type": "array", "items": ["哨兵", "#2 h=1", "#3 h=2", "#4 h=3", "哨兵"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["-1", "0", "1", "2", "3"]}, "previous": {"type": "array", "items": ["-1", "0", "-1", "2", "3"], "hi": [2], "marks": {"4": "ok", "3": "ok", "2": "cur"}, "ptrs": {}}}}, {"line": 86, "say": "chain 反转后返回 <b>3×1 → 4×2 → 5×3<\/b>。previous[i] 记的是 i 进来那一刻真实存在的信封，之后 tails 被替换也不会改它，所以链每一步都合法。时间仍是 <b>O(N log N)<\/b>，回溯 O(L)；多一个 previous 数组，空间 <b>O(N)<\/b>。", "stats": {"len(tails)": 3, "二分比较": 6, "回溯链长": 3}, "views": {"envs": {"type": "array", "items": ["1×5", "2×6", "3×1", "4×2", "5×3"], "hi": [], "marks": {"4": "ok", "3": "ok", "2": "ok"}, "ptrs": {}}, "tails": {"type": "array", "items": ["哨兵", "#2 h=1", "#3 h=2", "#4 h=3", "哨兵"], "hi": [], "marks": {}, "ptrs": {}, "labels": ["-1", "0", "1", "2", "3"]}, "previous": {"type": "array", "items": ["-1", "0", "-1", "2", "3"], "hi": [], "marks": {"4": "ok", "3": "ok", "2": "ok"}, "ptrs": {}}}}]}], "why": {"title": "为什么同宽要按高降序，为什么替换成更小的结尾", "nav": "为什么这样做", "intro": ["关键一句：<b>排序把「宽严格更大」变成「位置更靠后」，同宽高降序把「同宽不能互套」变成「同宽这组里高不可能严格递增」<\/b>。这样宽这一维就被排序吃掉了，剩下一维的严格 LIS。", "最自然的写法是「宽升序、高也升序」，然后对高求 LIS。它在 [[6,4],[6,7]] 上会得到 2（高 4, 7 递增），可同宽根本套不进去，正确是 1。"], "boxes": [{"win": true, "tag": "主解：同宽高降序", "title": "同宽的一组最多选 1 个，规则被排序顺序自动保证", "items": ["同宽组的高是降序排列，严格递增子序列在组内最多取 1 个。", "任何高严格递增的子序列：相邻两个若同宽，后者的高应该更小，矛盾；所以宽也严格增，能套。", "反过来任何合法链排序后都是高严格递增的子序列：两边一一对应。", "场景 1 最后一个 6×4 只能替换长度 3 的结尾，接不到 6×7 后面。"]}, {"win": false, "tag": "最自然的替代：同宽高升序", "title": "同宽的信封会被错误地套在一起", "items": ["[[6,4],[6,7]] 排成 6×4、6×7，高 4, 7 递增，LIS = 2，错。", "想补救就得在 LIS 里额外判宽，二分就写不成了，只能退回 O(N²) DP。", "注意：follow-up 2 允许相等（非严格）时，恰恰要改成同宽高升序。"]}, {"win": true, "tag": "tails + 替换成更小", "title": "每个长度只留最小结尾", "items": ["tails 严格递增：长度 k+2 的链去掉末尾就是长度 k+1 的链，结尾更小。", "所以「h 能接在哪些链后面」是一个前缀：红蓝二分找第一个 &gt;= h 的位置。", "替换：同样长度的链，结尾越小越容易被后面接上（[[1,5],[2,6],[3,1],[4,2],[5,3]] 不替换只得 2，正确 3）。", "代价：tails 不是一条真链，要输出链得加 previous（场景 2）。"]}, {"win": false, "tag": "替代：排序后 O(N²) DP", "title": "dp[i] = 1 + max dp[j]", "items": ["每个 i 往前看所有 j，宽高都严格更小才转移，O(N²)。", "N = 10^5 时约 5×10^9 次比较；主解每个信封只二分 log 步。", "优势：转移直观、记前驱就能恢复链，是题解 main 里对拍用的参考答案。"]}]}, "scale": {"title": "规模一变，谁先扛不住", "intro": ["左边的滑块调信封数 N（最长链长度 L 最坏等于 N）。条长是按最坏情况估的基本操作数，每组按最大的那条画满。"], "params": [{"id": "N", "label": "信封数 N", "min": 1, "max": 7, "val": 4, "log": true}], "groups": [{"title": "时间", "unit": " 次", "rows": [["排序 + tails 二分 O(N log N)", "N*lg(N)+N*lg(N)", "g"], ["排序 + DP O(N²)", "N*lg(N)+N*N/2", "c"]]}, {"title": "空间", "unit": " 格", "rows": [["tails 二分：排序临时 + tails", "N+N", "g"], ["DP：排序临时 + dp 数组", "N+N", "g"]]}], "note": "排序按 N·log2 N 次比较估；主解每个信封一次二分，最坏 log2 L ≤ log2 N 次；DP 每对 (j, i) 比一次，共 N(N−1)/2。暴力枚举链是 O(N·N!)，N 超过 10 就没法画了。"}, "ops": {"title": "每个操作到底花多少", "intro": ["tails 是「每个长度一个最小结尾」的表。下面是代码里每种动作的代价。"], "cols": ["操作", "代码", "做了什么", "代价", "动画里在哪"], "code_col": 1, "cost_col": 3, "rows": [["排序", "envelopes.sort(key=(宽, -高))", "宽升序、同宽高降序；原地改输入", "O(N log N)，临时空间 O(N)", "场景 1 第一帧"], ["二分一步", "if tails[mid] < height", "mid 是蓝（能接）还是红（接不上）", "O(1)，每个信封约 log2(L+1) 次", "场景 1 黄色 mid"], ["append", "tails.append(height)", "全是蓝：最长链 +1", "摊还 O(1)", "场景 1 tails 变长"], ["替换", "tails[right] = height", "同长度换成更小的结尾", "O(1)", "场景 1 3 被换成 1"], ["记前驱", "previous[index] = tails[right - 1]", "接在长度 right 的最小结尾后面", "O(1)", "场景 2 previous 变黄"], ["回溯", "index = previous[index]", "从最长链结尾倒着走到 -1", "总 O(L)", "场景 2 最后几帧"]]}, "cmp_note": "N 是信封数，L 是最长链长度（≤ N）。面试先说「排序压一维 + 同宽降序」，再说 tails 二分 O(N log N)；被问输出链就加 previous；还要提一句题解的 sort 是原地的，不能改输入就先复制。", "extra": [{"id": "proof", "title": "为什么答案一定对（不变量）", "nav": "为什么一定对", "html": "<ol><li><b>转化正确<\/b>：排序后，合法套娃链 ⇔ 高严格递增的子序列（同宽组高降序，所以严格递增子序列里相邻两项一定不同宽，宽也严格增）。答案 = 高序列的严格 LIS 长度。<\/li><li><b>tails 不变量<\/b>：处理完前 i 个信封后，tails[k] = 前 i 个里所有长度 k+1 的严格递增子序列的最小结尾；并且 tails 严格递增。<\/li><li><b>保持<\/b>：新高 h 能接在结尾 &lt; h 的链后面。tails 递增，这些链的长度正好是蓝区前缀 0..left。接上后得到长度 right+1 的链，结尾 h；原来 tails[right] &gt;= h，所以换成 h 仍是最小。right == len 就 append。其它长度不受影响，递增性也保持（tails[right−1] &lt; h &lt;= 原 tails[right] &lt; tails[right+1]）。<\/li><li><b>红蓝二分<\/b>：left 及左边全蓝、right 及右边全红，-1 与 len 是哨兵；mid 严格在两者之间，不越界；left+1 == right 时 right 就是第一个红。<\/li><li><b>结束<\/b>：len(tails) 就是最长严格递增子序列的长度。<\/li><li><b>Follow-up 1<\/b>：previous[i] 记下 i 进来那一刻的 tails[right−1]，那个信封排在 i 前、高严格更小，同宽不可能（降序），所以宽也严格小，每一步都合法；之后 tails 被替换也不会改 previous[i]。<\/li><\/ol>"}, {"id": "pitfalls", "title": "易错现场", "nav": "易错", "html": "<ol><li><b>原地排序改了调用方的列表<\/b>（sol_issues.md 记过）：max_envelopes 和 longest_envelope_chain 第一行都是 envelopes.sort(...)。本页 trace 里断言过：调用后传进去的列表已经变成排序后的顺序。不能改输入就写 sorted(envelopes, key=...)，空间同为 O(N)。<\/li><li><b>同宽写成高升序<\/b>：[[6,4],[6,7]] 得到 2，正确是 1。<\/li><li><b>严格模式二分写成 &lt;=<\/b>（找第一个 &gt; h）：[[1,1],[2,1]] 高 1, 1，第二个 1 被 append，得到 2，正确是 1。<\/li><li><b>把 tails 当答案链输出<\/b>：[[1,5],[2,6],[3,1]] 的 tails 对应 3×1 和 2×6，根本套不上；要用 previous 回溯（场景 2）。<\/li><li><b>非严格（follow-up 2）还保留同宽降序<\/b>：[[2,2],[2,3]] 只得 1，正确是 2；非严格时同宽要改成高升序，并把相等划进蓝区。<\/li><\/ol>"}], "uml": [{"title": "主流程", "src": "flowchart TD\n  A[envelopes] --> B[原地 sort 宽升序 同宽高降序]\n  B --> C[取下一个信封的高 h]\n  C --> D[left = -1, right = len tails]\n  D --> E{left + 1 != right?}\n  E -- 是 --> F{tails mid < h?}\n  F -- 蓝 --> G[left = mid] --> E\n  F -- 红 --> H[right = mid] --> E\n  E -- 否 --> I{right == len tails?}\n  I -- 是 --> J[append h, 最长链 + 1]\n  I -- 否 --> K[tails right = h 换成更小结尾]\n  J --> C\n  K --> C\n  C -- 处理完 --> L[返回 len tails]"}, {"title": "类图：三个函数共用排序 + 红蓝二分", "src": "classDiagram\n  class RussianDollModule {\n    +max_envelopes(envelopes) int\n    +longest_envelope_chain(envelopes) list\n    +max_envelopes_with_options(envelopes, allow_rotation, allow_equal) int\n  }\n  class Envelope {\n    +width int\n    +height int\n  }\n  class TailsState {\n    +tails list 最小结尾高\n    +left int 最后一个蓝\n    +right int 第一个红\n  }\n  class ChainState {\n    +tails list 下标\n    +previous list 前驱下标\n  }\n  RussianDollModule --> Envelope : 原地排序\n  RussianDollModule ..> TailsState : 主解 和 follow-up 2\n  RussianDollModule ..> ChainState : follow-up 1"}, {"title": "时序图：一个信封进来", "src": "sequenceDiagram\n  participant M as max_envelopes\n  participant T as tails\n  M->>M: left = -1, right = len tails\n  loop left + 1 != right\n    M->>T: 读 tails mid\n    alt tails mid < h 蓝\n      M->>M: left = mid\n    else 红\n      M->>M: right = mid\n    end\n  end\n  alt right == len tails\n    M->>T: append h\n  else\n    M->>T: tails right = h\n  end"}], "understand": {"plain": ["给你一堆信封，每个是 <b>[宽, 高]<\/b>。小的能装进大的，当且仅当<b>宽和高都严格更小<\/b>（相等不行，不能旋转）。", "问：最多能一个套一个套几层？空输入返回 0。", "本质：每个信封是平面上一个点，找一条<b>往右上方严格走<\/b>的最长链。"], "examples": [{"name": "样例 1", "input": {"envelopes [宽, 高]": {"type": "array", "items": ["[5,4]", "[6,4]", "[6,7]", "[2,3]"], "hi": [], "marks": {}, "ptrs": {}}, "画成点（右 = 宽，上 = 高）": {"type": "graph", "nodes": [{"id": "5x4", "label": "5×4", "sub": "宽×高", "x": 0.35, "y": 0.38}, {"id": "6x4", "label": "6×4", "sub": "宽×高", "x": 0.95, "y": 0.38}, {"id": "6x7", "label": "6×7", "sub": "宽×高", "x": 0.95, "y": 0.03}, {"id": "2x3", "label": "2×3", "sub": "宽×高", "x": 0.03, "y": 0.97}], "edges": [], "hi": [], "marks": {}, "directed": true, "height": 300}}, "output": {"最多几层": {"type": "array", "items": ["3"], "hi": [], "marks": {"0": "ok"}, "ptrs": {}}, "那条链": {"type": "graph", "nodes": [{"id": "5x4", "label": "5×4", "sub": "宽×高", "x": 0.35, "y": 0.38}, {"id": "6x4", "label": "6×4", "sub": "宽×高", "x": 0.95, "y": 0.38}, {"id": "6x7", "label": "6×7", "sub": "宽×高", "x": 0.95, "y": 0.03}, {"id": "2x3", "label": "2×3", "sub": "宽×高", "x": 0.03, "y": 0.97}], "edges": [{"a": "2x3", "b": "5x4", "cls": "ok", "label": ""}, {"a": "5x4", "b": "6x7", "cls": "ok", "label": ""}], "hi": [], "marks": {"2x3": "ok", "5x4": "ok", "6x7": "ok"}, "directed": true, "height": 300}}, "why": "[2,3] -> [5,4] -> [6,7] 每步宽高都严格变大，<b>3 层<\/b>；[6,4] 和 [5,4] 高一样、和 [6,7] 宽一样，接不进这条链。"}], "rules": [{"rule": "必须严格更小，相等不能套。", "eg": "[[1,1],[1,1]] -> 1；[[1,2],[2,2]] -> 1（高相等）。"}, {"rule": "宽一样的两个信封互相套不进。", "eg": "[[6,4],[6,7]] -> 1。"}, {"rule": "不能旋转（旋转是 follow-up）。", "eg": "[[2,5],[6,3]] -> 1；允许旋转时 [5,2] 能装进 [6,3]，-> 2。"}, {"rule": "空输入返回 0。", "eg": "[] -> 0。"}], "idea": {"signals": ["「宽和高都严格更小」：两个维度的偏序，求最长链 -> 先按一个维度排序，把问题压成一维。", "「一层套一层，越来越大」：一维上就是<b>最长严格上升子序列<\/b>（LIS，LC 300）。", "「信封数到 10^5」：O(N²) 的 DP 过不了 -> LIS 用 tails 数组 + 二分，O(N log N)。"], "derive": ["手算时我们在点图上找一条往右上走的最长链；按宽从小到大看，链上的宽自然往大走。", "排完宽，剩下只要在高的序列里找最长的严格上升 -> 就是 LIS。", "同宽的不能互套，可它们的高可能是上升的 -> 同宽时把高的排在前面（高降序），同宽一组在 LIS 里最多只取一个。", "LIS 用 tails[k] = 长度 k+1 的上升子序列的最小结尾高度；每个高二分找第一个 >= 它的位置替换，O(N log N)。"], "why": ["<b>链 -> 上升子序列<\/b>：合法链上后一个宽严格更大，排序后一定在后面；高严格更大，所以是高的严格上升子序列。", "<b>上升子序列 -> 链<\/b>：高严格上升的两个信封宽不可能相等（同宽高降序），所以宽也严格更大，能套。", "两边一一对应，最长链长度 = 高的最长严格上升子序列长度；tails 的不变量保证求出的就是这个长度。", "tails 的不变量和替换的理由见下文「tails 是什么」「为什么要替换成更小的」。"], "not": ["「同宽也按高升序排」：[[6,4],[6,7]] 求得 <b>2<\/b>（实跑），正确是 1，把同宽的两个当成能套。", "「排好序后能接就接（贪心）」：[[5,4],[6,4],[6,7],[2,3],[3,1],[4,2]] 贪心得 <b>3<\/b>，正确是 4（3×1 -> 4×2 -> 5×4 -> 6×7，实跑）。"]}, "ask": ["宽或高相等算不算能套？（不算，严格）", "能不能旋转信封？（主解不能）", "能不能原地排序输入？（sol 直接 sort，会改调用方的列表）", "数据量多大？（10^5 级就必须 O(N log N)）"], "card": "<p><b>题目<\/b>：信封 [宽, 高]，宽高都严格更小才能装进另一个，问最多套几层。<\/p><p><b>样例 1<\/b>：[[5,4],[6,4],[6,7],[2,3]] -> <b>3<\/b>（[2,3] -> [5,4] -> [6,7]）。<\/p><p>左边先像人一样在点图上手算一遍，不看代码。<\/p>"}, "code": "# ===== 题目理解 =====\n# 每个信封用 [宽 width, 高 height] 表示，宽和高都严格更小才能放进另一个。\n# 求最多能套多少层，空输入返回 0。\n# 假设：主解不能旋转，允许原地排序输入；尺寸为正整数，相同信封分别计数。\n# ===== 样例答案 =====\n# 输入 [[5, 4], [6, 4], [6, 7], [2, 3]] -> 输出 3。\n# 对应链：[2, 3] -> [5, 4] -> [6, 7]。\n# ===== 核心思路（分步骤）=====\n# 1. 宽升序、同宽高降序排序。同宽的高无法组成严格递增子序列，避免错误套娃。\n# 2. tails[length - 1] 保存长度为 length 的递增子序列的最小结尾高度。\n# 3. 每个高度二分找第一个 >= 它的位置，替换该位置；没有则追加。\n#    替换使同长度的链更容易延长，但不意味着 tails 本身就是一条真实链。\n# 4. 不变式：tails 严格递增，且每项是对应长度的最小可行结尾。\n#    当前高度只能接在更小高度后面，因此替换位置就是它能形成的最大长度减一。\n# 5. 最终 tails 长度就是答案；排序保证选出的高度递增链宽也严格递增。\n# ===== 代码结构 =====\n# - max_envelopes(...)：排序后维护高度 LIS，返回层数；不需要建图。\n# - longest_envelope_chain(...)：保存排序下标和前驱，恢复一条最长链。\n# - max_envelopes_with_options(...)：可选旋转、可选非严格套娃。\n# - main：初始化输入，用断言测试并打印 ok。\n# ===== 复杂度 =====\n# N 是信封数量，L 是最大层数；各 follow-up 沿用这些符号。\n# 主解时间 O(N log N)：排序和 N 次 O(log L) 二分贡献。\n# 主解空间 O(N)：Python 排序辅助空间最多 O(N)，tails 使用 O(L)。\n# 朴素 DP 时间 O(N²)、空间 O(N)；主解把逐对检查改成二分，适合十万级输入。\n# ===== 解法对比 =====\n# - 暴力枚举链：时间 O(N * N!)，空间 O(N) | 优势：直观 | 劣势：极慢 | 适合极小输入对拍。\n# - 排序加 DP：时间 O(N²)，空间 O(N) | 优势：转移直观、易恢复链 | 劣势：大输入慢 | 适合小规模。\n# - 排序加 LIS：时间 O(N log N)，空间 O(N) | 优势：高效 | 劣势：需解释同宽降序 | 适合大规模。\n\n\ndef max_envelopes(envelopes: list[list[int]]) -> int:\n    envelopes.sort(key=lambda envelope: (envelope[0], -envelope[1]))\n    tails = []  # 最小结尾高度 minimum tail heights\n    for width, height in envelopes:  # 宽 width，高 height\n        left = -1  # 蓝区末端 blue boundary：高度 < height\n        right = len(tails)  # 红区起点 red boundary：高度 >= height\n        while left + 1 != right:\n            mid = (left + right) // 2  # 中点 middle index\n            if tails[mid] < height:\n                left = mid\n            else:\n                right = mid\n        if right == len(tails):\n            tails.append(height)\n        else:\n            tails[right] = height\n    return len(tails)\n\n\n# ===== Follow-up 1：输出一条最长链 =====\n# 复杂度：时间 O(N log N)，因为排序和逐项二分；空间 O(N)，因为排序、下标和前驱数组。\n# 同长度最小结尾可以被替换，但已记录的前驱下标不会改变，因此能恢复真实链。\ndef longest_envelope_chain(envelopes: list[list[int]]) -> list[list[int]]:\n    envelopes.sort(key=lambda envelope: (envelope[0], -envelope[1]))\n    # 🔴 改动1：保存信封下标，恢复链时需要找到具体信封。\n    tails = []  # 最小结尾的下标 minimum-tail indices\n    # 🔴 改动2：记录前驱，-1 表示链头。\n    previous = [-1] * len(envelopes)  # 前驱下标 predecessor indices\n    for index, (width, height) in enumerate(envelopes):  # 排序下标 sorted index\n        left = -1  # 蓝区：对应高度 < height\n        right = len(tails)  # 红区：对应高度 >= height\n        while left + 1 != right:\n            mid = (left + right) // 2  # 中点 middle index\n            # 🔴 改动3：tails 存下标，比较时取出对应高度。\n            if envelopes[tails[mid]][1] < height:\n                left = mid\n            else:\n                right = mid\n        # 🔴 改动4：替换前保存前一长度的结尾，形成合法前驱。\n        if right > 0:\n            previous[index] = tails[right - 1]\n        if right == len(tails):\n            # 🔴 改动5：追加当前下标而非高度。\n            tails.append(index)\n        else:\n            # 🔴 改动6：替换为当前下标而非高度。\n            tails[right] = index\n    # 🔴 改动7：从最长链末尾沿前驱倒序恢复，空输入直接返回空链。\n    chain = []  # 恢复结果 reconstructed chain\n    index = tails[-1] if tails else -1  # 当前回溯下标 backtracking index\n    while index != -1:\n        chain.append(list(envelopes[index]))\n        index = previous[index]\n    chain.reverse()\n    return chain\n\n\n# ===== Follow-up 2：允许旋转 / 允许宽高相等 =====\n# 复杂度：时间 O(N log N)，因为规范化 O(N)、排序和逐项二分；空间 O(N)，因为副本、排序和 tails。\n# 非严格表示两维都 <=，每个实体最多使用一次；完全相同的多个实体也能相互套。\n# 旋转时短边作为宽、长边作为高：若存在合法方向，规范化后两维也满足相同大小关系。\ndef max_envelopes_with_options(\n    envelopes: list[list[int]],\n    allow_rotation: bool = False,\n    allow_equal: bool = False,\n) -> int:\n    # 🔴 改动1：旋转时统一短边在前，否则保留原方向；用副本保存规范化结果。\n    normalized = [\n        [min(width, height), max(width, height)] if allow_rotation else [width, height]\n        for width, height in envelopes\n    ]  # 规范化信封 normalized envelopes\n    # 🔴 改动2：非严格时同宽高升序，让同宽信封也能进入非递减链。\n    normalized.sort(key=lambda envelope: (envelope[0], envelope[1] if allow_equal else -envelope[1]))\n    tails = []  # 最小结尾高度 minimum tail heights\n    for width, height in normalized:  # 宽 width，高 height\n        left = -1  # 蓝区：严格模式 < height，非严格模式 <= height\n        right = len(tails)  # 红区：严格模式 >= height，非严格模式 > height\n        while left + 1 != right:\n            mid = (left + right) // 2  # 中点 middle index\n            # 🔴 改动3：非严格时把相等值划入蓝区，寻找第一个 > height 的位置。\n            if tails[mid] < height or (allow_equal and tails[mid] == height):\n                left = mid\n            else:\n                right = mid\n        if right == len(tails):\n            tails.append(height)\n        else:\n            tails[right] = height\n    return len(tails)\n\n\n# ===== 常见追问：数据放不进内存 =====\n# 按 (宽, -高) 做外部排序：每块排序写磁盘，再多路归并，流式维护 tails。\n# 设每块 B 个信封、共 C 块：时间 O(N log B + N log C + N log L)。\n# 为什么：块内排序、归并堆和每项 LIS 二分分别贡献上述三项。\n# 内存 O(B + C + L)：块缓冲、归并堆和 tails；磁盘 O(N)：保存有序块。\n# tails 仍可能达到 O(N)，所以极端情况下也要用磁盘支持的结构，不能保证全程常量内存。\n# ===== 常见追问：能不能多线程 =====\n# 可以分块并行排序再归并；LIS 的 tails 依赖前面处理的结果，不能直接独立求解后拼接。\n# 总工作量时间 O(N log N)、空间 O(N)，因为排序归并仍处理全量数据；并行不保证等比例加速。\n# Python 的纯 Python CPU 任务可考虑多进程，额外通信与复制成本也要计算。\n\n\nif __name__ == '__main__':\n    # 初始化输入 init input\n    sample_envelopes = [[5, 4], [6, 4], [6, 7], [2, 3]]  # 样例 sample\n    # 测试用例 test cases：空、单个、重复、同宽、同高、逆序、恢复链和条件变化。\n    assert max_envelopes(sample_envelopes) == 3\n    assert max_envelopes([]) == 0\n    assert max_envelopes([[1, 1]]) == 1\n    assert max_envelopes([[2, 2], [2, 2]]) == 1\n    assert max_envelopes([[2, 1], [2, 2], [2, 3]]) == 1\n    assert max_envelopes([[1, 2], [2, 2], [3, 2]]) == 1\n    assert max_envelopes([[3, 3], [2, 2], [1, 1]]) == 3\n    assert longest_envelope_chain([]) == []\n    assert longest_envelope_chain(sample_envelopes) == [[2, 3], [5, 4], [6, 7]]\n    assert max_envelopes_with_options([[3, 2], [2, 4]], True) == 1\n    assert max_envelopes_with_options([[3, 2], [4, 3]], True) == 2\n    assert max_envelopes_with_options([[2, 2], [2, 2], [2, 3]], False, True) == 3\n    assert max_envelopes_with_options([[3, 2], [2, 3]], True, True) == 2\n\n    # 小规模随机对拍 random cross-check，DP 直接检查两维，独立于 LIS 的排序技巧。\n    import random\n\n    generator = random.Random(0)  # 固定随机源 deterministic generator\n    for _ in range(200):\n        test_envelopes = [\n            [generator.randint(1, 5), generator.randint(1, 5)]\n            for _ in range(generator.randint(0, 9))\n        ]  # 随机输入 random input\n        ordered = sorted(test_envelopes)  # DP 拓扑顺序 DP topological order\n        lengths = [1] * len(ordered)  # 以各信封结尾的长度 ending lengths\n        for i in range(len(ordered)):\n            for j in range(i):\n                if ordered[j][0] < ordered[i][0] and ordered[j][1] < ordered[i][1]:\n                    lengths[i] = max(lengths[i], lengths[j] + 1)\n        expected = max(lengths, default=0)  # 独立参考答案 reference answer\n        assert max_envelopes([envelope[:] for envelope in test_envelopes]) == expected\n        result_chain = longest_envelope_chain([envelope[:] for envelope in test_envelopes])\n        assert len(result_chain) == expected\n        for i in range(1, len(result_chain)):\n            assert result_chain[i - 1][0] < result_chain[i][0]\n            assert result_chain[i - 1][1] < result_chain[i][1]\n    print('ok')\n"};
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const SRC = D.code, LINES = SRC.split('\n');
+const HLL = pyHL(SRC);
+const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { RED.add(i); if (/^\s*#/.test(l) && i + 1 < LINES.length && LINES[i + 1].trim()) RED.add(i + 1); } });
+
+/* ---------- 静态部分 ---------- */
+$('lead').innerHTML = D.lead;
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+$('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
+$('whyT').textContent = D.why.title;
+$('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('whyB').innerHTML = D.why.boxes.map(b => '<div class="box ' + (b.win ? 'win' : 'lose') + '"><span class="tag">' + esc(b.tag) + '</span><h3>' + b.title + '</h3><ol>' + b.items.map(x => '<li>' + x + '</li>').join('') + '</ol></div>').join('');
+
+/* 规模滑块：rows 的 expr 是参数的 JS 表达式 */
+const S = D.scale;
+$('scT').textContent = S.title;
+$('scI').innerHTML = (S.intro || []).map(p => '<p>' + p + '</p>').join('');
+const fmt = n => n >= 1e12 ? (n / 1e12).toFixed(1) + ' 万亿' : n >= 1e8 ? (n / 1e8).toFixed(1) + ' 亿' : n >= 1e4 ? (n / 1e4).toFixed(1) + ' 万' : (Math.round(n * 10) / 10).toString();
+$('scS').innerHTML = S.params.map(p => '<div class="sl"><label for="sp_' + p.id + '">' + esc(p.label) + '</label><input id="sp_' + p.id + '" type="range" min="' + p.min + '" max="' + p.max + '" step="' + (p.step || (p.log ? 0.1 : 1)) + '" value="' + p.val + '"><span class="big" id="spv_' + p.id + '"></span></div>').join('');
+const exprs = S.groups.map(g => g.rows.map(r => new Function(...S.params.map(p => p.id), 'const lg=x=>Math.max(1,Math.log2(Math.max(1,x)));return (' + r[1] + ');')));
+function scaleDraw() {
+  const vals = S.params.map(p => { const raw = +$('sp_' + p.id).value; let v = p.log ? Math.round(10 ** raw) : raw; if (p.min_of) v = Math.min(v, vals_tmp[p.min_of] ?? v); vals_tmp[p.id] = v; return v; });
+  S.params.forEach((p, i) => $('spv_' + p.id).textContent = fmt(vals[i]));
+  $('scB').innerHTML = S.groups.map((g, gi) => {
+    const v = g.rows.map((r, ri) => Math.max(0, exprs[gi][ri](...vals))); const mx = Math.max(...v, 1e-9);
+    return '<div class="bars"><h3>' + esc(g.title) + '</h3>' + g.rows.map((r, ri) => '<div class="row"><span>' + esc(r[0]) + '</span><div class="bar ' + (r[2] || '') + '" style="width:' + Math.max(1.5, v[ri] / mx * 100) + '%"></div><span class="v">' + fmt(v[ri]) + esc(g.unit || '') + '</span></div>').join('') + '</div>';
+  }).join('');
+}
+const vals_tmp = {};
+S.params.forEach(p => $('sp_' + p.id).oninput = scaleDraw); scaleDraw();
+$('scN').textContent = S.note || '';
+
+$('opT').textContent = D.ops.title;
+$('opI').innerHTML = (D.ops.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('opH').innerHTML = '<tr>' + D.ops.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>';
+$('opR').innerHTML = D.ops.rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + c + '</b>' : D.ops.code_col === i ? '<code>' + esc(c) + '</code>' : D.ops.cost_col === i ? '<span class="big">' + c + '</span>' : c) + '</td>').join('') + '</tr>').join('');
+
+/* 解法对比：解析代码里的「===== 解法对比 =====」注释 */
+{
+  const a = LINES.findIndex(l => /^# =+ 解法对比/.test(l)); const out = [];
+  if (a >= 0) {
+    let cur = null;
+    for (let i = a + 1; i < LINES.length && LINES[i].startsWith('#') && !/^# =+/.test(LINES[i]); i++) {
+      const l = LINES[i].replace(/^#\s?/, '');
+      if (/^- /.test(l)) { cur = l.slice(2); out.push(cur); } else if (cur !== null) out[out.length - 1] += ' ' + l.trim();
+    }
+  }
+  const KW = /(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/g;
+  const rows = out.map(t => {
+    const ci = t.search(/[：:]/); const name = ci >= 0 ? t.slice(0, ci) : t; const body = ci >= 0 ? t.slice(ci + 1) : '';
+    const fk = body.search(/(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/);
+    const head = (fk >= 0 ? body.slice(0, fk) : body).replace(/[|；;。，,\s]+$/, '');
+    const parts = {}; let m; const re = new RegExp(KW.source, 'g'); const idx = [];
+    while ((m = re.exec(body))) idx.push([m.index, m[1], m.index + m[0].length]);
+    idx.forEach(([i, k, j], n) => { const v = body.slice(j, n + 1 < idx.length ? idx[n + 1][0] : body.length).replace(/[|；;。，,\s]+$/, '').trim(); const key = k === '优势' ? 'a' : k === '劣势' ? 'd' : 'w'; parts[key] = parts[key] ? parts[key] + '；' + v : v; });
+    const spm = head.match(/(额外|辅助)?空间/); const sp = spm ? spm.index : -1;   // 「额外空间」整个算空间列的标签，别把「额外」留在时间列
+    let tm = (sp >= 0 ? head.slice(0, sp) : head).replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim();
+    let spc = sp >= 0 ? head.slice(sp + spm[0].length).replace(/^[\s：:]+/, '').trim() : '';
+    const both = head.match(/时间\s*[\/、和]\s*空间(?:均为|都是|均)?\s*(O\([^)]*\))/);   // 「初始化时间/空间 O(S)，抽样 O(1)」：两列共用 O(S)
+    if (both) { tm = head.replace(both[0], " " + both[1]).replace(/\s+/g, " ").replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim(); spc = both[1]; }
+    if (!parts.w && parts.d) { let k = parts.d.search(/\s*\|\s*/); if (k < 0) k = parts.d.search(/[；;，,]\s*(?=适合|适用|选用)/); if (k >= 0) { parts.w = parts.d.slice(k).replace(/^[\s|；;，,]+/, ''); parts.d = parts.d.slice(0, k).trim(); } }
+    if (!parts.w && parts.a) { const k = parts.a.search(/[；;]\s*(?=适合|适用)/); if (k >= 0) { parts.w = parts.a.slice(k + 1).trim(); parts.a = parts.a.slice(0, k).trim(); } }
+    parts.w = (parts.w || '').replace(/^(适合|适用|选用)(?:于|在)?[：:]?\s*/, '')   // 「适用于…」要连「于」一起去掉.replace(/[|。\s]+$/, '');
+    return [name, tm, spc, parts.a || '', parts.d || '', parts.w || ''];
+  });
+  $('cmpR').innerHTML = rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + esc(c) + '</b>' : i < 3 ? '<span class="big">' + esc(c) + '</span>' : esc(c)) + '</td>').join('') + '</tr>').join('');
+  $('cmpN').innerHTML = D.cmp_note || '';
+}
+
+$('extra').innerHTML = (D.extra || []).map((x, i) => '<section class="band" id="' + x.id + '"' + (i % 2 ? '' : ' style="background:var(--skyp)"') + '><div class="wrap"><h2>' + esc(x.title) + '</h2><div class="extra">' + x.html + '</div></div></section>').join('');
+$('umlB').innerHTML = D.uml.map((u, i) => '<div><h3>' + esc(u.title) + '</h3><div class="mermaid" id="m' + i + '">' + esc(u.src) + '</div></div>').join('');
+$('full').innerHTML = HLL.map((h, i) => RED.has(i) ? '<span class="red">' + h + '\n</span>' : h + '\n').join('');
+const copyTo = (id, text, label) => { $(id).onclick = async () => { try { await navigator.clipboard.writeText(text); $(id).textContent = '已复制'; setTimeout(() => $(id).textContent = label, 1500); } catch (e) { $(id).textContent = '复制失败，请手动选中'; } }; };
+copyTo('copy', SRC, '复制代码'); copyTo('copymd', '```python\n' + SRC + '\n```\n', '复制 Markdown');
+
+/* ---------- 代码面板：显示当前行所在的顶层函数/类 ---------- */
+const blocks = [];
+for (let i = 0; i < LINES.length; i++) {
+  if (/^(def |class |async def |@)/.test(LINES[i]) && !(i > 0 && /^@/.test(LINES[i - 1]))) {
+    let j = i + 1; while (j < LINES.length && (LINES[j] === '' || /^\s/.test(LINES[j]) || /^@/.test(LINES[j - 1]) && /^(def|class)/.test(LINES[j]))) j++;
+    while (j > i + 1 && LINES[j - 1] === '') j--;
+    blocks.push([i, j]);
+  }
+}
+let shown = null;
+function showCode(line) {
+  const idx = line - 1; let b = blocks.find(([s, e]) => idx >= s && idx < e);
+  if (!b) b = [Math.max(0, idx - 12), Math.min(LINES.length, idx + 13)];
+  const key = b.join(',');
+  if (shown !== key) {
+    shown = key;
+    $('code').innerHTML = LINES.slice(b[0], b[1]).map((l, k) => {
+      const n = b[0] + k; const body = HLL[n];
+      return '<span class="ln' + (RED.has(n) ? ' red' : '') + '" data-n="' + (n + 1) + '">' + (body || ' ') + '</span>';
+    }).join('');
+    const hd = LINES.slice(b[0], b[1]).find(l => /^(?:async )?(?:def|class) /.test(l)) || ''; const m = hd.match(/^(?:async )?(?:def|class) (\w+)/); $('fn').textContent = m ? (hd.startsWith('class') ? 'class ' : 'def ') + m[1] + '  ·  第 ' + (b[0] + 1) + '–' + b[1] + ' 行' : '第 ' + (b[0] + 1) + '–' + b[1] + ' 行';
+  }
+  document.querySelectorAll('.codep .ln').forEach(el => el.classList.toggle('hl', +el.dataset.n === line));
+  const hl = document.querySelector('.codep .ln.hl'); if (hl) { const pre = $('code'); pre.scrollTop = Math.max(0, hl.offsetTop - pre.clientHeight / 2); }
+}
+
+/* ---------- 视图渲染器 ---------- */
+const cls = (v, k) => (v.marks && v.marks[k]) || '';
+const hasHi = (v, k) => (v.hi || []).some(h => String(h) === String(k));
+const R = {
+  array(v) {
+    const ptr = {}; for (const [n, i] of Object.entries(v.ptrs || {})) { if (Array.isArray(i)) (ptr[n] = ptr[n] || []).push(...i); else if (i !== null && i !== undefined) (ptr[i] = ptr[i] || []).push(n); }
+    return '<div class="arr">' + v.items.map((x, i) => '<div class="c ' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '"><span class="i">' + esc(v.labels ? v.labels[i] : i) + '</span><div class="v">' + esc(x) + '</div><span class="p">' + esc((ptr[i] || []).join(' ')) + '</span></div>').join('') + (v.items.length ? '' : '<span class="note">空</span>') + '</div>';
+  },
+  grid(v) {
+    const rl = v.rowlab, cl = v.collab;
+    return '<div class="scroll"><table class="grid">' + (cl ? '<tr>' + (rl ? '<th></th>' : '') + cl.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + v.cells.map((row, r) => '<tr>' + (rl ? '<th>' + esc(rl[r]) + '</th>' : '') + row.map((x, c) => '<td><div class="' + cls(v, r + ',' + c) + (hasHi(v, r + ',' + c) ? ' hi' : '') + '">' + esc(x) + '</div></td>').join('') + '</tr>').join('') + '</table></div>';
+  },
+  list(v) {
+    return '<div class="lst' + (v.vertical ? ' vert' : '') + '">' + (v.items.length ? v.items.map((x, i) => '<span class="' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '">' + esc(x) + '</span>').join('') : '<span class="dim">空</span>') + '</div>';
+  },
+  kv(v) {
+    return '<div class="scroll"><table class="kv">' + (v.cols ? '<tr>' + v.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + (v.rows.length ? v.rows.map(r => '<tr class="' + cls(v, r[0]) + (hasHi(v, r[0]) ? ' cur' : '') + '">' + r.map(c => '<td>' + esc(c) + '</td>').join('') + '</tr>').join('') : '<tr><td class="note">空</td></tr>') + '</table></div>';
+  },
+  intervals(v) {
+    const lo = v.lo, hi = v.hi_x, span = Math.max(1e-9, hi - lo), x = t => (t - lo) / span * 100;
+    const rows = {}; v.bars.forEach(b => (rows[b.row ?? b.label] = rows[b.row ?? b.label] || []).push(b));
+    return '<div class="ivs">' + Object.entries(rows).map(([r, bs]) => '<div class="row"><span>' + esc(r) + '</span><div class="lane">' + bs.map(b => '<div class="b ' + (b.cls || '') + '" style="left:' + x(b.s) + '%;width:' + Math.max(1, x(b.e) - x(b.s)) + '%" title="' + esc(b.s + '–' + b.e) + '">' + esc(b.text ?? (b.s + '–' + b.e)) + '</div>').join('') + (v.cursor !== undefined && v.cursor !== null ? '<div class="cursor" style="left:' + x(v.cursor) + '%"></div>' : '') + '</div></div>').join('') + '<div class="axis"><span>' + esc(lo) + '</span><span>' + esc(hi) + '</span></div></div>';
+  },
+  text(v) { return '<div class="txt">' + v.html + '</div>'; },
+  heap(v) { return svgTree(v.items.map((it, i) => ({id: i, label: Array.isArray(it) ? it[0] : it, sub: Array.isArray(it) ? it[1] : '', parent: i ? (i - 1) >> 1 : null})), v, true); },
+  tree(v) { return svgTree(v.nodes, v, false); },
+  graph(v) {
+    const W = 460, H = v.height || 300, n = v.nodes.length, P = {};
+    v.nodes.forEach((nd, i) => { const a = 2 * Math.PI * i / Math.max(1, n) - Math.PI / 2; P[nd.id] = [(nd.x ?? (.5 + .4 * Math.cos(a))) * (W - 70) + 35, (nd.y ?? (.5 + .4 * Math.sin(a))) * (H - 70) + 35]; });
+    let s = '<defs><marker id="ar" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--mute)"/></marker><marker id="arh" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--coral)"/></marker></defs>';
+    for (const e of v.edges) {
+      const [a, b] = [P[e.a], P[e.b]]; if (!a || !b) continue; const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1, r = 22;
+      const x1 = a[0] + dx / L * r, y1 = a[1] + dy / L * r, x2 = b[0] - dx / L * r, y2 = b[1] - dy / L * r;
+      const col = e.cls === 'hi' || e.cls === 'cur' ? 'var(--coral)' : e.cls === 'ok' ? 'var(--good)' : e.cls === 'dim' ? 'var(--line)' : e.cls === 'bad' ? 'var(--coral)' : 'var(--mute)';
+      s += '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" stroke="' + col + '" stroke-width="' + (e.cls && e.cls !== 'dim' ? 4 : 2) + '"' + (e.cls === 'bad' ? ' stroke-dasharray="6 5"' : '') + (v.directed ? ' marker-end="url(#' + (e.cls === 'hi' || e.cls === 'cur' ? 'arh' : 'ar') + ')"' : '') + '/>';
+      if (e.label !== undefined && e.label !== '') s += '<text x="' + ((x1 + x2) / 2 + 4) + '" y="' + ((y1 + y2) / 2 - 4) + '" font-size="12" fill="var(--ink)">' + esc(e.label) + '</text>';
+    }
+    for (const nd of v.nodes) s += node(P[nd.id][0], P[nd.id][1], nd.label ?? nd.id, nd.sub, cls(v, nd.id), hasHi(v, nd.id), 22);
+    return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="图">' + s + '</svg>';
+  },
+};
+function node(x, y, label, sub, c, h, r) {
+  const fill = {cur: 'var(--sun)', ok: 'var(--good)', bad: 'var(--coral)', done: 'var(--sky)', sel: '#a78bfa', dim: 'var(--card)'}[c] || 'var(--card)';
+  const ink = c === 'done' || c === 'ok' || c === 'bad' ? '#fff' : c === 'cur' || c === 'sel' ? '#14142b' : 'var(--ink)';
+  let s = '<circle cx="' + x + '" cy="' + y + '" r="' + r + '" fill="' + fill + '" stroke="' + (h ? 'var(--coral)' : 'var(--line)') + '" stroke-width="' + (h ? 5 : 2) + '"' + (c === 'dim' ? ' opacity=".45"' : '') + '/>';
+  s += '<text x="' + x + '" y="' + (y + (sub !== undefined && sub !== '' ? -2 : 5)) + '" text-anchor="middle" font-size="' + (String(label).length > 4 ? 11 : 15) + '" font-weight="600" fill="' + ink + '">' + esc(String(label).slice(0, 9)) + '</text>';
+  if (sub !== undefined && sub !== '') s += '<text x="' + x + '" y="' + (y + 13) + '" text-anchor="middle" font-size="10" fill="' + ink + '">' + esc(String(sub).slice(0, 10)) + '</text>';
+  return s;
+}
+function svgTree(nodes, v, isHeap) {
+  if (!nodes.length) return '<p class="note">空</p>';
+  const kids = {}, byId = {}; let root = null;
+  nodes.forEach(n => { byId[n.id] = n; if (n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))) root = root ?? n.id; else (kids[n.parent] = kids[n.parent] || []).push(n.id); });
+  const roots = nodes.filter(n => n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))).map(n => n.id);
+  const pos = {}; let leaf = 0, maxd = 0;
+  const lay = (id, d) => { maxd = Math.max(maxd, d); const ks = kids[id] || []; if (!ks.length) { pos[id] = [leaf++, d]; return; } ks.forEach(k => lay(k, d + 1)); pos[id] = [(pos[ks[0]][0] + pos[ks[ks.length - 1]][0]) / 2, d]; };
+  roots.forEach(r => lay(r, 0));
+  const W = 460, rowH = 74, H = (maxd + 1) * rowH + 30, r = 24, X = i => (i + .5) / Math.max(1, leaf) * W, Y = d => 40 + d * rowH;
+  let s = '';
+  nodes.forEach(n => { if (pos[n.parent] && pos[n.id]) s += '<line x1="' + X(pos[n.parent][0]) + '" y1="' + Y(pos[n.parent][1]) + '" x2="' + X(pos[n.id][0]) + '" y2="' + Y(pos[n.id][1]) + '" stroke="var(--line)" stroke-width="3"/>'; });
+  nodes.forEach(n => { const [i, d] = pos[n.id]; s += node(X(i), Y(d), n.label ?? n.id, n.sub, cls(v, n.id), hasHi(v, n.id), r); if (isHeap) s += '<text x="' + (X(i) + r + 2) + '" y="' + (Y(d) - r + 4) + '" font-size="10" fill="var(--mute)">[' + n.id + ']</text>'; });
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="树">' + s + '</svg>';
+}
+
+/* ---------- 先把题目读懂：白话 + 样例输入输出图 + 易读错的规则 + 先问清 ---------- */
+const U = D.understand;
+const drawViews = vs => Object.entries(vs || {}).map(([lab, v]) => '<div class="lab">' + esc(lab) + '</div><div class="vw">' + (typeof v === 'string' ? '<p>' + v + '</p>' : R[v.type](v)) + '</div>').join('');
+if (U) {
+  let h = '<h2>先把题目读懂</h2>' + (U.plain || []).map(p => '<p>' + p + '</p>').join('');
+  (U.examples || []).forEach(ex => {
+    h += '<h3>' + esc(ex.name || '样例') + '</h3><div class="io"><div class="side"><h4>输入</h4>' + drawViews(ex.input) + '</div><div class="arrow" aria-hidden="true">→</div><div class="side"><h4>输出</h4>' + drawViews(ex.output) + '</div></div>' + (ex.why ? '<div class="why">' + ex.why + '</div>' : '');
+  });
+  const I = U.idea || {}; const ol = xs => '<ol>' + xs.map(x => '<li>' + x + '</li>').join('') + '</ol>';
+  if (I.signals || I.derive) h += '<h3>怎么想到这个算法</h3>' + (I.signals ? '<p><b>题目里的信号：</b></p>' + ol(I.signals) : '') + (I.derive ? '<p><b>从手算一步步推到算法：</b></p>' + ol(I.derive) : '');
+  if (I.why) h += '<h3>为什么这个算法能解这道题</h3>' + ol(I.why);
+  if (I.not) h += '<h3>直觉做法为什么不行</h3>' + ol(I.not);
+  if (U.rules && U.rules.length) h += '<h3>容易读错的规则</h3><table class="rules">' + U.rules.map(r => '<tr><td>' + r.rule + '</td><td>' + (r.eg || '') + '</td></tr>').join('') + '</table>';
+  if (U.ask && U.ask.length) h += '<h3>开写前先问清</h3><ol>' + U.ask.map(a => '<li>' + a + '</li>').join('') + '</ol>';
+  h += '<p class="note">下面第一个动画「' + esc((D.scenes.find(s => s.kind === 'read') || {}).name || '读题') + '」不跑代码，像人一样把样例手算一遍；后面的动画才跑真实代码。</p>';
+  $('und').innerHTML = h; $('und').hidden = false;
+  $('card').innerHTML = U.card || ((U.plain || []).map(p => '<p>' + p + '</p>').join(''));
+}
+
+/* ---------- 动画 ---------- */
+let SC = 0, step = -1, timer = null;
+$('scenes').innerHTML = D.scenes.length > 1 ? D.scenes.map((s, i) => '<button data-i="' + i + '" aria-pressed="' + (i === 0) + '">' + esc(s.name) + '</button>').join('') : '';
+$('scenes').onclick = e => { const b = e.target.closest('button'); if (!b) return; stop(); SC = +b.dataset.i; step = -1; document.querySelectorAll('#scenes button').forEach(x => x.setAttribute('aria-pressed', x === b)); build(); render(); };
+function build() {
+  const sc = D.scenes[SC];
+  $('views').className = 'views' + (sc.panels.length > 1 && sc.panels.every(p => !p.wide) && sc.panels.length % 2 === 0 ? ' two-col' : '');
+  $('views').innerHTML = sc.panels.map(p => '<div class="panel' + (p.wide ? ' wide' : '') + '"><h3>' + esc(p.title) + '</h3><div class="vw" id="v_' + p.id + '"></div>' + (p.note ? '<div class="note">' + esc(p.note) + '</div>' : '') + '</div>').join('');
+  shown = null;
+}
+function render() {
+  const sc = D.scenes[SC], F = sc.frames, st = step < 0 ? sc.start || F[0] : F[step];
+  for (const p of sc.panels) { const v = st.views[p.id]; $('v_' + p.id).innerHTML = v ? R[v.type || p.type](v) : '<p class="note">（这一步没用到）</p>'; }
+  const rd = sc.kind === 'read';
+  $('code').hidden = rd; $('card').hidden = !rd; $('codeT').textContent = rd ? '题目卡（读题，不跑代码）' : '正在执行哪一行';
+  if (rd) { $('fn').textContent = '照题意手算样例'; shown = null; } else showCode(st.line);
+  $('say').innerHTML = step < 0 ? (sc.intro || '点「下一步」开始。') : st.say;
+  $('stats').innerHTML = Object.entries(st.stats || {}).map(([k, v]) => '<span>' + esc(k) + ' <b>' + esc(v) + '</b></span>').join('');
+  $('bar').style.width = ((step + 1) / F.length * 100) + '%';
+}
+const go = d => { step = Math.max(-1, Math.min(D.scenes[SC].frames.length - 1, step + d)); render(); if (step === D.scenes[SC].frames.length - 1) stop(); };
+const stop = () => { clearInterval(timer); timer = null; $('play').textContent = '自动播放'; };
+$('next').onclick = () => go(1); $('prev').onclick = () => go(-1);
+$('reset').onclick = () => { stop(); step = -1; render(); };
+$('play').onclick = () => { if (timer) return stop(); if (step === D.scenes[SC].frames.length - 1) step = -1; $('play').textContent = '暂停'; timer = setInterval(() => go(1), +$('speed').value); };
+$('speed').onchange = () => { if (timer) { stop(); $('play').click(); } };
+document.addEventListener('keydown', e => { if (e.target.closest('input,select')) return; if (e.key === 'ArrowRight') go(1); if (e.key === 'ArrowLeft') go(-1); });
+build(); render();
+window.__viz = {scenes: D.scenes.length, frames: D.scenes.map(s => s.frames.length), go, pick: i => $('scenes').querySelectorAll('button')[i]?.click()};
+
+try { mermaid.initialize({startOnLoad: false, theme: matchMedia('(prefers-color-scheme: dark)').matches || document.documentElement.dataset.theme === 'dark' ? 'dark' : 'default'}); mermaid.run({nodes: document.querySelectorAll('.mermaid')}); } catch (e) {}
+}
+</script>
+</body>
+</html>

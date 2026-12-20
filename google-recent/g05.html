@@ -1,0 +1,532 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 5 题 · 最低出价拍卖系统</title>
+<meta name="claude:search" content="一个讲解最低出价拍卖系统（Lowest-Bid Auction System）的交互动画页：看 bid 怎么往小根堆里压新条目、旧价为什么不删、lowest 怎么用 alive 字典判断堆顶过期并弹掉（懒删除 lazy deletion）、remove 为什么只删字典；再看 Follow-up 里价格桶加下界指针。页面对比朴素字典、堆里真删除、懒删除堆、有序结构和桶，有规模滑块、操作代价表、UML 和完整代码。OOD coding、堆可视化。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=ZCOOL+KuaiLe&family=Noto+Sans+SC:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0e1020);--ink:light-dark(#14142b,#f1f1fa);--mute:light-dark(#5b5b78,#a9a9c4);
+--sky:light-dark(#2b6fff,#4d86ff);--skyp:light-dark(#e8efff,#161c3a);--coral:light-dark(#ff4f6d,#ff6b85);--sun:#ffc93c;
+--card:light-dark(#f6f7fb,#171a30);--line:light-dark(#dcdff0,#2a2e4c);--good:light-dark(#0f9d6b,#34d399);--code:light-dark(#0f1226,#0a0c1a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Noto Sans SC",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"ZCOOL KuaiLe","Noto Sans SC",sans-serif;font-weight:400;line-height:1.1;margin:0 0 .4em}
+h1{font-size:clamp(32px,5vw,50px)}h2{font-size:clamp(26px,3.4vw,38px)}h3{font-size:22px}
+p{margin:.3em 0 .8em;max-width:70ch}
+.band{padding-block:clamp(28px,4vw,60px);padding-inline:max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.hero{background:var(--sky);color:#fff}
+.hero p{color:#eaf0ff;font-size:17px}
+.hero b{color:var(--sun)}
+pre,.scroll{overflow-x:auto}
+code,pre{font-family:"JetBrains Mono",ui-monospace,monospace}
+nav.scroll{display:flex;gap:8px;flex-wrap:nowrap;margin-top:14px}
+nav.scroll a{flex:none;color:#fff;background:rgba(255,255,255,.16);padding:8px 14px;border-radius:999px;text-decoration:none;font-size:14px}
+/* stage */
+.stage{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.25fr) minmax(0,1.15fr);gap:14px;margin-top:18px}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.codep{grid-column:1/-1}}
+@media(max-width:640px){.stage{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.panel h3{font-size:19px;margin-bottom:8px}
+.tree div{display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:8px;font-size:14px;transition:background .25s}
+.tree .sz{margin-left:auto;font:600 13px "JetBrains Mono",monospace;padding:1px 7px;border-radius:999px;background:var(--card)}
+.tree .cur{background:var(--sun);color:#14142b}
+.tree .inheap .sz{background:var(--sky);color:#fff}
+.tree .gone{opacity:.45;text-decoration:line-through}
+.tree .queued{outline:2px dashed var(--sky)}
+.q{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;min-height:30px}
+.q span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:2px 8px}
+.qlab{font-size:13px;color:var(--mute);margin-top:10px}
+svg text{font-family:"JetBrains Mono",monospace}
+#heap{width:100%;height:300px;display:block}
+.incoming{display:flex;align-items:center;gap:10px;min-height:46px;font-size:15px}
+.chip{font:600 14px "JetBrains Mono",monospace;padding:6px 12px;border-radius:12px;background:var(--coral);color:#fff}
+.chip.ok{background:var(--good)}.chip.no{background:var(--mute)}
+.codep pre{margin:0;background:var(--code);color:#dfe3ff;border-radius:12px;padding:10px 0;font-size:12.5px;line-height:1.55;max-height:430px}
+.codep .ln{display:block;padding:0 12px;white-space:pre}
+.codep .ln.hl{background:rgba(255,201,60,.28);box-shadow:inset 4px 0 0 var(--sun)}
+.codep .cm{color:#8f97c9}
+.say{grid-column:1/-1;display:grid;grid-template-columns:auto minmax(0,1fr);gap:14px;align-items:center}
+.bubble{background:var(--bg);color:var(--ink);border-radius:18px;padding:14px 18px;font-size:17px;position:relative;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.bubble:before{content:"";position:absolute;left:-12px;top:22px;border:8px solid transparent;border-right:12px solid var(--bg)}
+.ctl{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button,select{font:600 16px "Noto Sans SC",sans-serif;min-height:44px;padding:0 18px;border-radius:12px;border:0;background:#fff;color:#14142b;cursor:pointer}
+button.main{background:var(--sun)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--sun);outline-offset:2px}
+.stats{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}
+.stats span{background:rgba(255,255,255,.16);padding:6px 12px;border-radius:10px;font-size:14px}
+.stats b{font:600 16px "JetBrains Mono",monospace;color:var(--sun)}
+.prog{flex:1 1 160px;height:8px;background:rgba(255,255,255,.25);border-radius:9px;overflow:hidden}
+.prog i{display:block;height:100%;background:var(--sun);width:0}
+/* sections */
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}
+@media(max-width:760px){.two{grid-template-columns:minmax(0,1fr)}}
+.box{background:var(--card);border-radius:18px;padding:18px}
+.box.win{box-shadow:inset 0 0 0 3px var(--good)}
+.box.lose{box-shadow:inset 0 0 0 3px var(--coral)}
+.tag{display:inline-block;font-size:13px;font-weight:800;padding:2px 10px;border-radius:999px;color:#fff;background:var(--good);margin-bottom:8px}
+.box.lose .tag{background:var(--coral)}
+ol,ul{padding-left:1.3em;margin:.3em 0}li{margin:.25em 0}
+.bars .row{display:grid;grid-template-columns:7.5em minmax(0,1fr) 9em;gap:10px;align-items:center;margin:8px 0;font-size:15px}
+.bars .bar{height:22px;border-radius:7px;background:var(--sky);transition:width .3s}
+.bars .bar.c{background:var(--coral)}.bars .bar.g{background:var(--good)}
+.bars .v{font:13px "JetBrains Mono",monospace;color:var(--mute);text-align:right}
+.sl{display:grid;grid-template-columns:7.5em minmax(0,1fr) 6em;gap:10px;align-items:center;margin:10px 0}
+input[type=range]{width:100%;accent-color:var(--sky);height:32px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:800}
+td code{font-size:13px;background:var(--card);padding:1px 6px;border-radius:6px}
+.big{font:600 15px "JetBrains Mono",monospace;color:var(--sky)}
+.mermaid{background:var(--card);border-radius:18px;padding:14px;overflow-x:auto}
+.full pre{background:var(--code);color:#dfe3ff;border-radius:14px;padding:16px;font-size:13px;line-height:1.55;max-height:640px}
+.copy{float:right;margin-bottom:8px}
+.note{font-size:13px;color:var(--mute)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:800}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* Python 高亮配色（深色代码底，两种主题都用同一套） */
+pre .kw{color:#c792ea}pre .bi{color:#82aaff}pre .fn{color:#ffcb6b;font-weight:600}pre .ca{color:#89ddff}
+pre .st{color:#c3e88d}pre .nu{color:#f78c6c}pre .dc{color:#f07178}pre .cm{color:#8f97c9;font-style:italic}
+pre .red{display:block;background:rgba(255,80,80,.16);box-shadow:inset 3px 0 #ff5a5a}
+code,pre{font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0}
+.copyrow{display:flex;gap:8px;margin:0 0 10px}
+
+/* ---- 通用视图 ---- */
+.stage{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}
+@media(max-width:980px){.stage{grid-template-columns:minmax(0,1fr)}}
+.views{display:grid;gap:14px;align-content:start}
+.views.two-col{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+@media(max-width:640px){.views.two-col{grid-template-columns:minmax(0,1fr)}}
+.panel.wide{grid-column:1/-1}
+.panel .note{margin-top:6px}
+.vw svg{width:100%;display:block}
+.arr{display:flex;flex-wrap:wrap;gap:6px 4px}
+.arr .c{display:flex;flex-direction:column;align-items:center;min-width:42px}
+.arr .v{min-width:42px;min-height:40px;padding:0 8px;display:grid;place-items:center;border-radius:10px;background:var(--card);border:2px solid var(--line);font:600 15px "JetBrains Mono",monospace;transition:background .2s}
+.arr .i{font:11px "JetBrains Mono",monospace;color:var(--mute)}
+.arr .p{font:600 11px "Noto Sans SC",sans-serif;color:var(--coral);min-height:15px;text-align:center;line-height:1.2}
+.grid{border-collapse:separate;border-spacing:4px;width:auto}
+.grid td,.grid th{padding:0;border:0;text-align:center;font:600 14px "JetBrains Mono",monospace}
+.grid td>div{min-width:38px;height:38px;padding:0 4px;display:grid;place-items:center;border-radius:9px;background:var(--card);border:2px solid var(--line);transition:background .2s}
+.grid th{font:11px "JetBrains Mono",monospace;color:var(--mute);font-weight:400;padding:0 4px}
+.kv{width:100%;font-size:14px}
+.kv td,.kv th{padding:6px 8px}
+.kv td:first-child{font:600 13px "JetBrains Mono",monospace}
+.kv tr.cur td{background:var(--sun);color:#14142b}
+.kv tr.ok td{background:color-mix(in srgb,var(--good) 22%,transparent)}
+.kv tr.bad td{background:color-mix(in srgb,var(--coral) 22%,transparent)}
+.kv tr.dim td{opacity:.45}
+.lst{display:flex;flex-wrap:wrap;gap:6px;min-height:30px}
+.lst span{font:13px "JetBrains Mono",monospace;background:var(--skyp);border-radius:8px;padding:3px 9px;border:2px solid transparent}
+.lst.vert{flex-direction:column;align-items:stretch}
+.ivs .row{display:grid;grid-template-columns:6.5em minmax(0,1fr);gap:8px;align-items:center;margin:5px 0;font-size:13px}
+.ivs .lane{position:relative;height:24px;background:var(--card);border-radius:7px}
+.ivs .b{position:absolute;top:2px;bottom:2px;border-radius:6px;background:var(--sky);color:#fff;font:600 11px "JetBrains Mono",monospace;display:grid;place-items:center;overflow:hidden;white-space:nowrap}
+.ivs .cursor{position:absolute;top:-4px;bottom:-4px;width:3px;background:var(--coral);border-radius:2px}
+.ivs .axis{display:flex;justify-content:space-between;font:11px "JetBrains Mono",monospace;color:var(--mute);margin-left:calc(6.5em + 8px)}
+.txt{font-size:15px}
+/* 标记颜色 */
+.cur{--mk:var(--sun)}.ok{--mk:var(--good)}.bad{--mk:var(--coral)}.done{--mk:var(--sky)}.sel{--mk:#a78bfa}
+.arr .cur .v,.arr .ok .v,.arr .bad .v,.arr .done .v,.arr .sel .v,.grid td>div.cur,.grid td>div.ok,.grid td>div.bad,.grid td>div.done,.grid td>div.sel,.lst span.cur,.lst span.ok,.lst span.bad,.lst span.done,.lst span.sel{background:var(--mk);border-color:var(--mk);color:#14142b}
+.arr .done .v,.grid td>div.done,.lst span.done,.ivs .b.done{color:#fff}
+.arr .hi .v,.grid td>div.hi,.lst span.hi{border-color:var(--coral);box-shadow:0 0 0 3px color-mix(in srgb,var(--coral) 35%,transparent)}
+.arr .dim,.grid td>div.dim,.lst span.dim{opacity:.4}
+.ivs .b.ok{background:var(--good)}.ivs .b.bad{background:var(--coral)}.ivs .b.cur{background:var(--sun);color:#14142b}.ivs .b.dim{opacity:.35}.ivs .b.sel{background:#a78bfa}
+.scenes{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.scenes button{background:rgba(255,255,255,.16);color:#fff}
+.scenes button[aria-pressed=true]{background:#fff;color:#14142b}
+.fnname{font:600 12px "JetBrains Mono",monospace;color:var(--mute);margin:-4px 0 6px}
+.extra{max-width:900px}
+.codep pre{position:relative}
+.und{background:var(--bg);color:var(--ink);border-radius:22px;padding:18px 20px;margin:16px 0 18px;box-shadow:0 6px 0 rgba(0,0,0,.12)}
+.und h2{margin:0 0 8px;font-size:22px}.und h3{margin:16px 0 8px;font-size:17px}
+.und p,.und li{color:var(--ink);font-size:15.5px;line-height:1.7}.und p{margin:4px 0}
+.und .io{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:12px;align-items:center;margin:8px 0}
+.und .io .side{background:var(--card);border-radius:14px;padding:10px 12px;min-width:0}
+.und .io .side h4{margin:0 0 6px;font-size:13px;color:var(--mute);letter-spacing:.04em}
+.und .io .arrow{font-size:28px;font-weight:700;color:var(--sky)}
+.und .io .lab{font-size:12.5px;color:var(--mute);margin:6px 0 2px}
+.und .why{background:color-mix(in srgb,var(--sun) 22%,transparent);border-radius:12px;padding:8px 12px;margin:6px 0 4px}
+.und table.rules{width:100%;border-collapse:collapse;font-size:14.5px}.und table.rules td{border-top:1px solid var(--line);padding:7px 6px;vertical-align:top}
+.und table.rules td:first-child{width:46%;font-weight:600}
+@media(max-width:640px){.und .io{grid-template-columns:minmax(0,1fr)}.und .io .arrow{transform:rotate(90deg);justify-self:center}.und table.rules td{display:block;width:auto!important}}
+.codep .card{background:var(--bg);color:var(--ink);border-radius:12px;padding:12px 14px;font-size:14px;line-height:1.7;max-height:430px;overflow:auto}
+.codep .card p{margin:4px 0;color:var(--ink)}
+.und b,.codep .card b{color:var(--ink);background:color-mix(in srgb,var(--sun) 45%,transparent);padding:0 3px;border-radius:4px}
+td code{overflow-wrap:anywhere;word-break:break-all}
+.kv tr.sel td{background:color-mix(in srgb,#a78bfa 30%,transparent)}
+.kv tr.done td{background:color-mix(in srgb,var(--sky) 25%,transparent)}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<section class="band hero" id="top">
+<div class="wrap">
+<h1 id="h1">第 5 题 · 最低出价拍卖系统</h1>
+<p id="lead"></p>
+<div class="und" id="und" hidden></div>
+<nav class="scroll" id="nav"></nav>
+<div class="scenes" id="scenes"></div>
+<div class="stage" id="stage">
+  <div class="views" id="views"></div>
+  <div class="panel codep">
+    <h3 id="codeT">正在执行哪一行</h3>
+    <div class="fnname" id="fn"></div>
+    <pre id="code"></pre>
+    <div class="card" id="card" hidden></div>
+  </div>
+  <div class="say">
+    <svg width="74" height="84" viewBox="0 0 74 84" aria-hidden="true">
+      <ellipse cx="37" cy="80" rx="22" ry="4" fill="rgba(0,0,0,.18)"/>
+      <path d="M14 70 Q37 46 60 70 Z" fill="#ff4f6d"/>
+      <circle cx="37" cy="36" r="24" fill="#ffe1cf"/>
+      <path d="M13 34 Q14 10 37 9 Q61 10 61 34 Q52 22 37 24 Q22 22 13 34Z" fill="#2a2350"/>
+      <path d="M24 8 L30 0 L37 7 L44 0 L50 8 Z" fill="#ffc93c"/>
+      <circle cx="28" cy="38" r="4.5" fill="#2a2350"/><circle cx="46" cy="38" r="4.5" fill="#2a2350"/>
+      <circle cx="29.5" cy="36.5" r="1.6" fill="#fff"/><circle cx="47.5" cy="36.5" r="1.6" fill="#fff"/>
+      <ellipse cx="22" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/><ellipse cx="52" cy="46" rx="4" ry="2.4" fill="#ffb3b3"/>
+      <path d="M32 48 Q37 52 42 48" stroke="#2a2350" stroke-width="2" fill="none" stroke-linecap="round"/>
+    </svg>
+    <div class="bubble" id="say">点「下一步」开始。</div>
+  </div>
+  <div class="ctl">
+    <button id="prev">上一步</button>
+    <button id="next" class="main">下一步</button>
+    <button id="play">自动播放</button>
+    <select id="speed" aria-label="播放速度"><option value="1700">慢</option><option value="1050" selected>中</option><option value="550">快</option></select>
+    <button id="reset">重来</button>
+    <div class="prog" aria-hidden="true"><i id="bar"></i></div>
+    <div class="stats" id="stats"></div>
+  </div>
+</div>
+</div>
+</section>
+
+<section class="band" id="why">
+<div class="wrap">
+<h2 id="whyT"></h2>
+<div id="whyI"></div>
+<div class="two" id="whyB"></div>
+</div>
+</section>
+
+<section class="band" id="scale">
+<div class="wrap">
+<h2 id="scT"></h2>
+<div id="scI"></div>
+<div id="scS"></div>
+<div id="scB"></div>
+<p class="note" id="scN"></p>
+</div>
+</section>
+
+<section class="band" id="ops" style="background:var(--skyp)">
+<div class="wrap">
+<h2 id="opT"></h2>
+<div id="opI"></div>
+<table class="stack"><thead id="opH"></thead><tbody id="opR"></tbody></table>
+</div>
+</section>
+
+<section class="band" id="cmp">
+<div class="wrap">
+<h2>各解法的优势和劣势</h2>
+<p>下表直接取自题解文件里的「解法对比」注释，和代码同一处维护。</p>
+<table class="stack">
+<thead><tr><th>做法</th><th>时间</th><th>空间</th><th>优势</th><th>劣势</th><th>什么时候选</th></tr></thead>
+<tbody id="cmpR"></tbody>
+</table>
+<p class="note" id="cmpN"></p>
+</div>
+</section>
+
+<div id="extra"></div>
+
+<section class="band" id="uml" style="background:var(--card)">
+<div class="wrap">
+<h2>UML 与流程图</h2>
+<div class="two" id="umlB"></div>
+</div>
+</section>
+
+<section class="band full" id="code-all">
+<div class="wrap">
+<h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
+<div class="copyrow"><button class="copy" id="copy">复制代码</button><button class="copy" id="copymd">复制 Markdown</button></div>
+<pre id="full"></pre>
+</div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<script>
+{
+/* 12-14 用户要求「我要高亮的」：Python 语法高亮。整段源码一次切 token（三引号字符串可跨行），再按行拆，
+   这样逐行渲染的代码框和完整代码共用同一套。返回每行一段 HTML。🔴 所在行整行加红底。 */
+function pyHL(src) {
+  const KW = 'False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case';
+  const BI = 'abs all any bool dict enumerate filter float frozenset getattr hasattr heapq int isinstance len list map max min next object print range repr reversed round self set sorted str sum super tuple type zip deque defaultdict Counter bisect_left bisect_right heappush heappop heapify heappushpop heapreplace cls';
+  const kw = new Set(KW.split(' ')), bi = new Set(BI.split(' '));
+  const re = /(#[^\n]*)|([rRbBuUfF]{0,2}(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'))|(@[\w.]+)|\b(\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)\b|([A-Za-z_]\w*)/g;
+  const out = []; let last = 0, m, prevWord = '';
+  const push = (cls, t) => out.push([cls, t]);
+  while ((m = re.exec(src))) {
+    if (m.index > last) push('', src.slice(last, m.index));
+    if (m[1]) push('cm', m[1]);
+    else if (m[2]) push('st', m[2]);
+    else if (m[3]) push('dc', m[3]);
+    else if (m[4]) push('nu', m[4]);
+    else {
+      const w = m[5];
+      if (prevWord === 'def' || prevWord === 'class') push('fn', w);
+      else if (kw.has(w)) push('kw', w);
+      else if (bi.has(w)) push('bi', w);
+      else if (src[re.lastIndex] === '(') push('ca', w);
+      else push('', w);
+      prevWord = w;
+      last = re.lastIndex; continue;
+    }
+    prevWord = '';
+    last = re.lastIndex;
+  }
+  if (last < src.length) push('', src.slice(last));
+  const e = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const lines = [''];
+  for (const [cls, t] of out) {
+    t.split('\n').forEach((piece, i) => {
+      if (i > 0) lines.push('');
+      if (piece) lines[lines.length - 1] += cls ? '<span class="' + cls + '">' + e(piece) + '</span>' : e(piece);
+    });
+  }
+  return lines;
+}
+
+const D = {"sol": "p_auction", "title": "第 5 题 · 最低出价拍卖系统", "search": "一个讲解最低出价拍卖系统（Lowest-Bid Auction System）的交互动画页：看 bid 怎么往小根堆里压新条目、旧价为什么不删、lowest 怎么用 alive 字典判断堆顶过期并弹掉（懒删除 lazy deletion）、remove 为什么只删字典；再看 Follow-up 里价格桶加下界指针。页面对比朴素字典、堆里真删除、懒删除堆、有序结构和桶，有规模滑块、操作代价表、UML 和完整代码。OOD coding、堆可视化。", "lead": "骨架一句话：<b>alive 字典记每个拍卖现在的价格，小根堆留着全部历史出价；查询时堆顶和字典对不上就弹掉（懒删除）<\/b>。下面的动画跑的是 Codex 写的真实代码，每一步都是执行时记录下来的。", "scenes": [{"name": "读题：手算样例 1", "kind": "read", "intro": "先不看代码，像人一样把 9 步操作一步步做一遍。点「下一步」开始。", "panels": [{"id": "line", "type": "array", "title": "价格轴 6..11（格子上面写这个价位上有哪场拍卖）", "wide": true, "note": "紫 = 开着的拍卖的当前价，绿 = 这次 lowest 的答案。"}, {"id": "board", "type": "kv", "title": "每场拍卖现在是多少（心里那张表）", "wide": true, "note": "只有「当前价」算数；改价前的旧价、已撤的拍卖都作废，查最低时不能看。红 = 已撤，灰 = 还没出价。"}, {"id": "log", "type": "kv", "title": "操作序列和每步的返回", "wide": true, "note": "黄 = 正在做的这一步，绿 = 刚查出的 lowest，蓝 = 做完了。"}], "frames": [{"line": 0, "say": "先看清题目：同时开着很多场拍卖，每场有编号 aid 和<b>当前出价<\/b>。要支持三件事：<b>bid<\/b> 出价/改价、<b>lowest<\/b> 查所有开着的拍卖里最低的 (价格, aid)、<b>remove<\/b> 撤掉一场。右边是要手算的 9 步操作。", "stats": {"开着的拍卖": "（没有）"}, "views": {"line": {"type": "array", "items": ["6", "7", "8", "9", "10", "11"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "dim", "5": "dim"}, "ptrs": {}, "labels": ["", "", "", "", "", ""]}, "board": {"type": "kv", "rows": [["拍1", "还没出价", "—"], ["拍2", "还没出价", "—"]], "hi": [], "marks": {"拍1": "dim", "拍2": "dim"}, "cols": ["拍卖", "当前价（算数）", "作废的旧价（不算）"]}, "log": {"type": "kv", "rows": [["1", "bid(2, 8)", ""], ["2", "bid(1, 8)", ""], ["3", "lowest()", ""], ["4", "bid(1, 10)", ""], ["5", "lowest()", ""], ["6", "remove(2)", ""], ["7", "lowest()", ""], ["8", "remove(1)", ""], ["9", "lowest()", ""]], "hi": [], "marks": {}, "cols": ["第几步", "操作", "返回"]}}}, {"line": 0, "say": "bid(2, 8)：<b>2 号<\/b>拍卖出价 <b>8<\/b>。", "stats": {"开着的拍卖": "拍2: 8"}, "views": {"line": {"type": "array", "items": ["6", "7", "8", "9", "10", "11"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "sel", "3": "dim", "4": "dim", "5": "dim"}, "ptrs": {}, "labels": ["", "", "拍2", "", "", ""]}, "board": {"type": "kv", "rows": [["拍1", "还没出价", "—"], ["拍2", "8", "—"]], "hi": [], "marks": {"拍1": "dim"}, "cols": ["拍卖", "当前价（算数）", "作废的旧价（不算）"]}, "log": {"type": "kv", "rows": [["1", "bid(2, 8)", ""], ["2", "bid(1, 8)", ""], ["3", "lowest()", ""], ["4", "bid(1, 10)", ""], ["5", "lowest()", ""], ["6", "remove(2)", ""], ["7", "lowest()", ""], ["8", "remove(1)", ""], ["9", "lowest()", ""]], "hi": [], "marks": {"1": "cur"}, "cols": ["第几步", "操作", "返回"]}}}, {"line": 0, "say": "bid(1, 8)：<b>1 号<\/b>也出价 <b>8<\/b>。现在价位 8 上有两场。", "stats": {"开着的拍卖": "拍1: 8, 拍2: 8"}, "views": {"line": {"type": "array", "items": ["6", "7", "8", "9", "10", "11"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "sel", "3": "dim", "4": "dim", "5": "dim"}, "ptrs": {}, "labels": ["", "", "拍1 拍2", "", "", ""]}, "board": {"type": "kv", "rows": [["拍1", "8", "—"], ["拍2", "8", "—"]], "hi": [], "marks": {}, "cols": ["拍卖", "当前价（算数）", "作废的旧价（不算）"]}, "log": {"type": "kv", "rows": [["1", "bid(2, 8)", ""], ["2", "bid(1, 8)", ""], ["3", "lowest()", ""], ["4", "bid(1, 10)", ""], ["5", "lowest()", ""], ["6", "remove(2)", ""], ["7", "lowest()", ""], ["8", "remove(1)", ""], ["9", "lowest()", ""]], "hi": [], "marks": {"1": "done", "2": "cur"}, "cols": ["第几步", "操作", "返回"]}}}, {"line": 0, "say": "lowest()：最低价是 8，但有两场。规则（sol 的约定）：<b>同价返回 aid 小的<\/b> -> <b>(8, 1)<\/b>。lowest 只是看一眼，不会把它拿走。", "stats": {"开着的拍卖": "拍1: 8, 拍2: 8"}, "views": {"line": {"type": "array", "items": ["6", "7", "8", "9", "10", "11"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "ok", "3": "dim", "4": "dim", "5": "dim"}, "ptrs": {}, "labels": ["", "", "拍1 拍2", "", "", ""]}, "board": {"type": "kv", "rows": [["拍1", "8", "—"], ["拍2", "8", "—"]], "hi": [], "marks": {}, "cols": ["拍卖", "当前价（算数）", "作废的旧价（不算）"]}, "log": {"type": "kv", "rows": [["1", "bid(2, 8)", ""], ["2", "bid(1, 8)", ""], ["3", "lowest()", "(8, 1)"], ["4", "bid(1, 10)", ""], ["5", "lowest()", ""], ["6", "remove(2)", ""], ["7", "lowest()", ""], ["8", "remove(1)", ""], ["9", "lowest()", ""]], "hi": [], "marks": {"1": "done", "2": "done", "3": "ok"}, "cols": ["第几步", "操作", "返回"]}}}, {"line": 0, "say": "bid(1, 10)：1 号<b>改价<\/b>到 10。它原来的 8 <b>作废<\/b>了（红）——不是「1 号同时有 8 和 10 两个价」。改价可以往高改。", "stats": {"开着的拍卖": "拍1: 10, 拍2: 8"}, "views": {"line": {"type": "array", "items": ["6", "7", "8", "9", "10", "11"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "sel", "3": "dim", "4": "sel", "5": "dim"}, "ptrs": {}, "labels": ["", "", "拍2", "", "拍1", ""]}, "board": {"type": "kv", "rows": [["拍1", "10", "8"], ["拍2", "8", "—"]], "hi": [], "marks": {}, "cols": ["拍卖", "当前价（算数）", "作废的旧价（不算）"]}, "log": {"type": "kv", "rows": [["1", "bid(2, 8)", ""], ["2", "bid(1, 8)", ""], ["3", "lowest()", "(8, 1)"], ["4", "bid(1, 10)", ""], ["5", "lowest()", ""], ["6", "remove(2)", ""], ["7", "lowest()", ""], ["8", "remove(1)", ""], ["9", "lowest()", ""]], "hi": [], "marks": {"1": "done", "2": "done", "3": "done", "4": "cur"}, "cols": ["第几步", "操作", "返回"]}}}, {"line": 0, "say": "lowest()：只看<b>还算数<\/b>的价：2 号 8、1 号 10。最低 -> <b>(8, 2)<\/b>。要是把作废的「1 号 8」也算进去，就会错答 (8, 1)。", "stats": {"开着的拍卖": "拍1: 10, 拍2: 8"}, "views": {"line": {"type": "array", "items": ["6", "7", "8", "9", "10", "11"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "ok", "3": "dim", "4": "sel", "5": "dim"}, "ptrs": {}, "labels": ["", "", "拍2", "", "拍1", ""]}, "board": {"type": "kv", "rows": [["拍1", "10", "8"], ["拍2", "8", "—"]], "hi": [], "marks": {}, "cols": ["拍卖", "当前价（算数）", "作废的旧价（不算）"]}, "log": {"type": "kv", "rows": [["1", "bid(2, 8)", ""], ["2", "bid(1, 8)", ""], ["3", "lowest()", "(8, 1)"], ["4", "bid(1, 10)", ""], ["5", "lowest()", "(8, 2)"], ["6", "remove(2)", ""], ["7", "lowest()", ""], ["8", "remove(1)", ""], ["9", "lowest()", ""]], "hi": [], "marks": {"1": "done", "2": "done", "3": "done", "4": "done", "5": "ok"}, "cols": ["第几步", "操作", "返回"]}}}, {"line": 0, "say": "remove(2)：<b>2 号撤掉<\/b>。它的 8 也作废了。", "stats": {"开着的拍卖": "拍1: 10"}, "views": {"line": {"type": "array", "items": ["6", "7", "8", "9", "10", "11"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "sel", "5": "dim"}, "ptrs": {}, "labels": ["", "", "", "", "拍1", ""]}, "board": {"type": "kv", "rows": [["拍1", "10", "8"], ["拍2", "已撤", "8"]], "hi": [], "marks": {"拍2": "bad"}, "cols": ["拍卖", "当前价（算数）", "作废的旧价（不算）"]}, "log": {"type": "kv", "rows": [["1", "bid(2, 8)", ""], ["2", "bid(1, 8)", ""], ["3", "lowest()", "(8, 1)"], ["4", "bid(1, 10)", ""], ["5", "lowest()", "(8, 2)"], ["6", "remove(2)", ""], ["7", "lowest()", ""], ["8", "remove(1)", ""], ["9", "lowest()", ""]], "hi": [], "marks": {"1": "done", "2": "done", "3": "done", "4": "done", "5": "done", "6": "cur"}, "cols": ["第几步", "操作", "返回"]}}}, {"line": 0, "say": "lowest()：只剩 1 号的 10 -> <b>(10, 1)<\/b>。", "stats": {"开着的拍卖": "拍1: 10"}, "views": {"line": {"type": "array", "items": ["6", "7", "8", "9", "10", "11"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "ok", "5": "dim"}, "ptrs": {}, "labels": ["", "", "", "", "拍1", ""]}, "board": {"type": "kv", "rows": [["拍1", "10", "8"], ["拍2", "已撤", "8"]], "hi": [], "marks": {"拍2": "bad"}, "cols": ["拍卖", "当前价（算数）", "作废的旧价（不算）"]}, "log": {"type": "kv", "rows": [["1", "bid(2, 8)", ""], ["2", "bid(1, 8)", ""], ["3", "lowest()", "(8, 1)"], ["4", "bid(1, 10)", ""], ["5", "lowest()", "(8, 2)"], ["6", "remove(2)", ""], ["7", "lowest()", "(10, 1)"], ["8", "remove(1)", ""], ["9", "lowest()", ""]], "hi": [], "marks": {"1": "done", "2": "done", "3": "done", "4": "done", "5": "done", "6": "done", "7": "ok"}, "cols": ["第几步", "操作", "返回"]}}}, {"line": 0, "say": "remove(1)：1 号也撤掉，一场都不剩了。", "stats": {"开着的拍卖": "（没有）"}, "views": {"line": {"type": "array", "items": ["6", "7", "8", "9", "10", "11"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "dim", "5": "dim"}, "ptrs": {}, "labels": ["", "", "", "", "", ""]}, "board": {"type": "kv", "rows": [["拍1", "已撤", "8、10"], ["拍2", "已撤", "8"]], "hi": [], "marks": {"拍1": "bad", "拍2": "bad"}, "cols": ["拍卖", "当前价（算数）", "作废的旧价（不算）"]}, "log": {"type": "kv", "rows": [["1", "bid(2, 8)", ""], ["2", "bid(1, 8)", ""], ["3", "lowest()", "(8, 1)"], ["4", "bid(1, 10)", ""], ["5", "lowest()", "(8, 2)"], ["6", "remove(2)", ""], ["7", "lowest()", "(10, 1)"], ["8", "remove(1)", ""], ["9", "lowest()", ""]], "hi": [], "marks": {"1": "done", "2": "done", "3": "done", "4": "done", "5": "done", "6": "done", "7": "done", "8": "cur"}, "cols": ["第几步", "操作", "返回"]}}}, {"line": 0, "say": "lowest()：没有开着的拍卖 -> <b>None<\/b>。四次查询答案：(8, 1)、(8, 2)、(10, 1)、None。", "stats": {"开着的拍卖": "（没有）"}, "views": {"line": {"type": "array", "items": ["6", "7", "8", "9", "10", "11"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "dim", "5": "dim"}, "ptrs": {}, "labels": ["", "", "", "", "", ""]}, "board": {"type": "kv", "rows": [["拍1", "已撤", "8、10"], ["拍2", "已撤", "8"]], "hi": [], "marks": {"拍1": "bad", "拍2": "bad"}, "cols": ["拍卖", "当前价（算数）", "作废的旧价（不算）"]}, "log": {"type": "kv", "rows": [["1", "bid(2, 8)", ""], ["2", "bid(1, 8)", ""], ["3", "lowest()", "(8, 1)"], ["4", "bid(1, 10)", ""], ["5", "lowest()", "(8, 2)"], ["6", "remove(2)", ""], ["7", "lowest()", "(10, 1)"], ["8", "remove(1)", ""], ["9", "lowest()", "None"]], "hi": [], "marks": {"1": "done", "2": "done", "3": "done", "4": "done", "5": "done", "6": "done", "7": "done", "8": "done", "9": "ok"}, "cols": ["第几步", "操作", "返回"]}}}, {"line": 0, "say": "手算的套路：心里一直有一张「<b>现在每场是多少<\/b>」的表，查最低时<b>只看表里还算数的价<\/b>，作废的旧价（红）跳过。后面的动画看代码怎么做：堆里留着旧价不删，查的时候拿堆顶去对这张表，对不上就弹掉（懒删除）。", "stats": {"开着的拍卖": "（没有）"}, "views": {"line": {"type": "array", "items": ["6", "7", "8", "9", "10", "11"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "dim", "5": "dim"}, "ptrs": {}, "labels": ["", "", "", "", "", ""]}, "board": {"type": "kv", "rows": [["拍1", "已撤", "8、10"], ["拍2", "已撤", "8"]], "hi": [], "marks": {"拍1": "bad", "拍2": "bad"}, "cols": ["拍卖", "当前价（算数）", "作废的旧价（不算）"]}, "log": {"type": "kv", "rows": [["lowest 第 1 次", "(8, 1)"], ["lowest 第 2 次", "(8, 2)"], ["lowest 第 3 次", "(10, 1)"], ["lowest 第 4 次", "None"]], "hi": [], "marks": {"lowest 第 1 次": "ok", "lowest 第 2 次": "ok", "lowest 第 3 次": "ok", "lowest 第 4 次": "ok"}, "cols": ["查询", "答案"]}}}]}, {"name": "主解：小根堆 + 懒删除", "intro": "操作序列：bid(2,8) bid(1,8) lowest bid(1,10) lowest bid(3,6) bid(3,9) lowest remove(2) lowest remove(3) lowest remove(1) lowest。点「下一步」开始。", "panels": [{"id": "heap", "type": "heap", "title": "小根堆 self.heap：(price, aid)", "note": "圆里上面是价格，下面是 aid。蓝色 = 和 alive 对得上的有效条目，灰色 = 过期（改过价或撤了），红色 = 正在弹掉的，红框 = 正在看的堆顶。"}, {"id": "alive", "type": "kv", "title": "当前价表 self.alive", "note": "黄色是这一步涉及的 aid；红色是「还活着但堆顶那条是旧价」。"}, {"id": "log", "type": "list", "title": "最近的操作（最后一个高亮的是正在执行的）", "wide": true}], "frames": [{"line": 47, "say": "bid(2, 8)：alive[2] = <b>8<\/b>，再 heappush 一条新的 (8, 2)，上浮 O(log M)。堆里每条记录都是某一次出价的历史。", "stats": {"heappush": 1, "清理 heappop": 0, "看堆顶": 0, "堆里过期条目": 0}, "views": {"heap": {"type": "heap", "items": [["8", "aid 2"]], "hi": [0], "marks": {"0": "done"}}, "alive": {"type": "kv", "rows": [["2", "8"]], "hi": ["2"], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["bid(2, 8)"], "hi": [0], "marks": {}, "vertical": false}}}, {"line": 47, "say": "bid(1, 8)：alive[1] = <b>8<\/b>，再 heappush 一条新的 (8, 1)，上浮 O(log M)。元组先比价格再比 aid：(8, 1) 上浮到堆顶，同价时 <b>aid 小的在前<\/b>，正好满足「同价返回最小 aid」。", "stats": {"heappush": 2, "清理 heappop": 0, "看堆顶": 0, "堆里过期条目": 0}, "views": {"heap": {"type": "heap", "items": [["8", "aid 1"], ["8", "aid 2"]], "hi": [0], "marks": {"0": "done", "1": "done"}}, "alive": {"type": "kv", "rows": [["1", "8"], ["2", "8"]], "hi": ["1"], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["bid(2, 8)", "bid(1, 8)"], "hi": [1], "marks": {}, "vertical": false}}}, {"line": 52, "say": "lowest：堆顶 <b>(8, 1)<\/b>，alive[1] 正好是 8，<b>对上了，有效<\/b>。堆顶是堆里所有条目的最小值，有效条目只是其中一部分，所以它就是全局最低。只看不弹，O(1)。", "stats": {"heappush": 2, "清理 heappop": 0, "看堆顶": 1, "堆里过期条目": 0}, "views": {"heap": {"type": "heap", "items": [["8", "aid 1"], ["8", "aid 2"]], "hi": [0], "marks": {"0": "done", "1": "done"}}, "alive": {"type": "kv", "rows": [["1", "8"], ["2", "8"]], "hi": ["1"], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["bid(2, 8)", "bid(1, 8)", "lowest()"], "hi": [2], "marks": {}, "vertical": false}}}, {"line": 47, "say": "bid(1, 10)：alive[1] = <b>10<\/b>，再 heappush 一条新的 (10, 1)，上浮 O(log M)。旧条目 (8, 1) <b>不去堆里找、也不删<\/b>：堆不擅长删中间的元素（要线性扫）。它留在堆里变成<b>过期条目<\/b>（灰色），等 lowest 碰到它再清理。", "stats": {"heappush": 3, "清理 heappop": 0, "看堆顶": 1, "堆里过期条目": 1}, "views": {"heap": {"type": "heap", "items": [["8", "aid 1"], ["8", "aid 2"], ["10", "aid 1"]], "hi": [2], "marks": {"0": "dim", "1": "done", "2": "done"}}, "alive": {"type": "kv", "rows": [["1", "10"], ["2", "8"]], "hi": ["1"], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["bid(2, 8)", "bid(1, 8)", "lowest() → (8, 1)", "bid(1, 10)"], "hi": [3], "marks": {}, "vertical": false}}}, {"line": 52, "say": "lowest：堆顶 <b>(8, 1)<\/b>，aid 1 还活着，但 alive[1] = <b>10 ≠ 8<\/b>：这是它改价前的<b>旧价<\/b>。所以判据必须是「在 alive 里<b>且价格相等<\/b>」，只判 aid in alive 会错返回旧价。", "stats": {"heappush": 3, "清理 heappop": 0, "看堆顶": 2, "堆里过期条目": 1}, "views": {"heap": {"type": "heap", "items": [["8", "aid 1"], ["8", "aid 2"], ["10", "aid 1"]], "hi": [0], "marks": {"0": "dim", "1": "done", "2": "done"}}, "alive": {"type": "kv", "rows": [["1", "10"], ["2", "8"]], "hi": ["1"], "marks": {"1": "bad"}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["bid(2, 8)", "bid(1, 8)", "lowest() → (8, 1)", "bid(1, 10)", "lowest()"], "hi": [4], "marks": {}, "vertical": false}}}, {"line": 54, "say": "弹掉过期的 <b>(8, 1)<\/b>：heappop 把末尾换到堆顶再下沉，O(log M)。每条记录只 push 一次、最多弹一次，所以所有 lowest 的清理加起来 O(M log M)，<b>均摊<\/b>到每次 bid 上是 O(log M)。", "stats": {"heappush": 3, "清理 heappop": 1, "看堆顶": 2, "堆里过期条目": 0}, "views": {"heap": {"type": "heap", "items": [["8", "aid 2"], ["10", "aid 1"]], "hi": [0], "marks": {"0": "done", "1": "done"}}, "alive": {"type": "kv", "rows": [["1", "10"], ["2", "8"]], "hi": [], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["bid(2, 8)", "bid(1, 8)", "lowest() → (8, 1)", "bid(1, 10)", "lowest()"], "hi": [4], "marks": {}, "vertical": false}}}, {"line": 52, "say": "lowest：堆顶 <b>(8, 2)<\/b>，alive[2] 正好是 8，<b>对上了，有效<\/b>。堆顶是堆里所有条目的最小值，有效条目只是其中一部分，所以它就是全局最低。只看不弹，O(1)。", "stats": {"heappush": 3, "清理 heappop": 1, "看堆顶": 3, "堆里过期条目": 0}, "views": {"heap": {"type": "heap", "items": [["8", "aid 2"], ["10", "aid 1"]], "hi": [0], "marks": {"0": "done", "1": "done"}}, "alive": {"type": "kv", "rows": [["1", "10"], ["2", "8"]], "hi": ["2"], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["bid(2, 8)", "bid(1, 8)", "lowest() → (8, 1)", "bid(1, 10)", "lowest()"], "hi": [4], "marks": {}, "vertical": false}}}, {"line": 47, "say": "bid(3, 6)：alive[3] = <b>6<\/b>，再 heappush 一条新的 (6, 3)，上浮 O(log M)。价格 6 比所有条目都低，上浮到堆顶。", "stats": {"heappush": 4, "清理 heappop": 1, "看堆顶": 3, "堆里过期条目": 0}, "views": {"heap": {"type": "heap", "items": [["6", "aid 3"], ["10", "aid 1"], ["8", "aid 2"]], "hi": [0], "marks": {"0": "done", "1": "done", "2": "done"}}, "alive": {"type": "kv", "rows": [["1", "10"], ["2", "8"], ["3", "6"]], "hi": ["3"], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["bid(2, 8)", "bid(1, 8)", "lowest() → (8, 1)", "bid(1, 10)", "lowest() → (8, 2)", "bid(3, 6)"], "hi": [5], "marks": {}, "vertical": false}}}, {"line": 47, "say": "bid(3, 9)：alive[3] = <b>9<\/b>，再 heappush 一条新的 (9, 3)，上浮 O(log M)。旧条目 (6, 3) <b>不去堆里找、也不删<\/b>：堆不擅长删中间的元素（要线性扫）。它留在堆里变成<b>过期条目<\/b>（灰色），等 lowest 碰到它再清理。", "stats": {"heappush": 5, "清理 heappop": 1, "看堆顶": 3, "堆里过期条目": 1}, "views": {"heap": {"type": "heap", "items": [["6", "aid 3"], ["9", "aid 3"], ["8", "aid 2"], ["10", "aid 1"]], "hi": [1], "marks": {"0": "dim", "1": "done", "2": "done", "3": "done"}}, "alive": {"type": "kv", "rows": [["1", "10"], ["2", "8"], ["3", "9"]], "hi": ["3"], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["bid(2, 8)", "bid(1, 8)", "lowest() → (8, 1)", "bid(1, 10)", "lowest() → (8, 2)", "bid(3, 6)", "bid(3, 9)"], "hi": [6], "marks": {}, "vertical": false}}}, {"line": 52, "say": "lowest：堆顶 <b>(6, 3)<\/b>，aid 3 还活着，但 alive[3] = <b>9 ≠ 6<\/b>：这是它改价前的<b>旧价<\/b>。所以判据必须是「在 alive 里<b>且价格相等<\/b>」，只判 aid in alive 会错返回旧价。", "stats": {"heappush": 5, "清理 heappop": 1, "看堆顶": 4, "堆里过期条目": 1}, "views": {"heap": {"type": "heap", "items": [["6", "aid 3"], ["9", "aid 3"], ["8", "aid 2"], ["10", "aid 1"]], "hi": [0], "marks": {"0": "dim", "1": "done", "2": "done", "3": "done"}}, "alive": {"type": "kv", "rows": [["1", "10"], ["2", "8"], ["3", "9"]], "hi": ["3"], "marks": {"3": "bad"}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["bid(1, 8)", "lowest() → (8, 1)", "bid(1, 10)", "lowest() → (8, 2)", "bid(3, 6)", "bid(3, 9)", "lowest()"], "hi": [6], "marks": {}, "vertical": false}}}, {"line": 54, "say": "弹掉过期的 <b>(6, 3)<\/b>：heappop 把末尾换到堆顶再下沉，O(log M)。每条记录只 push 一次、最多弹一次，所以所有 lowest 的清理加起来 O(M log M)，<b>均摊<\/b>到每次 bid 上是 O(log M)。", "stats": {"heappush": 5, "清理 heappop": 2, "看堆顶": 4, "堆里过期条目": 0}, "views": {"heap": {"type": "heap", "items": [["8", "aid 2"], ["9", "aid 3"], ["10", "aid 1"]], "hi": [0], "marks": {"0": "done", "1": "done", "2": "done"}}, "alive": {"type": "kv", "rows": [["1", "10"], ["2", "8"], ["3", "9"]], "hi": [], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["bid(1, 8)", "lowest() → (8, 1)", "bid(1, 10)", "lowest() → (8, 2)", "bid(3, 6)", "bid(3, 9)", "lowest()"], "hi": [6], "marks": {}, "vertical": false}}}, {"line": 52, "say": "lowest：堆顶 <b>(8, 2)<\/b>，alive[2] 正好是 8，<b>对上了，有效<\/b>。堆顶是堆里所有条目的最小值，有效条目只是其中一部分，所以它就是全局最低。只看不弹，O(1)。", "stats": {"heappush": 5, "清理 heappop": 2, "看堆顶": 5, "堆里过期条目": 0}, "views": {"heap": {"type": "heap", "items": [["8", "aid 2"], ["9", "aid 3"], ["10", "aid 1"]], "hi": [0], "marks": {"0": "done", "1": "done", "2": "done"}}, "alive": {"type": "kv", "rows": [["1", "10"], ["2", "8"], ["3", "9"]], "hi": ["2"], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["bid(1, 8)", "lowest() → (8, 1)", "bid(1, 10)", "lowest() → (8, 2)", "bid(3, 6)", "bid(3, 9)", "lowest()"], "hi": [6], "marks": {}, "vertical": false}}}, {"line": 64, "say": "remove(2)：只从 alive 里删掉 2，<b>堆一下都不碰<\/b>，期望 O(1)。堆里 aid 2 的条目 (8, 2) 全部一起变成过期（灰色）。撤拍和改价用的是同一套懒删除。", "stats": {"heappush": 5, "清理 heappop": 2, "看堆顶": 5, "堆里过期条目": 1}, "views": {"heap": {"type": "heap", "items": [["8", "aid 2"], ["9", "aid 3"], ["10", "aid 1"]], "hi": [], "marks": {"0": "dim", "1": "done", "2": "done"}}, "alive": {"type": "kv", "rows": [["1", "10"], ["3", "9"]], "hi": [], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["lowest() → (8, 1)", "bid(1, 10)", "lowest() → (8, 2)", "bid(3, 6)", "bid(3, 9)", "lowest() → (8, 2)", "remove(2)"], "hi": [6], "marks": {}, "vertical": false}}}, {"line": 52, "say": "lowest：堆顶 <b>(8, 2)<\/b>，可 aid 2 已经<b>撤拍<\/b>（不在 alive 里），过期。", "stats": {"heappush": 5, "清理 heappop": 2, "看堆顶": 6, "堆里过期条目": 1}, "views": {"heap": {"type": "heap", "items": [["8", "aid 2"], ["9", "aid 3"], ["10", "aid 1"]], "hi": [0], "marks": {"0": "dim", "1": "done", "2": "done"}}, "alive": {"type": "kv", "rows": [["1", "10"], ["3", "9"]], "hi": [], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["bid(1, 10)", "lowest() → (8, 2)", "bid(3, 6)", "bid(3, 9)", "lowest() → (8, 2)", "remove(2)", "lowest()"], "hi": [6], "marks": {}, "vertical": false}}}, {"line": 54, "say": "弹掉过期的 <b>(8, 2)<\/b>：heappop 把末尾换到堆顶再下沉，O(log M)。每条记录只 push 一次、最多弹一次，所以所有 lowest 的清理加起来 O(M log M)，<b>均摊<\/b>到每次 bid 上是 O(log M)。", "stats": {"heappush": 5, "清理 heappop": 3, "看堆顶": 6, "堆里过期条目": 0}, "views": {"heap": {"type": "heap", "items": [["9", "aid 3"], ["10", "aid 1"]], "hi": [0], "marks": {"0": "done", "1": "done"}}, "alive": {"type": "kv", "rows": [["1", "10"], ["3", "9"]], "hi": [], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["bid(1, 10)", "lowest() → (8, 2)", "bid(3, 6)", "bid(3, 9)", "lowest() → (8, 2)", "remove(2)", "lowest()"], "hi": [6], "marks": {}, "vertical": false}}}, {"line": 52, "say": "lowest：堆顶 <b>(9, 3)<\/b>，alive[3] 正好是 9，<b>对上了，有效<\/b>。堆顶是堆里所有条目的最小值，有效条目只是其中一部分，所以它就是全局最低。只看不弹，O(1)。", "stats": {"heappush": 5, "清理 heappop": 3, "看堆顶": 7, "堆里过期条目": 0}, "views": {"heap": {"type": "heap", "items": [["9", "aid 3"], ["10", "aid 1"]], "hi": [0], "marks": {"0": "done", "1": "done"}}, "alive": {"type": "kv", "rows": [["1", "10"], ["3", "9"]], "hi": ["3"], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["bid(1, 10)", "lowest() → (8, 2)", "bid(3, 6)", "bid(3, 9)", "lowest() → (8, 2)", "remove(2)", "lowest()"], "hi": [6], "marks": {}, "vertical": false}}}, {"line": 64, "say": "remove(3)：只从 alive 里删掉 3，<b>堆一下都不碰<\/b>，期望 O(1)。堆里 aid 3 的条目 (9, 3) 全部一起变成过期（灰色）。撤拍和改价用的是同一套懒删除。", "stats": {"heappush": 5, "清理 heappop": 3, "看堆顶": 7, "堆里过期条目": 1}, "views": {"heap": {"type": "heap", "items": [["9", "aid 3"], ["10", "aid 1"]], "hi": [], "marks": {"0": "dim", "1": "done"}}, "alive": {"type": "kv", "rows": [["1", "10"]], "hi": [], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["lowest() → (8, 2)", "bid(3, 6)", "bid(3, 9)", "lowest() → (8, 2)", "remove(2)", "lowest() → (9, 3)", "remove(3)"], "hi": [6], "marks": {}, "vertical": false}}}, {"line": 52, "say": "lowest：堆顶 <b>(9, 3)<\/b>，可 aid 3 已经<b>撤拍<\/b>（不在 alive 里），过期。", "stats": {"heappush": 5, "清理 heappop": 3, "看堆顶": 8, "堆里过期条目": 1}, "views": {"heap": {"type": "heap", "items": [["9", "aid 3"], ["10", "aid 1"]], "hi": [0], "marks": {"0": "dim", "1": "done"}}, "alive": {"type": "kv", "rows": [["1", "10"]], "hi": [], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["bid(3, 6)", "bid(3, 9)", "lowest() → (8, 2)", "remove(2)", "lowest() → (9, 3)", "remove(3)", "lowest()"], "hi": [6], "marks": {}, "vertical": false}}}, {"line": 54, "say": "弹掉过期的 <b>(9, 3)<\/b>：heappop 把末尾换到堆顶再下沉，O(log M)。每条记录只 push 一次、最多弹一次，所以所有 lowest 的清理加起来 O(M log M)，<b>均摊<\/b>到每次 bid 上是 O(log M)。", "stats": {"heappush": 5, "清理 heappop": 4, "看堆顶": 8, "堆里过期条目": 0}, "views": {"heap": {"type": "heap", "items": [["10", "aid 1"]], "hi": [0], "marks": {"0": "done"}}, "alive": {"type": "kv", "rows": [["1", "10"]], "hi": [], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["bid(3, 6)", "bid(3, 9)", "lowest() → (8, 2)", "remove(2)", "lowest() → (9, 3)", "remove(3)", "lowest()"], "hi": [6], "marks": {}, "vertical": false}}}, {"line": 52, "say": "lowest：堆顶 <b>(10, 1)<\/b>，alive[1] 正好是 10，<b>对上了，有效<\/b>。堆顶是堆里所有条目的最小值，有效条目只是其中一部分，所以它就是全局最低。只看不弹，O(1)。", "stats": {"heappush": 5, "清理 heappop": 4, "看堆顶": 9, "堆里过期条目": 0}, "views": {"heap": {"type": "heap", "items": [["10", "aid 1"]], "hi": [0], "marks": {"0": "done"}}, "alive": {"type": "kv", "rows": [["1", "10"]], "hi": ["1"], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["bid(3, 6)", "bid(3, 9)", "lowest() → (8, 2)", "remove(2)", "lowest() → (9, 3)", "remove(3)", "lowest()"], "hi": [6], "marks": {}, "vertical": false}}}, {"line": 64, "say": "remove(1)：只从 alive 里删掉 1，<b>堆一下都不碰<\/b>，期望 O(1)。堆里 aid 1 的条目 (10, 1) 全部一起变成过期（灰色）。撤拍和改价用的是同一套懒删除。", "stats": {"heappush": 5, "清理 heappop": 4, "看堆顶": 9, "堆里过期条目": 1}, "views": {"heap": {"type": "heap", "items": [["10", "aid 1"]], "hi": [], "marks": {"0": "dim"}}, "alive": {"type": "kv", "rows": [], "hi": [], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["bid(3, 9)", "lowest() → (8, 2)", "remove(2)", "lowest() → (9, 3)", "remove(3)", "lowest() → (10, 1)", "remove(1)"], "hi": [6], "marks": {}, "vertical": false}}}, {"line": 52, "say": "lowest：堆顶 <b>(10, 1)<\/b>，可 aid 1 已经<b>撤拍<\/b>（不在 alive 里），过期。", "stats": {"heappush": 5, "清理 heappop": 4, "看堆顶": 10, "堆里过期条目": 1}, "views": {"heap": {"type": "heap", "items": [["10", "aid 1"]], "hi": [0], "marks": {"0": "dim"}}, "alive": {"type": "kv", "rows": [], "hi": [], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["lowest() → (8, 2)", "remove(2)", "lowest() → (9, 3)", "remove(3)", "lowest() → (10, 1)", "remove(1)", "lowest()"], "hi": [6], "marks": {}, "vertical": false}}}, {"line": 54, "say": "弹掉过期的 <b>(10, 1)<\/b>：heappop 把末尾换到堆顶再下沉，O(log M)。每条记录只 push 一次、最多弹一次，所以所有 lowest 的清理加起来 O(M log M)，<b>均摊<\/b>到每次 bid 上是 O(log M)。", "stats": {"heappush": 5, "清理 heappop": 5, "看堆顶": 10, "堆里过期条目": 0}, "views": {"heap": {"type": "heap", "items": [], "hi": [], "marks": {}}, "alive": {"type": "kv", "rows": [], "hi": [], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["lowest() → (8, 2)", "remove(2)", "lowest() → (9, 3)", "remove(3)", "lowest() → (10, 1)", "remove(1)", "lowest()"], "hi": [6], "marks": {}, "vertical": false}}}, {"line": 55, "say": "lowest：堆已经弹空了，说明<b>没有有效条目<\/b>，返回 None。", "stats": {"heappush": 5, "清理 heappop": 5, "看堆顶": 10, "堆里过期条目": 0}, "views": {"heap": {"type": "heap", "items": [], "hi": [], "marks": {}}, "alive": {"type": "kv", "rows": [], "hi": [], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["lowest() → (8, 2)", "remove(2)", "lowest() → (9, 3)", "remove(3)", "lowest() → (10, 1)", "remove(1)", "lowest() → None"], "hi": [6], "marks": {}, "vertical": false}}}, {"line": 49, "say": "整串操作跑完，lowest 依次返回 <b>(8, 1)、(8, 2)、(8, 2)、(9, 3)、(10, 1)、None<\/b>，和暴力字典逐步取 min 一致。复杂度：bid O(log M)；remove 期望 O(1)；lowest 有效堆顶 O(1)，清理 K 条 O(1 + K log M)，全程清理合计 O(M log M)。空间 O(M + N)：堆里留着历史出价。", "stats": {"heappush": 5, "清理 heappop": 5, "看堆顶": 10, "堆里过期条目": 0}, "views": {"heap": {"type": "heap", "items": [], "hi": [], "marks": {}}, "alive": {"type": "kv", "rows": [], "hi": [], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["lowest() → (8, 2)", "remove(2)", "lowest() → (9, 3)", "remove(3)", "lowest() → (10, 1)", "remove(1)", "lowest() → None"], "hi": [], "marks": {}, "vertical": false}}}]}, {"name": "Follow-up 1：价格桶", "intro": "同一串操作，价格范围 R = 12：价格直接当数组下标，lower_bound 指向「最低的可能非空桶」。", "panels": [{"id": "buckets", "type": "array", "title": "价格桶 self.buckets[price] = 这个价格的 aid 集合（· 是空桶）", "wide": true, "note": "上面的数字是价格。蓝色是非空桶，灰色是指针左边（不用再看），黄色是正在扫的桶，绿色是刚放进 / 找到答案的桶，红色是刚删掉 aid 的桶。"}, {"id": "alive", "type": "kv", "title": "当前价表 self.alive"}, {"id": "log", "type": "list", "title": "最近的操作"}], "frames": [{"line": 103, "say": "bid(2, 8)：aid 2 放进<b>第 8 号桶<\/b>（价格就是数组下标），集合 add 期望 O(1)，不碰任何堆。新价 8 比指针 lower_bound = R 还低，<b>指针退回到 8<\/b>。", "stats": {"扫过的桶": 0, "指针回退": 1, "lower_bound": 8}, "views": {"buckets": {"type": "array", "items": ["·", "·", "·", "·", "·", "·", "·", "·", "2", "·", "·", "·"], "hi": [8], "marks": {"8": "ok", "0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "dim", "5": "dim", "6": "dim", "7": "dim"}, "ptrs": {"lower_bound": 8}}, "alive": {"type": "kv", "rows": [["2", "8"]], "hi": ["2"], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["bid(2, 8)"], "hi": [0], "marks": {}, "vertical": false}}}, {"line": 103, "say": "bid(1, 8)：aid 1 放进<b>第 8 号桶<\/b>（价格就是数组下标），集合 add 期望 O(1)，不碰任何堆。指针 lower_bound = 8 不用动（新价不比它低）。", "stats": {"扫过的桶": 0, "指针回退": 1, "lower_bound": 8}, "views": {"buckets": {"type": "array", "items": ["·", "·", "·", "·", "·", "·", "·", "·", "1,2", "·", "·", "·"], "hi": [8], "marks": {"8": "ok", "0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "dim", "5": "dim", "6": "dim", "7": "dim"}, "ptrs": {"lower_bound": 8}}, "alive": {"type": "kv", "rows": [["1", "8"], ["2", "8"]], "hi": ["1"], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["bid(2, 8)", "bid(1, 8)"], "hi": [1], "marks": {}, "vertical": false}}}, {"line": 115, "say": "lowest：指针所在的 <b>8 号桶<\/b>非空 {1, 2}。同价要返回最小 aid，所以对集合取 min，O(B)。返回 <b>(8, 1)<\/b>。这就是为什么桶里要存<b>成员集合<\/b>而不是只存个数：只计数没法决出同价的最小 aid。", "stats": {"扫过的桶": 1, "指针回退": 1, "lower_bound": 8}, "views": {"buckets": {"type": "array", "items": ["·", "·", "·", "·", "·", "·", "·", "·", "1,2", "·", "·", "·"], "hi": [8], "marks": {"8": "ok", "0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "dim", "5": "dim", "6": "dim", "7": "dim"}, "ptrs": {"lower_bound": 8}}, "alive": {"type": "kv", "rows": [["1", "8"], ["2", "8"]], "hi": [], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["bid(2, 8)", "bid(1, 8)", "lowest()"], "hi": [2], "marks": {}, "vertical": false}}}, {"line": 103, "say": "bid(1, 10)：aid 1 放进<b>第 10 号桶<\/b>（价格就是数组下标），集合 add 期望 O(1)，不碰任何堆。它之前在 8 号桶，已经直接从旧桶 remove 掉：桶能按 aid 精确删除，<b>不需要懒删除<\/b>。指针 lower_bound = 8 不用动（新价不比它低）。", "stats": {"扫过的桶": 1, "指针回退": 1, "lower_bound": 8}, "views": {"buckets": {"type": "array", "items": ["·", "·", "·", "·", "·", "·", "·", "·", "2", "·", "1", "·"], "hi": [10], "marks": {"8": "done", "10": "ok", "0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "dim", "5": "dim", "6": "dim", "7": "dim"}, "ptrs": {"lower_bound": 8}}, "alive": {"type": "kv", "rows": [["1", "10"], ["2", "8"]], "hi": ["1"], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["bid(2, 8)", "bid(1, 8)", "lowest() → (8, 1)", "bid(1, 10)"], "hi": [3], "marks": {}, "vertical": false}}}, {"line": 115, "say": "lowest：指针所在的 <b>8 号桶<\/b>非空 {2}。同价要返回最小 aid，所以对集合取 min，O(B)。返回 <b>(8, 2)<\/b>。", "stats": {"扫过的桶": 2, "指针回退": 1, "lower_bound": 8}, "views": {"buckets": {"type": "array", "items": ["·", "·", "·", "·", "·", "·", "·", "·", "2", "·", "1", "·"], "hi": [8], "marks": {"8": "ok", "10": "done", "0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "dim", "5": "dim", "6": "dim", "7": "dim"}, "ptrs": {"lower_bound": 8}}, "alive": {"type": "kv", "rows": [["1", "10"], ["2", "8"]], "hi": [], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["bid(2, 8)", "bid(1, 8)", "lowest() → (8, 1)", "bid(1, 10)", "lowest()"], "hi": [4], "marks": {}, "vertical": false}}}, {"line": 103, "say": "bid(3, 6)：aid 3 放进<b>第 6 号桶<\/b>（价格就是数组下标），集合 add 期望 O(1)，不碰任何堆。新价 6 比指针 lower_bound = 8 还低，<b>指针退回到 6<\/b>。", "stats": {"扫过的桶": 2, "指针回退": 2, "lower_bound": 6}, "views": {"buckets": {"type": "array", "items": ["·", "·", "·", "·", "·", "·", "3", "·", "2", "·", "1", "·"], "hi": [6], "marks": {"6": "ok", "8": "done", "10": "done", "0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "dim", "5": "dim"}, "ptrs": {"lower_bound": 6}}, "alive": {"type": "kv", "rows": [["1", "10"], ["2", "8"], ["3", "6"]], "hi": ["3"], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["bid(2, 8)", "bid(1, 8)", "lowest() → (8, 1)", "bid(1, 10)", "lowest() → (8, 2)", "bid(3, 6)"], "hi": [5], "marks": {}, "vertical": false}}}, {"line": 103, "say": "bid(3, 9)：aid 3 放进<b>第 9 号桶<\/b>（价格就是数组下标），集合 add 期望 O(1)，不碰任何堆。它之前在 6 号桶，已经直接从旧桶 remove 掉：桶能按 aid 精确删除，<b>不需要懒删除<\/b>。指针 lower_bound = 6 不用动（新价不比它低）。", "stats": {"扫过的桶": 2, "指针回退": 2, "lower_bound": 6}, "views": {"buckets": {"type": "array", "items": ["·", "·", "·", "·", "·", "·", "·", "·", "2", "3", "1", "·"], "hi": [9], "marks": {"8": "done", "9": "ok", "10": "done", "0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "dim", "5": "dim"}, "ptrs": {"lower_bound": 6}}, "alive": {"type": "kv", "rows": [["1", "10"], ["2", "8"], ["3", "9"]], "hi": ["3"], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["bid(2, 8)", "bid(1, 8)", "lowest() → (8, 1)", "bid(1, 10)", "lowest() → (8, 2)", "bid(3, 6)", "bid(3, 9)"], "hi": [6], "marks": {}, "vertical": false}}}, {"line": 115, "say": "lowest：6 号桶是空的，指针 +1 往右扫。指针只在有更低出价时才退回，所以最坏一次扫 R 个桶。", "stats": {"扫过的桶": 3, "指针回退": 2, "lower_bound": 6}, "views": {"buckets": {"type": "array", "items": ["·", "·", "·", "·", "·", "·", "·", "·", "2", "3", "1", "·"], "hi": [6], "marks": {"8": "done", "9": "done", "10": "done", "0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "dim", "5": "dim", "6": "cur"}, "ptrs": {"lower_bound": 6}}, "alive": {"type": "kv", "rows": [["1", "10"], ["2", "8"], ["3", "9"]], "hi": [], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["bid(1, 8)", "lowest() → (8, 1)", "bid(1, 10)", "lowest() → (8, 2)", "bid(3, 6)", "bid(3, 9)", "lowest()"], "hi": [6], "marks": {}, "vertical": false}}}, {"line": 115, "say": "lowest：7 号桶是空的，指针 +1 往右扫。指针只在有更低出价时才退回，所以最坏一次扫 R 个桶。", "stats": {"扫过的桶": 4, "指针回退": 2, "lower_bound": 7}, "views": {"buckets": {"type": "array", "items": ["·", "·", "·", "·", "·", "·", "·", "·", "2", "3", "1", "·"], "hi": [7], "marks": {"8": "done", "9": "done", "10": "done", "0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "dim", "5": "dim", "6": "dim", "7": "cur"}, "ptrs": {"lower_bound": 7}}, "alive": {"type": "kv", "rows": [["1", "10"], ["2", "8"], ["3", "9"]], "hi": [], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["bid(1, 8)", "lowest() → (8, 1)", "bid(1, 10)", "lowest() → (8, 2)", "bid(3, 6)", "bid(3, 9)", "lowest()"], "hi": [6], "marks": {}, "vertical": false}}}, {"line": 115, "say": "lowest：指针所在的 <b>8 号桶<\/b>非空 {2}。同价要返回最小 aid，所以对集合取 min，O(B)。返回 <b>(8, 2)<\/b>。", "stats": {"扫过的桶": 5, "指针回退": 2, "lower_bound": 8}, "views": {"buckets": {"type": "array", "items": ["·", "·", "·", "·", "·", "·", "·", "·", "2", "3", "1", "·"], "hi": [8], "marks": {"8": "ok", "9": "done", "10": "done", "0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "dim", "5": "dim", "6": "dim", "7": "dim"}, "ptrs": {"lower_bound": 8}}, "alive": {"type": "kv", "rows": [["1", "10"], ["2", "8"], ["3", "9"]], "hi": [], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["bid(1, 8)", "lowest() → (8, 1)", "bid(1, 10)", "lowest() → (8, 2)", "bid(3, 6)", "bid(3, 9)", "lowest()"], "hi": [6], "marks": {}, "vertical": false}}}, {"line": 109, "say": "remove(2)：从 alive 弹出它的价格 8，再从 8 号桶里直接删掉 aid 2，期望 O(1)。这个桶空了，但<b>指针先不动<\/b>：等下次 lowest 再往右扫。", "stats": {"扫过的桶": 5, "指针回退": 2, "lower_bound": 8}, "views": {"buckets": {"type": "array", "items": ["·", "·", "·", "·", "·", "·", "·", "·", "·", "3", "1", "·"], "hi": [8], "marks": {"9": "done", "10": "done", "0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "dim", "5": "dim", "6": "dim", "7": "dim", "8": "bad"}, "ptrs": {"lower_bound": 8}}, "alive": {"type": "kv", "rows": [["1", "10"], ["3", "9"]], "hi": [], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["lowest() → (8, 1)", "bid(1, 10)", "lowest() → (8, 2)", "bid(3, 6)", "bid(3, 9)", "lowest() → (8, 2)", "remove(2)"], "hi": [6], "marks": {}, "vertical": false}}}, {"line": 115, "say": "lowest：8 号桶是空的，指针 +1 往右扫。指针只在有更低出价时才退回，所以最坏一次扫 R 个桶。", "stats": {"扫过的桶": 6, "指针回退": 2, "lower_bound": 8}, "views": {"buckets": {"type": "array", "items": ["·", "·", "·", "·", "·", "·", "·", "·", "·", "3", "1", "·"], "hi": [8], "marks": {"9": "done", "10": "done", "0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "dim", "5": "dim", "6": "dim", "7": "dim", "8": "cur"}, "ptrs": {"lower_bound": 8}}, "alive": {"type": "kv", "rows": [["1", "10"], ["3", "9"]], "hi": [], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["bid(1, 10)", "lowest() → (8, 2)", "bid(3, 6)", "bid(3, 9)", "lowest() → (8, 2)", "remove(2)", "lowest()"], "hi": [6], "marks": {}, "vertical": false}}}, {"line": 115, "say": "lowest：指针所在的 <b>9 号桶<\/b>非空 {3}。同价要返回最小 aid，所以对集合取 min，O(B)。返回 <b>(9, 3)<\/b>。", "stats": {"扫过的桶": 7, "指针回退": 2, "lower_bound": 9}, "views": {"buckets": {"type": "array", "items": ["·", "·", "·", "·", "·", "·", "·", "·", "·", "3", "1", "·"], "hi": [9], "marks": {"9": "ok", "10": "done", "0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "dim", "5": "dim", "6": "dim", "7": "dim", "8": "dim"}, "ptrs": {"lower_bound": 9}}, "alive": {"type": "kv", "rows": [["1", "10"], ["3", "9"]], "hi": [], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["bid(1, 10)", "lowest() → (8, 2)", "bid(3, 6)", "bid(3, 9)", "lowest() → (8, 2)", "remove(2)", "lowest()"], "hi": [6], "marks": {}, "vertical": false}}}, {"line": 109, "say": "remove(3)：从 alive 弹出它的价格 9，再从 9 号桶里直接删掉 aid 3，期望 O(1)。这个桶空了，但<b>指针先不动<\/b>：等下次 lowest 再往右扫。", "stats": {"扫过的桶": 7, "指针回退": 2, "lower_bound": 9}, "views": {"buckets": {"type": "array", "items": ["·", "·", "·", "·", "·", "·", "·", "·", "·", "·", "1", "·"], "hi": [9], "marks": {"10": "done", "0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "dim", "5": "dim", "6": "dim", "7": "dim", "8": "dim", "9": "bad"}, "ptrs": {"lower_bound": 9}}, "alive": {"type": "kv", "rows": [["1", "10"]], "hi": [], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["lowest() → (8, 2)", "bid(3, 6)", "bid(3, 9)", "lowest() → (8, 2)", "remove(2)", "lowest() → (9, 3)", "remove(3)"], "hi": [6], "marks": {}, "vertical": false}}}, {"line": 115, "say": "lowest：9 号桶是空的，指针 +1 往右扫。指针只在有更低出价时才退回，所以最坏一次扫 R 个桶。", "stats": {"扫过的桶": 8, "指针回退": 2, "lower_bound": 9}, "views": {"buckets": {"type": "array", "items": ["·", "·", "·", "·", "·", "·", "·", "·", "·", "·", "1", "·"], "hi": [9], "marks": {"10": "done", "0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "dim", "5": "dim", "6": "dim", "7": "dim", "8": "dim", "9": "cur"}, "ptrs": {"lower_bound": 9}}, "alive": {"type": "kv", "rows": [["1", "10"]], "hi": [], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["bid(3, 6)", "bid(3, 9)", "lowest() → (8, 2)", "remove(2)", "lowest() → (9, 3)", "remove(3)", "lowest()"], "hi": [6], "marks": {}, "vertical": false}}}, {"line": 115, "say": "lowest：指针所在的 <b>10 号桶<\/b>非空 {1}。同价要返回最小 aid，所以对集合取 min，O(B)。返回 <b>(10, 1)<\/b>。", "stats": {"扫过的桶": 9, "指针回退": 2, "lower_bound": 10}, "views": {"buckets": {"type": "array", "items": ["·", "·", "·", "·", "·", "·", "·", "·", "·", "·", "1", "·"], "hi": [10], "marks": {"10": "ok", "0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "dim", "5": "dim", "6": "dim", "7": "dim", "8": "dim", "9": "dim"}, "ptrs": {"lower_bound": 10}}, "alive": {"type": "kv", "rows": [["1", "10"]], "hi": [], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["bid(3, 6)", "bid(3, 9)", "lowest() → (8, 2)", "remove(2)", "lowest() → (9, 3)", "remove(3)", "lowest()"], "hi": [6], "marks": {}, "vertical": false}}}, {"line": 109, "say": "remove(1)：从 alive 弹出它的价格 10，再从 10 号桶里直接删掉 aid 1，期望 O(1)。这个桶空了，但<b>指针先不动<\/b>：等下次 lowest 再往右扫。", "stats": {"扫过的桶": 9, "指针回退": 2, "lower_bound": 10}, "views": {"buckets": {"type": "array", "items": ["·", "·", "·", "·", "·", "·", "·", "·", "·", "·", "·", "·"], "hi": [10], "marks": {"0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "dim", "5": "dim", "6": "dim", "7": "dim", "8": "dim", "9": "dim", "10": "bad"}, "ptrs": {"lower_bound": 10}}, "alive": {"type": "kv", "rows": [], "hi": [], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["bid(3, 9)", "lowest() → (8, 2)", "remove(2)", "lowest() → (9, 3)", "remove(3)", "lowest() → (10, 1)", "remove(1)"], "hi": [6], "marks": {}, "vertical": false}}}, {"line": 115, "say": "lowest：10 号桶是空的，指针 +1 往右扫。指针只在有更低出价时才退回，所以最坏一次扫 R 个桶。", "stats": {"扫过的桶": 10, "指针回退": 2, "lower_bound": 10}, "views": {"buckets": {"type": "array", "items": ["·", "·", "·", "·", "·", "·", "·", "·", "·", "·", "·", "·"], "hi": [10], "marks": {"0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "dim", "5": "dim", "6": "dim", "7": "dim", "8": "dim", "9": "dim", "10": "cur"}, "ptrs": {"lower_bound": 10}}, "alive": {"type": "kv", "rows": [], "hi": [], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["lowest() → (8, 2)", "remove(2)", "lowest() → (9, 3)", "remove(3)", "lowest() → (10, 1)", "remove(1)", "lowest()"], "hi": [6], "marks": {}, "vertical": false}}}, {"line": 115, "say": "lowest：11 号桶是空的，指针 +1 往右扫。指针只在有更低出价时才退回，所以最坏一次扫 R 个桶。", "stats": {"扫过的桶": 11, "指针回退": 2, "lower_bound": 11}, "views": {"buckets": {"type": "array", "items": ["·", "·", "·", "·", "·", "·", "·", "·", "·", "·", "·", "·"], "hi": [11], "marks": {"0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "dim", "5": "dim", "6": "dim", "7": "dim", "8": "dim", "9": "dim", "10": "dim", "11": "cur"}, "ptrs": {"lower_bound": 11}}, "alive": {"type": "kv", "rows": [], "hi": [], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["lowest() → (8, 2)", "remove(2)", "lowest() → (9, 3)", "remove(3)", "lowest() → (10, 1)", "remove(1)", "lowest()"], "hi": [6], "marks": {}, "vertical": false}}}, {"line": 119, "say": "lowest：指针扫到 R = 12，所有桶都空，返回 None。", "stats": {"扫过的桶": 11, "指针回退": 2, "lower_bound": 12}, "views": {"buckets": {"type": "array", "items": ["·", "·", "·", "·", "·", "·", "·", "·", "·", "·", "·", "·"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "dim", "5": "dim", "6": "dim", "7": "dim", "8": "dim", "9": "dim", "10": "dim", "11": "dim"}, "ptrs": {"lower_bound": null}}, "alive": {"type": "kv", "rows": [], "hi": [], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["lowest() → (8, 2)", "remove(2)", "lowest() → (9, 3)", "remove(3)", "lowest() → (10, 1)", "remove(1)", "lowest() → None"], "hi": [6], "marks": {}, "vertical": false}}}, {"line": 111, "say": "桶版跑完，结果和堆版、暴力完全一样。代价换了个位置：bid / remove 期望 O(1)，不碰堆；lowest 要扫空桶，O(R + B)；初始化 R 个桶，空间 O(R + N)。价格范围 R 小、更新频繁时划算；R 很大（比如价格到 10⁹）就扫不动了。", "stats": {"扫过的桶": 11, "指针回退": 2, "lower_bound": 12}, "views": {"buckets": {"type": "array", "items": ["·", "·", "·", "·", "·", "·", "·", "·", "·", "·", "·", "·"], "hi": [], "marks": {"0": "dim", "1": "dim", "2": "dim", "3": "dim", "4": "dim", "5": "dim", "6": "dim", "7": "dim", "8": "dim", "9": "dim", "10": "dim", "11": "dim"}, "ptrs": {"lower_bound": null}}, "alive": {"type": "kv", "rows": [], "hi": [], "marks": {}, "cols": ["aid", "当前价 alive[aid]"]}, "log": {"type": "list", "items": ["lowest() → (8, 2)", "remove(2)", "lowest() → (9, 3)", "remove(3)", "lowest() → (10, 1)", "remove(1)", "lowest() → None"], "hi": [], "marks": {}, "vertical": false}}}]}], "why": {"title": "为什么旧价不删，留在堆里等查询时再清理", "nav": "为什么这样做", "intro": ["最自然的写法是：改价、撤拍时去堆里把旧条目找出来删掉。问题是堆只擅长「看最小值」，<b>不擅长从中间找人<\/b>：找要线性扫，删完还要重新调整，一次 O(M)。", "懒删除反过来：旧条目就留着，另用 alive 字典记「现在的真实价格」。只有当一条过期记录<b>爬到堆顶<\/b>、挡住了答案时，才花 O(log M) 把它弹掉。不在堆顶的垃圾根本不影响答案，就不用管它。"], "boxes": [{"win": true, "tag": "主解：懒删除堆", "title": "用空间换掉「在堆里找人」", "items": ["不变量：每个存活拍卖的当前 (alive[aid], aid) 一定在堆里；堆里其余条目都是过期的。", "有效条目是全部条目的子集，堆顶是全部条目的最小值；堆顶有效，它就是有效条目里最小的。", "判据必须两条都满足：aid 在 alive 里 <b>且<\/b> alive[aid] == price。只判前一条会把改价前的旧价当真。", "bid O(log M)，remove 期望 O(1)；每条记录只 push 一次、最多弹一次，清理全程合计 O(M log M)。"]}, {"win": false, "tag": "最自然的替代：堆里真删除", "title": "改价时去堆里找旧条目", "items": ["bid(1, 10) 时线性找到 (8, 1)，删掉再 heapify：O(M)。", "每一次改价、每一次撤拍都付一次线性代价；改价频繁时比朴素字典还慢。", "好处只是堆里没有垃圾、空间 O(N)。只在几乎不改价不撤拍时才合算。"]}, {"win": false, "tag": "另一个替代：朴素字典", "title": "只存 alive，查询时扫一遍", "items": ["bid、remove 都是 O(1)，代码最短。", "lowest 每次 O(N) 扫全部存活拍卖；查询频繁时最慢。", "有序结构（平衡 BST / sortedcontainers）能把三个操作都做到 O(log N) 且没有垃圾，但 Python 标准库没有。"]}, {"win": true, "tag": "Follow-up 1：价格桶", "title": "整数价格、范围小时更新 O(1)", "items": ["价格当下标，每个桶存 aid 集合；改价直接从旧桶 remove，<b>桶能精确删，不需要懒删除<\/b>。", "lower_bound 只在出现更低价时退回；lowest 从它往右扫空桶，最坏 O(R)，再对最低桶取 min，O(B)。", "桶里必须存集合不能只存个数：同价要返回最小 aid。", "代价：初始化 O(R)；交替低价 bid / remove / lowest 时指针会反复回扫，每次最坏 O(R)。"]}]}, "scale": {"title": "规模一变，谁先扛不住", "intro": ["滑块：累计出价次数 M（假设存活拍卖 N = M/10，lowest 也调用 M 次），价格范围 R（只影响桶版）。条长是按最坏情况估的总操作数，每组按最大的那条画满。"], "params": [{"id": "M", "label": "出价次数 M", "min": 2, "max": 7, "val": 4, "log": true}, {"id": "R", "label": "价格范围 R", "min": 1, "max": 6, "val": 2, "log": true}], "groups": [{"title": "M 次 bid + M 次 lowest 的总时间", "unit": " 次", "rows": [["懒删除堆", "M*lg(M)+M+M*lg(M)", "g"], ["朴素字典", "M+M*(M/10)", "c"], ["堆里真删除", "M*M+M", "c"], ["价格桶（最坏每次扫满）", "R+M+M*(R+M/10)", ""]]}, {"title": "内存", "unit": " 格", "rows": [["懒删除堆：历史 + 字典", "M+M/10", ""], ["朴素字典", "M/10", "g"], ["价格桶", "R+M/10", ""]]}], "note": "懒删除堆按「每次 bid 一次 push + 每条记录最多一次 pop + 每次 lowest 看一眼堆顶」估算；堆里真删除按每次 bid 都是改价、线性找旧条目估算；桶按最坏每次 lowest 都从头扫 R 个桶、最低桶里有 N 个 aid 估算（实际指针单调前进时远小于此）。"}, "ops": {"title": "每个操作到底花多少", "intro": ["堆是存在数组里的完全二叉树，M 条记录的树高约 log₂ M。上浮、下沉最多走树高那么多步；看堆顶只是读 heap[0]。"], "cols": ["操作", "代码", "做了什么", "代价", "动画里在哪"], "code_col": 1, "cost_col": 3, "rows": [["出价", "heapq.heappush(self.heap, (price, aid))", "写 alive，再压一条新历史；旧条目不删", "O(log M)", "场景 1 堆里多一个节点"], ["撤拍", "self.alive.pop(aid, None)", "只删字典键，堆不动", "期望 O(1)", "场景 1 节点变灰"], ["看堆顶", "price, aid = self.heap[0]", "读最小的那条历史", "O(1)", "场景 1 红框的堆顶"], ["判过期", "aid in self.alive and self.alive[aid] == price", "撤了或价格对不上就是过期", "O(1)", "场景 1 alive 表变红"], ["清理", "heapq.heappop(self.heap)", "弹掉过期堆顶，末尾换上来下沉", "O(log M)，每条最多 1 次", "场景 1 红色节点消失"], ["桶出价", "self.buckets[price].add(aid)", "旧桶 remove、新桶 add", "期望 O(1)", "场景 2 绿色的桶"], ["指针回退", "self.lower_bound = min(self.lower_bound, price)", "出现更低价时指针退回", "O(1)", "场景 2 lower_bound 往左跳"], ["扫桶", "self.lower_bound += 1", "空桶就往右扫", "最坏 O(R)", "场景 2 黄色格子往右走"], ["同价决胜", "min(current_bucket)", "最低桶里取最小 aid", "O(B)", "场景 2 绿色桶 + 返回值"]]}, "cmp_note": "M 是累计出价次数，N 是存活拍卖数，K 是这次 lowest 弹掉的过期条目数，R 是价格范围，B 是最低非空桶里的 aid 数。面试时一句话：懒删除是用 O(M) 的历史空间换掉「在堆里找人」；价格是小范围整数时换成桶，更新 O(1)，代价是查询要扫空桶。", "extra": [{"id": "proof", "title": "为什么答案一定对（不变量）", "nav": "为什么一定对", "html": "<ol><li><b>不变量 1<\/b>：alive 恰好是所有存活拍卖和它们的当前价格（bid 写、remove 删，没有别的地方改它）。<\/li><li><b>不变量 2<\/b>：每个存活拍卖的 (alive[aid], aid) 一定在堆里。bid 时 push 过；之后 lowest 只弹「对不上 alive」的条目，它对得上，所以从没被弹过。<\/li><li><b>不变量 3<\/b>：堆里其余条目都是过期的：要么 aid 已撤，要么价格是旧的。<\/li><li><b>正确性<\/b>：有效条目是堆中条目的子集，堆顶是全集最小值；堆顶有效时，它不大于任何有效条目，所以就是答案。堆顶过期就弹，弹的是过期条目，不变量 2 不受影响。弹空了说明没有有效条目，返回 None。<\/li><li><b>同价<\/b>：元组先比 price 再比 aid，同价时 aid 小的先到堆顶。<\/li><li><b>桶版<\/b>：不变量是「lower_bound 左边的桶全空」。bid 出现更低价就把指针退回到这个价，remove 只会让桶变空，不会破坏它；lowest 从指针往右找到第一个非空桶，就是最低价。题解 main 里两个实现和暴力字典随机对拍了 3000 步。<\/li><\/ol>"}, {"id": "bugs", "title": "易错现场", "nav": "易错现场", "html": "<ul><li><b>只判 aid in alive<\/b>：bid(2,8)、bid(1,8)、bid(1,10) 之后堆顶是 (8,1)，aid 1 还活着，就会返回 (8, 1)；可 1 早就改到 10 了，正确是 (8, 2)。动画场景 1 第二次 lowest 就是这一幕。<\/li><li><b>lowest 把有效堆顶也弹掉<\/b>：题面要求只看不删，连续两次 lowest 必须返回同一个结果（测试里有这条）。<\/li><li><b>桶里只存个数<\/b>：同价时没法返回最小 aid。<\/li><li><b>桶版改价不从旧桶删<\/b>：aid 会同时出现在两个桶里，旧价复活。<\/li><li><b>非法价格先写再校验<\/b>：会破坏已有报价；题解先校验 0 ≤ price &lt; R 再动数据。<\/li><\/ul>"}], "uml": [{"title": "类图：两个可互换的实现", "src": "classDiagram\n  class Auction {\n    +heap list of price, aid\n    +alive dict\n    +bid(aid, price) None\n    +lowest() tuple\n    +remove(aid) None\n  }\n  class BucketAuction {\n    +buckets list of set\n    +alive dict\n    +lower_bound int\n    +bid(aid, price) None\n    +lowest() tuple\n    +remove(aid) None\n  }\n  class Client {\n    +调用 bid / lowest / remove\n  }\n  Client ..> Auction : 价格无界\n  Client ..> BucketAuction : 整数价格 范围小"}, {"title": "lowest 的清理循环", "src": "flowchart TD\n  A[lowest 被调用] --> B{堆空?}\n  B -- 是 --> N[返回 None]\n  B -- 否 --> C[看堆顶 price, aid]\n  C --> D{aid 在 alive 且 alive 价格相等?}\n  D -- 是 --> E[返回 price, aid, 堆不动]\n  D -- 否 --> F[heappop 弹掉 O log M]\n  F --> B"}, {"title": "时序图：改价之后查询", "src": "sequenceDiagram\n  participant C as Client\n  participant A as Auction\n  participant D as alive\n  participant H as 小根堆\n  C->>A: bid 1, 10\n  A->>D: alive 1 = 10\n  A->>H: heappush 10, 1\n  C->>A: lowest\n  A->>H: 看堆顶\n  H-->>A: 8, 1\n  A->>D: alive 1 是多少\n  D-->>A: 10, 对不上\n  A->>H: heappop\n  A->>H: 看堆顶\n  H-->>A: 8, 2\n  A->>D: alive 2 是多少\n  D-->>A: 8, 对上了\n  A-->>C: 8, 2"}], "understand": {"plain": ["同时开着很多场拍卖，每场有编号 <b>aid<\/b> 和一个<b>当前出价<\/b>。写一个类支持：<b>bid(aid, price)<\/b> 出价或改价、<b>lowest()<\/b> 查所有开着的拍卖里当前价最低的 (price, aid)、<b>remove(aid)<\/b> 撤掉一场（follow-up 2）。", "难点不在求最小值，而在于价格会<b>变<\/b>、拍卖会<b>撤<\/b>：作废的旧价不能再算数。", "面经题面只有一句话，方法名、同价返回谁、能不能往高改价都是 sol 定的约定，面试时要先问清。"], "examples": [{"name": "样例：9 步操作", "input": {"操作序列": {"type": "kv", "rows": [["1", "bid(2, 8)"], ["2", "bid(1, 8)"], ["3", "lowest()"], ["4", "bid(1, 10)"], ["5", "lowest()"], ["6", "remove(2)"], ["7", "lowest()"], ["8", "remove(1)"], ["9", "lowest()"]], "hi": [], "marks": {}, "cols": ["第几步", "操作"]}}, "output": {"四次 lowest() 的返回": {"type": "array", "items": ["(8, 1)", "(8, 2)", "(10, 1)", "None"], "hi": [], "marks": {"0": "ok", "1": "ok", "2": "ok", "3": "ok"}, "ptrs": {}}}, "why": "两场同价 8 取 aid 小的 1；1 号改到 10 后旧价 8 作废，最低变成 2 号；2 号撤掉剩 1 号的 10；都撤了返回 None。"}], "rules": [{"rule": "同一个 aid 再出价是覆盖（可以往高改），旧价作废。", "eg": "bid(1, 8)、bid(1, 10) 后 lowest() -> (10, 1)，不是 (8, 1)。"}, {"rule": "同价返回 aid 小的。", "eg": "bid(2, 8)、bid(1, 8) -> lowest() = (8, 1)。"}, {"rule": "lowest 只看不删。", "eg": "bid(1, 8) 后连查两次都是 (8, 1)。"}, {"rule": "撤不存在的 aid 什么都不做；没有拍卖返回 None。", "eg": "bid(1, 8)、remove(99) 后 lowest() 仍是 (8, 1)；新系统 lowest() -> None。"}], "idea": {"signals": ["「最低出价」+ 反复查：随时要最小值 -> <b>小根堆<\/b>（题面也点名用堆）。", "「改价」「撤拍」：要从堆<b>中间<\/b>删东西，堆做不好（要线性找）-> 换思路：不删，作废。", "「当前价」：每场只有一个当前价 -> dict 记 aid -> 当前价，它就是「真相」。", "follow-up「价格在已知范围内」：值域小 -> 按价格开桶，不用堆。"], "derive": ["手算里「1 号改价，旧的 8 作废」-> 心里那张「现在谁是多少」的表 -> alive 字典。", "「在开着的里找最低」-> 堆顶是最低的候选，但堆里可能还躺着作废的旧价。", "「这个价还算数吗」-> 拿堆顶 (price, aid) 和 alive[aid] 对：对上才是真的，对不上就弹掉看下一个（懒删除）。", "「撤掉」-> 只删 alive 里那一项，堆里那条等它浮到堆顶时自然被弹掉。"], "why": ["每场开着的拍卖，它的当前价一定在堆里：出价时 push 过，之后只有对不上 alive 的条目才会被弹。", "堆顶是全部条目里最小的；它对得上 alive，就一定是所有<b>有效<\/b>条目里最小的。", "对不上的都是作废条目，弹掉不影响答案；每条最多弹一次，清理总代价不超过出价总次数。元组先比价再比 aid，同价时 aid 小的先出。"], "not": ["「改价时不管，直接返回堆顶」：bid(1, 8)、bid(1, 10) 后堆顶还是 (8, 1)，可 1 号早改到 10 了（实跑过）。", "「每次 lowest 遍历整张表找最小」：结果对，但每次 O(N)，查询多时慢。"]}, "ask": ["「最低价」是全局所有拍卖里最低，还是每个拍卖自己的最低？（全局）", "同一个 aid 再 bid 是覆盖还是只能往下压？（覆盖，可以改高）", "同价返回谁？（aid 最小，要求 aid 可比较）", "lowest 要不要顺便弹出？（只看不弹）", "价格是整数吗？范围多大？（决定能不能用桶）"], "card": "<p><b>题目<\/b>：很多场拍卖，每场有当前出价。支持 bid(aid, price) 出价/改价、lowest() 查最低、remove(aid) 撤拍。<\/p><p><b>求<\/b>：每次 lowest() 返回开着的拍卖里最低的 (price, aid)，同价取 aid 小的，没有就 None。<\/p><p><b>样例<\/b>：bid(2, 8)、bid(1, 8)、lowest -> <b>(8, 1)<\/b>；bid(1, 10)、lowest -> <b>(8, 2)<\/b>；remove(2)、lowest -> <b>(10, 1)<\/b>；remove(1)、lowest -> <b>None<\/b>。<\/p>"}, "code": "# ===== 题目理解 =====\n# 维护所有拍卖的当前出价，支持改价、撤拍和查看全局最低价。\n# lowest 返回 (price, aid)，不删除结果；同价时返回 aid 最小的拍卖。\n# 假设：aid 可哈希且彼此可比较；价格可比较，桶版价格必须是 [0, R) 的整数。\n# 假设：重复 bid 覆盖旧价；撤掉不存在的 aid 不做任何事。\n# ===== 样例答案 =====\n# bid(2, 8), bid(1, 8) -> lowest() == (8, 1)\n# bid(1, 10) -> lowest() == (8, 2)\n# remove(2) -> lowest() == (10, 1)；再 remove(1) -> None。\n# ===== 核心思路（分步骤）=====\n# 1. 用字典保存每个 aid 的当前价格，用小根堆保存历史 (price, aid)。\n# 2. 每次出价更新字典并压堆，不在堆中寻找旧价格。\n# 3. 查询时检查堆顶，若字典中的当前价格不匹配就弹掉，直到找到有效条目。\n# 4. 撤拍只删除字典记录，堆里的历史条目留给查询清理。\n# 5. 桶版按价格保存 aid 集合；查询先找最低非空桶，再取其中最小 aid。\n# ===== 代码结构 =====\n# - Auction：__init__ 初始化，bid 改价，lowest 清理过期堆顶，remove 撤拍。\n# - BucketAuction：用价格桶替代全局堆，接口与 Auction 相同。\n# - 本题不涉及图，不需要建图函数；main 初始化两个系统并运行断言。\n# ===== 复杂度 =====\n# M 为累计出价次数，N 为存活拍卖数，R 为价格范围，B 为最低非空桶大小。\n# 时间：bid 为 O(log(M+1))，因为压入小根堆；remove 期望 O(1)，因为只删除字典记录。\n# 时间：lowest 清理 K 个过期条目时为 O(1+K log(M+1))，单次最坏 O(1+M log(M+1))。\n# 时间：所有历史条目累计清理 O(M log(M+1))，因为每个条目只弹一次；有效堆顶查询 O(1)。\n# 空间：O(M+N)，因为堆保留历史出价，字典保存 N 个存活拍卖。\n# 对比：朴素查询时间 O(N)，堆在没有过期堆顶时查询时间 O(1)，代价是保留历史记录。\n# ===== 解法对比 =====\n# - 朴素字典：时间 bid/remove 期望 O(1)、lowest O(N)，空间 O(N)。\n#   优势：简单且无历史积累；劣势：查询遍历所有存活拍卖；什么时候选它：数据少或查询少。\n# - 小根堆与懒删除：时间 bid O(log(M+1))、remove 期望 O(1)、lowest O(1+K log(M+1))，空间 O(M+N)。\n#   优势：有效堆顶查询快；劣势：历史记录占空间且清理有延迟；什么时候选它：价格范围不限且经常查询。\n# - 价格桶：时间 bid/remove 期望 O(1)、lowest O(R+B)，空间 O(R+N)。\n#   优势：更新无需堆操作；劣势：范围大时扫描贵，同价还要取最小 aid；什么时候选它：整数价格范围小。\n\nimport heapq\n\n\nclass Auction:\n    \"\"\"小根堆 min-heap 配合当前价格表 current prices。\"\"\"\n\n    def __init__(self):\n        self.heap = []  # 历史出价堆 historical bids，条目为 (price, aid)\n        self.alive = {}  # 当前有效价格 current price，aid -> price\n\n    def bid(self, aid, price) -> None:\n        self.alive[aid] = price\n        heapq.heappush(self.heap, (price, aid))\n\n    def lowest(self):\n        while self.heap:\n            price, aid = self.heap[0]  # 堆顶候选价与编号 candidate price and id\n            if aid in self.alive and self.alive[aid] == price:\n                return price, aid\n            heapq.heappop(self.heap)\n        return None\n\n    # ===== Follow-up 2：支持撤拍，懒删除 =====\n    # 复杂度：时间 remove 期望 O(1)，因为仅删除字典键；空间 O(M+N)，因为历史堆条目不会立即删除。\n    # 时间：后续 lowest 清理 K 个过期项为 O(1+K log(M+1))，每个历史项最多被弹出一次。\n    # 对比：直接搜索堆删除需要时间 O(M)，懒删除把清理延后，remove 只需期望 O(1)。\n    # 改价已经需要检查堆顶是否过期，因此撤拍直接复用 lowest 的清理逻辑。\n    # 🔴 改动1：增加 remove，只删当前记录，避免在线性时间内搜索堆。\n    def remove(self, aid) -> None:\n        self.alive.pop(aid, None)\n\n\n# ===== Follow-up 1：有界整数价格，使用桶 =====\n# 复杂度：时间初始化 O(R)、bid/remove 期望 O(1)、lowest O(R+B)，空间 O(R+N)。\n# 时间原因：初始化创建 R 个桶，更新直接定位集合，查询扫描空桶并遍历最低桶的 B 个 aid。\n# 空间原因：数组保存 R 个桶，每个存活 aid 在一个集合和当前价格字典中各保存一次。\n# 对比：堆出价时间 O(log(M+1))，桶出价期望 O(1)，适合范围小且更新频繁的情况。\n# 仅计数不能解决同价时取最小 aid，因此每个桶还要保存成员集合。\n# 合同要求同价取最小 aid：任意可比较 aid 下，集合 min 需要 O(B)，\n# 所以题面 O(R) 仅覆盖找价格的扫描，不包含同价决胜成本。\n# 若桶内改用堆可加快决胜，但 bid 就不再是 O(1)。\n# 🔴 改动2：独立实现桶版本，替换主解的堆存储，保持相同公共接口。\nclass BucketAuction:\n    # 🔴 改动11：价格范围参数改用完整名称，保持参数顺序与含义，消除单字母形参。\n    def __init__(self, price_range: int):\n        # price_range：价格范围 price range，合法价格为 [0, price_range)。\n        # 🔴 改动12：校验使用完整变量名，保持原有校验行为。\n        if not isinstance(price_range, int) or price_range < 0:\n            raise ValueError('R must be a nonnegative integer')\n        # 🔴 改动3：价格直接作为数组下标，集合负责存放同价拍卖。\n        # 🔴 改动13：按完整变量名初始化桶，保持价格范围不变。\n        self.buckets = [set() for _ in range(price_range)]  # 价格桶 price buckets\n        self.alive = {}  # 当前有效价格 current price，aid -> price\n        # 🔴 改动4：保存最低候选价格，空系统用 R 表示扫描终点。\n        # 🔴 改动14：空系统指针仍指向价格范围终点，使用完整变量名。\n        self.lower_bound = price_range  # 最低候选桶下标 lowest candidate bucket index\n\n    def bid(self, aid, price) -> None:\n        # 🔴 改动5：写入前校验桶下标，非法改价不能破坏已有报价。\n        if not isinstance(price, int) or not 0 <= price < len(self.buckets):\n            raise ValueError('price must be an integer in [0, R)')\n        # 🔴 改动6：覆盖报价时直接从旧桶移除 aid，集合操作期望 O(1)。\n        if aid in self.alive:\n            previous_price = self.alive[aid]  # 旧价格 previous price\n            self.buckets[previous_price].remove(aid)\n        self.alive[aid] = price\n        self.buckets[price].add(aid)\n        # 🔴 改动7：新报价可能低于扫描指针，需要将指针退回。\n        self.lower_bound = min(self.lower_bound, price)\n\n    def remove(self, aid) -> None:\n        # 🔴 改动8：桶内可以直接按 aid 删除，不需要堆版的懒删除。\n        if aid in self.alive:\n            price = self.alive.pop(aid)  # 撤拍价格 removed auction price\n            self.buckets[price].remove(aid)\n\n    def lowest(self):\n        # 🔴 改动9：跳过空桶取代弹出过期堆顶，最坏扫描 R 个桶。\n        while self.lower_bound < len(self.buckets):\n            current_bucket = self.buckets[self.lower_bound]  # 当前桶 current bucket\n            if current_bucket:\n                # 🔴 改动10：同价必须返回最小 aid，不能任意取集合成员。\n                return self.lower_bound, min(current_bucket)\n            self.lower_bound += 1\n        return None\n\n\n# 常见追问：指针可能反复回扫，交替低价 bid/remove/lowest 最坏每次 O(R)。\n# 堆历史过多时可用存活记录重建堆；本题不额外实现重建。\n# 多线程：用同一把锁保护所有方法，lowest 会修改堆，也需要写锁。\n# 数据过大：按价格分片，各分片维护堆，再比较各分片的有效堆顶。\n\n\nif __name__ == '__main__':\n    # 初始化输入 init input；测试用例 test cases\n    for auction in (Auction(), BucketAuction(20)):\n        assert auction.lowest() is None\n        auction.remove(99)\n        auction.bid(2, 8)\n        auction.bid(1, 8)\n        assert auction.lowest() == (8, 1)\n        assert auction.lowest() == (8, 1)\n        auction.bid(1, 10)\n        assert auction.lowest() == (8, 2)\n        auction.remove(2)\n        assert auction.lowest() == (10, 1)\n        auction.remove(1)\n        assert auction.lowest() is None\n        auction.bid(1, 0)\n        auction.bid(1, 19)\n        auction.bid(1, 0)\n        assert auction.lowest() == (0, 1)\n        auction.remove(1)\n        auction.bid(1, 0)\n        assert auction.lowest() == (0, 1)\n\n    assert BucketAuction(0).lowest() is None\n    # 随机对拍 random differential checks：用字典暴力结果核对两种实现。\n    import random\n\n    generator = random.Random(42)  # 固定随机源 deterministic random generator\n    heap_auction = Auction()  # 堆实现 heap implementation\n    bucket_auction = BucketAuction(12)  # 桶实现 bucket implementation\n    expected_prices = {}  # 暴力参考状态 reference current prices\n    for i in range(3000):\n        auction_id = generator.randrange(25)  # 随机拍卖编号 random auction id\n        operation = generator.randrange(3)  # 操作类型 operation type\n        if operation == 0:\n            bid_price = generator.randrange(12)  # 随机合法价格 random valid price\n            expected_prices[auction_id] = bid_price\n            heap_auction.bid(auction_id, bid_price)\n            bucket_auction.bid(auction_id, bid_price)\n        elif operation == 1:\n            expected_prices.pop(auction_id, None)\n            heap_auction.remove(auction_id)\n            bucket_auction.remove(auction_id)\n        expected = min(\n            ((price, aid) for aid, price in expected_prices.items()),\n            default=None,\n        )  # 暴力最低价 brute-force minimum\n        assert heap_auction.lowest() == expected\n        assert bucket_auction.lowest() == expected\n    print('ok')\n"};
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const SRC = D.code, LINES = SRC.split('\n');
+const HLL = pyHL(SRC);
+const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { RED.add(i); if (/^\s*#/.test(l) && i + 1 < LINES.length && LINES[i + 1].trim()) RED.add(i + 1); } });
+
+/* ---------- 静态部分 ---------- */
+$('lead').innerHTML = D.lead;
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+$('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
+$('whyT').textContent = D.why.title;
+$('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('whyB').innerHTML = D.why.boxes.map(b => '<div class="box ' + (b.win ? 'win' : 'lose') + '"><span class="tag">' + esc(b.tag) + '</span><h3>' + b.title + '</h3><ol>' + b.items.map(x => '<li>' + x + '</li>').join('') + '</ol></div>').join('');
+
+/* 规模滑块：rows 的 expr 是参数的 JS 表达式 */
+const S = D.scale;
+$('scT').textContent = S.title;
+$('scI').innerHTML = (S.intro || []).map(p => '<p>' + p + '</p>').join('');
+const fmt = n => n >= 1e12 ? (n / 1e12).toFixed(1) + ' 万亿' : n >= 1e8 ? (n / 1e8).toFixed(1) + ' 亿' : n >= 1e4 ? (n / 1e4).toFixed(1) + ' 万' : (Math.round(n * 10) / 10).toString();
+$('scS').innerHTML = S.params.map(p => '<div class="sl"><label for="sp_' + p.id + '">' + esc(p.label) + '</label><input id="sp_' + p.id + '" type="range" min="' + p.min + '" max="' + p.max + '" step="' + (p.step || (p.log ? 0.1 : 1)) + '" value="' + p.val + '"><span class="big" id="spv_' + p.id + '"></span></div>').join('');
+const exprs = S.groups.map(g => g.rows.map(r => new Function(...S.params.map(p => p.id), 'const lg=x=>Math.max(1,Math.log2(Math.max(1,x)));return (' + r[1] + ');')));
+function scaleDraw() {
+  const vals = S.params.map(p => { const raw = +$('sp_' + p.id).value; let v = p.log ? Math.round(10 ** raw) : raw; if (p.min_of) v = Math.min(v, vals_tmp[p.min_of] ?? v); vals_tmp[p.id] = v; return v; });
+  S.params.forEach((p, i) => $('spv_' + p.id).textContent = fmt(vals[i]));
+  $('scB').innerHTML = S.groups.map((g, gi) => {
+    const v = g.rows.map((r, ri) => Math.max(0, exprs[gi][ri](...vals))); const mx = Math.max(...v, 1e-9);
+    return '<div class="bars"><h3>' + esc(g.title) + '</h3>' + g.rows.map((r, ri) => '<div class="row"><span>' + esc(r[0]) + '</span><div class="bar ' + (r[2] || '') + '" style="width:' + Math.max(1.5, v[ri] / mx * 100) + '%"></div><span class="v">' + fmt(v[ri]) + esc(g.unit || '') + '</span></div>').join('') + '</div>';
+  }).join('');
+}
+const vals_tmp = {};
+S.params.forEach(p => $('sp_' + p.id).oninput = scaleDraw); scaleDraw();
+$('scN').textContent = S.note || '';
+
+$('opT').textContent = D.ops.title;
+$('opI').innerHTML = (D.ops.intro || []).map(p => '<p>' + p + '</p>').join('');
+$('opH').innerHTML = '<tr>' + D.ops.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>';
+$('opR').innerHTML = D.ops.rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + c + '</b>' : D.ops.code_col === i ? '<code>' + esc(c) + '</code>' : D.ops.cost_col === i ? '<span class="big">' + c + '</span>' : c) + '</td>').join('') + '</tr>').join('');
+
+/* 解法对比：解析代码里的「===== 解法对比 =====」注释 */
+{
+  const a = LINES.findIndex(l => /^# =+ 解法对比/.test(l)); const out = [];
+  if (a >= 0) {
+    let cur = null;
+    for (let i = a + 1; i < LINES.length && LINES[i].startsWith('#') && !/^# =+/.test(LINES[i]); i++) {
+      const l = LINES[i].replace(/^#\s?/, '');
+      if (/^- /.test(l)) { cur = l.slice(2); out.push(cur); } else if (cur !== null) out[out.length - 1] += ' ' + l.trim();
+    }
+  }
+  const KW = /(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/g;
+  const rows = out.map(t => {
+    const ci = t.search(/[：:]/); const name = ci >= 0 ? t.slice(0, ci) : t; const body = ci >= 0 ? t.slice(ci + 1) : '';
+    const fk = body.search(/(优势|劣势|什么时候选它?|什么时候用|适用|适合|选择|选它|何时选)[：:]/);
+    const head = (fk >= 0 ? body.slice(0, fk) : body).replace(/[|；;。，,\s]+$/, '');
+    const parts = {}; let m; const re = new RegExp(KW.source, 'g'); const idx = [];
+    while ((m = re.exec(body))) idx.push([m.index, m[1], m.index + m[0].length]);
+    idx.forEach(([i, k, j], n) => { const v = body.slice(j, n + 1 < idx.length ? idx[n + 1][0] : body.length).replace(/[|；;。，,\s]+$/, '').trim(); const key = k === '优势' ? 'a' : k === '劣势' ? 'd' : 'w'; parts[key] = parts[key] ? parts[key] + '；' + v : v; });
+    const spm = head.match(/(额外|辅助)?空间/); const sp = spm ? spm.index : -1;   // 「额外空间」整个算空间列的标签，别把「额外」留在时间列
+    let tm = (sp >= 0 ? head.slice(0, sp) : head).replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim();
+    let spc = sp >= 0 ? head.slice(sp + spm[0].length).replace(/^[\s：:]+/, '').trim() : '';
+    const both = head.match(/时间\s*[\/、和]\s*空间(?:均为|都是|均)?\s*(O\([^)]*\))/);   // 「初始化时间/空间 O(S)，抽样 O(1)」：两列共用 O(S)
+    if (both) { tm = head.replace(both[0], " " + both[1]).replace(/\s+/g, " ").replace(/^\s*时间\s*/, '').replace(/[，,；;|\s]+$/, '').trim(); spc = both[1]; }
+    if (!parts.w && parts.d) { let k = parts.d.search(/\s*\|\s*/); if (k < 0) k = parts.d.search(/[；;，,]\s*(?=适合|适用|选用)/); if (k >= 0) { parts.w = parts.d.slice(k).replace(/^[\s|；;，,]+/, ''); parts.d = parts.d.slice(0, k).trim(); } }
+    if (!parts.w && parts.a) { const k = parts.a.search(/[；;]\s*(?=适合|适用)/); if (k >= 0) { parts.w = parts.a.slice(k + 1).trim(); parts.a = parts.a.slice(0, k).trim(); } }
+    parts.w = (parts.w || '').replace(/^(适合|适用|选用)(?:于|在)?[：:]?\s*/, '')   // 「适用于…」要连「于」一起去掉.replace(/[|。\s]+$/, '');
+    return [name, tm, spc, parts.a || '', parts.d || '', parts.w || ''];
+  });
+  $('cmpR').innerHTML = rows.map(r => '<tr>' + r.map((c, i) => '<td>' + (i === 0 ? '<b>' + esc(c) + '</b>' : i < 3 ? '<span class="big">' + esc(c) + '</span>' : esc(c)) + '</td>').join('') + '</tr>').join('');
+  $('cmpN').innerHTML = D.cmp_note || '';
+}
+
+$('extra').innerHTML = (D.extra || []).map((x, i) => '<section class="band" id="' + x.id + '"' + (i % 2 ? '' : ' style="background:var(--skyp)"') + '><div class="wrap"><h2>' + esc(x.title) + '</h2><div class="extra">' + x.html + '</div></div></section>').join('');
+$('umlB').innerHTML = D.uml.map((u, i) => '<div><h3>' + esc(u.title) + '</h3><div class="mermaid" id="m' + i + '">' + esc(u.src) + '</div></div>').join('');
+$('full').innerHTML = HLL.map((h, i) => RED.has(i) ? '<span class="red">' + h + '\n</span>' : h + '\n').join('');
+const copyTo = (id, text, label) => { $(id).onclick = async () => { try { await navigator.clipboard.writeText(text); $(id).textContent = '已复制'; setTimeout(() => $(id).textContent = label, 1500); } catch (e) { $(id).textContent = '复制失败，请手动选中'; } }; };
+copyTo('copy', SRC, '复制代码'); copyTo('copymd', '```python\n' + SRC + '\n```\n', '复制 Markdown');
+
+/* ---------- 代码面板：显示当前行所在的顶层函数/类 ---------- */
+const blocks = [];
+for (let i = 0; i < LINES.length; i++) {
+  if (/^(def |class |async def |@)/.test(LINES[i]) && !(i > 0 && /^@/.test(LINES[i - 1]))) {
+    let j = i + 1; while (j < LINES.length && (LINES[j] === '' || /^\s/.test(LINES[j]) || /^@/.test(LINES[j - 1]) && /^(def|class)/.test(LINES[j]))) j++;
+    while (j > i + 1 && LINES[j - 1] === '') j--;
+    blocks.push([i, j]);
+  }
+}
+let shown = null;
+function showCode(line) {
+  const idx = line - 1; let b = blocks.find(([s, e]) => idx >= s && idx < e);
+  if (!b) b = [Math.max(0, idx - 12), Math.min(LINES.length, idx + 13)];
+  const key = b.join(',');
+  if (shown !== key) {
+    shown = key;
+    $('code').innerHTML = LINES.slice(b[0], b[1]).map((l, k) => {
+      const n = b[0] + k; const body = HLL[n];
+      return '<span class="ln' + (RED.has(n) ? ' red' : '') + '" data-n="' + (n + 1) + '">' + (body || ' ') + '</span>';
+    }).join('');
+    const hd = LINES.slice(b[0], b[1]).find(l => /^(?:async )?(?:def|class) /.test(l)) || ''; const m = hd.match(/^(?:async )?(?:def|class) (\w+)/); $('fn').textContent = m ? (hd.startsWith('class') ? 'class ' : 'def ') + m[1] + '  ·  第 ' + (b[0] + 1) + '–' + b[1] + ' 行' : '第 ' + (b[0] + 1) + '–' + b[1] + ' 行';
+  }
+  document.querySelectorAll('.codep .ln').forEach(el => el.classList.toggle('hl', +el.dataset.n === line));
+  const hl = document.querySelector('.codep .ln.hl'); if (hl) { const pre = $('code'); pre.scrollTop = Math.max(0, hl.offsetTop - pre.clientHeight / 2); }
+}
+
+/* ---------- 视图渲染器 ---------- */
+const cls = (v, k) => (v.marks && v.marks[k]) || '';
+const hasHi = (v, k) => (v.hi || []).some(h => String(h) === String(k));
+const R = {
+  array(v) {
+    const ptr = {}; for (const [n, i] of Object.entries(v.ptrs || {})) { if (Array.isArray(i)) (ptr[n] = ptr[n] || []).push(...i); else if (i !== null && i !== undefined) (ptr[i] = ptr[i] || []).push(n); }
+    return '<div class="arr">' + v.items.map((x, i) => '<div class="c ' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '"><span class="i">' + esc(v.labels ? v.labels[i] : i) + '</span><div class="v">' + esc(x) + '</div><span class="p">' + esc((ptr[i] || []).join(' ')) + '</span></div>').join('') + (v.items.length ? '' : '<span class="note">空</span>') + '</div>';
+  },
+  grid(v) {
+    const rl = v.rowlab, cl = v.collab;
+    return '<div class="scroll"><table class="grid">' + (cl ? '<tr>' + (rl ? '<th></th>' : '') + cl.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + v.cells.map((row, r) => '<tr>' + (rl ? '<th>' + esc(rl[r]) + '</th>' : '') + row.map((x, c) => '<td><div class="' + cls(v, r + ',' + c) + (hasHi(v, r + ',' + c) ? ' hi' : '') + '">' + esc(x) + '</div></td>').join('') + '</tr>').join('') + '</table></div>';
+  },
+  list(v) {
+    return '<div class="lst' + (v.vertical ? ' vert' : '') + '">' + (v.items.length ? v.items.map((x, i) => '<span class="' + cls(v, i) + (hasHi(v, i) ? ' hi' : '') + '">' + esc(x) + '</span>').join('') : '<span class="dim">空</span>') + '</div>';
+  },
+  kv(v) {
+    return '<div class="scroll"><table class="kv">' + (v.cols ? '<tr>' + v.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>' : '') + (v.rows.length ? v.rows.map(r => '<tr class="' + cls(v, r[0]) + (hasHi(v, r[0]) ? ' cur' : '') + '">' + r.map(c => '<td>' + esc(c) + '</td>').join('') + '</tr>').join('') : '<tr><td class="note">空</td></tr>') + '</table></div>';
+  },
+  intervals(v) {
+    const lo = v.lo, hi = v.hi_x, span = Math.max(1e-9, hi - lo), x = t => (t - lo) / span * 100;
+    const rows = {}; v.bars.forEach(b => (rows[b.row ?? b.label] = rows[b.row ?? b.label] || []).push(b));
+    return '<div class="ivs">' + Object.entries(rows).map(([r, bs]) => '<div class="row"><span>' + esc(r) + '</span><div class="lane">' + bs.map(b => '<div class="b ' + (b.cls || '') + '" style="left:' + x(b.s) + '%;width:' + Math.max(1, x(b.e) - x(b.s)) + '%" title="' + esc(b.s + '–' + b.e) + '">' + esc(b.text ?? (b.s + '–' + b.e)) + '</div>').join('') + (v.cursor !== undefined && v.cursor !== null ? '<div class="cursor" style="left:' + x(v.cursor) + '%"></div>' : '') + '</div></div>').join('') + '<div class="axis"><span>' + esc(lo) + '</span><span>' + esc(hi) + '</span></div></div>';
+  },
+  text(v) { return '<div class="txt">' + v.html + '</div>'; },
+  heap(v) { return svgTree(v.items.map((it, i) => ({id: i, label: Array.isArray(it) ? it[0] : it, sub: Array.isArray(it) ? it[1] : '', parent: i ? (i - 1) >> 1 : null})), v, true); },
+  tree(v) { return svgTree(v.nodes, v, false); },
+  graph(v) {
+    const W = 460, H = v.height || 300, n = v.nodes.length, P = {};
+    v.nodes.forEach((nd, i) => { const a = 2 * Math.PI * i / Math.max(1, n) - Math.PI / 2; P[nd.id] = [(nd.x ?? (.5 + .4 * Math.cos(a))) * (W - 70) + 35, (nd.y ?? (.5 + .4 * Math.sin(a))) * (H - 70) + 35]; });
+    let s = '<defs><marker id="ar" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--mute)"/></marker><marker id="arh" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--coral)"/></marker></defs>';
+    for (const e of v.edges) {
+      const [a, b] = [P[e.a], P[e.b]]; if (!a || !b) continue; const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1, r = 22;
+      const x1 = a[0] + dx / L * r, y1 = a[1] + dy / L * r, x2 = b[0] - dx / L * r, y2 = b[1] - dy / L * r;
+      const col = e.cls === 'hi' || e.cls === 'cur' ? 'var(--coral)' : e.cls === 'ok' ? 'var(--good)' : e.cls === 'dim' ? 'var(--line)' : e.cls === 'bad' ? 'var(--coral)' : 'var(--mute)';
+      s += '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" stroke="' + col + '" stroke-width="' + (e.cls && e.cls !== 'dim' ? 4 : 2) + '"' + (e.cls === 'bad' ? ' stroke-dasharray="6 5"' : '') + (v.directed ? ' marker-end="url(#' + (e.cls === 'hi' || e.cls === 'cur' ? 'arh' : 'ar') + ')"' : '') + '/>';
+      if (e.label !== undefined && e.label !== '') s += '<text x="' + ((x1 + x2) / 2 + 4) + '" y="' + ((y1 + y2) / 2 - 4) + '" font-size="12" fill="var(--ink)">' + esc(e.label) + '</text>';
+    }
+    for (const nd of v.nodes) s += node(P[nd.id][0], P[nd.id][1], nd.label ?? nd.id, nd.sub, cls(v, nd.id), hasHi(v, nd.id), 22);
+    return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="图">' + s + '</svg>';
+  },
+};
+function node(x, y, label, sub, c, h, r) {
+  const fill = {cur: 'var(--sun)', ok: 'var(--good)', bad: 'var(--coral)', done: 'var(--sky)', sel: '#a78bfa', dim: 'var(--card)'}[c] || 'var(--card)';
+  const ink = c === 'done' || c === 'ok' || c === 'bad' ? '#fff' : c === 'cur' || c === 'sel' ? '#14142b' : 'var(--ink)';
+  let s = '<circle cx="' + x + '" cy="' + y + '" r="' + r + '" fill="' + fill + '" stroke="' + (h ? 'var(--coral)' : 'var(--line)') + '" stroke-width="' + (h ? 5 : 2) + '"' + (c === 'dim' ? ' opacity=".45"' : '') + '/>';
+  s += '<text x="' + x + '" y="' + (y + (sub !== undefined && sub !== '' ? -2 : 5)) + '" text-anchor="middle" font-size="' + (String(label).length > 4 ? 11 : 15) + '" font-weight="600" fill="' + ink + '">' + esc(String(label).slice(0, 9)) + '</text>';
+  if (sub !== undefined && sub !== '') s += '<text x="' + x + '" y="' + (y + 13) + '" text-anchor="middle" font-size="10" fill="' + ink + '">' + esc(String(sub).slice(0, 10)) + '</text>';
+  return s;
+}
+function svgTree(nodes, v, isHeap) {
+  if (!nodes.length) return '<p class="note">空</p>';
+  const kids = {}, byId = {}; let root = null;
+  nodes.forEach(n => { byId[n.id] = n; if (n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))) root = root ?? n.id; else (kids[n.parent] = kids[n.parent] || []).push(n.id); });
+  const roots = nodes.filter(n => n.parent === null || n.parent === undefined || !nodes.some(m => String(m.id) === String(n.parent))).map(n => n.id);
+  const pos = {}; let leaf = 0, maxd = 0;
+  const lay = (id, d) => { maxd = Math.max(maxd, d); const ks = kids[id] || []; if (!ks.length) { pos[id] = [leaf++, d]; return; } ks.forEach(k => lay(k, d + 1)); pos[id] = [(pos[ks[0]][0] + pos[ks[ks.length - 1]][0]) / 2, d]; };
+  roots.forEach(r => lay(r, 0));
+  const W = 460, rowH = 74, H = (maxd + 1) * rowH + 30, r = 24, X = i => (i + .5) / Math.max(1, leaf) * W, Y = d => 40 + d * rowH;
+  let s = '';
+  nodes.forEach(n => { if (pos[n.parent] && pos[n.id]) s += '<line x1="' + X(pos[n.parent][0]) + '" y1="' + Y(pos[n.parent][1]) + '" x2="' + X(pos[n.id][0]) + '" y2="' + Y(pos[n.id][1]) + '" stroke="var(--line)" stroke-width="3"/>'; });
+  nodes.forEach(n => { const [i, d] = pos[n.id]; s += node(X(i), Y(d), n.label ?? n.id, n.sub, cls(v, n.id), hasHi(v, n.id), r); if (isHeap) s += '<text x="' + (X(i) + r + 2) + '" y="' + (Y(d) - r + 4) + '" font-size="10" fill="var(--mute)">[' + n.id + ']</text>'; });
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="树">' + s + '</svg>';
+}
+
+/* ---------- 先把题目读懂：白话 + 样例输入输出图 + 易读错的规则 + 先问清 ---------- */
+const U = D.understand;
+const drawViews = vs => Object.entries(vs || {}).map(([lab, v]) => '<div class="lab">' + esc(lab) + '</div><div class="vw">' + (typeof v === 'string' ? '<p>' + v + '</p>' : R[v.type](v)) + '</div>').join('');
+if (U) {
+  let h = '<h2>先把题目读懂</h2>' + (U.plain || []).map(p => '<p>' + p + '</p>').join('');
+  (U.examples || []).forEach(ex => {
+    h += '<h3>' + esc(ex.name || '样例') + '</h3><div class="io"><div class="side"><h4>输入</h4>' + drawViews(ex.input) + '</div><div class="arrow" aria-hidden="true">→</div><div class="side"><h4>输出</h4>' + drawViews(ex.output) + '</div></div>' + (ex.why ? '<div class="why">' + ex.why + '</div>' : '');
+  });
+  const I = U.idea || {}; const ol = xs => '<ol>' + xs.map(x => '<li>' + x + '</li>').join('') + '</ol>';
+  if (I.signals || I.derive) h += '<h3>怎么想到这个算法</h3>' + (I.signals ? '<p><b>题目里的信号：</b></p>' + ol(I.signals) : '') + (I.derive ? '<p><b>从手算一步步推到算法：</b></p>' + ol(I.derive) : '');
+  if (I.why) h += '<h3>为什么这个算法能解这道题</h3>' + ol(I.why);
+  if (I.not) h += '<h3>直觉做法为什么不行</h3>' + ol(I.not);
+  if (U.rules && U.rules.length) h += '<h3>容易读错的规则</h3><table class="rules">' + U.rules.map(r => '<tr><td>' + r.rule + '</td><td>' + (r.eg || '') + '</td></tr>').join('') + '</table>';
+  if (U.ask && U.ask.length) h += '<h3>开写前先问清</h3><ol>' + U.ask.map(a => '<li>' + a + '</li>').join('') + '</ol>';
+  h += '<p class="note">下面第一个动画「' + esc((D.scenes.find(s => s.kind === 'read') || {}).name || '读题') + '」不跑代码，像人一样把样例手算一遍；后面的动画才跑真实代码。</p>';
+  $('und').innerHTML = h; $('und').hidden = false;
+  $('card').innerHTML = U.card || ((U.plain || []).map(p => '<p>' + p + '</p>').join(''));
+}
+
+/* ---------- 动画 ---------- */
+let SC = 0, step = -1, timer = null;
+$('scenes').innerHTML = D.scenes.length > 1 ? D.scenes.map((s, i) => '<button data-i="' + i + '" aria-pressed="' + (i === 0) + '">' + esc(s.name) + '</button>').join('') : '';
+$('scenes').onclick = e => { const b = e.target.closest('button'); if (!b) return; stop(); SC = +b.dataset.i; step = -1; document.querySelectorAll('#scenes button').forEach(x => x.setAttribute('aria-pressed', x === b)); build(); render(); };
+function build() {
+  const sc = D.scenes[SC];
+  $('views').className = 'views' + (sc.panels.length > 1 && sc.panels.every(p => !p.wide) && sc.panels.length % 2 === 0 ? ' two-col' : '');
+  $('views').innerHTML = sc.panels.map(p => '<div class="panel' + (p.wide ? ' wide' : '') + '"><h3>' + esc(p.title) + '</h3><div class="vw" id="v_' + p.id + '"></div>' + (p.note ? '<div class="note">' + esc(p.note) + '</div>' : '') + '</div>').join('');
+  shown = null;
+}
+function render() {
+  const sc = D.scenes[SC], F = sc.frames, st = step < 0 ? sc.start || F[0] : F[step];
+  for (const p of sc.panels) { const v = st.views[p.id]; $('v_' + p.id).innerHTML = v ? R[v.type || p.type](v) : '<p class="note">（这一步没用到）</p>'; }
+  const rd = sc.kind === 'read';
+  $('code').hidden = rd; $('card').hidden = !rd; $('codeT').textContent = rd ? '题目卡（读题，不跑代码）' : '正在执行哪一行';
+  if (rd) { $('fn').textContent = '照题意手算样例'; shown = null; } else showCode(st.line);
+  $('say').innerHTML = step < 0 ? (sc.intro || '点「下一步」开始。') : st.say;
+  $('stats').innerHTML = Object.entries(st.stats || {}).map(([k, v]) => '<span>' + esc(k) + ' <b>' + esc(v) + '</b></span>').join('');
+  $('bar').style.width = ((step + 1) / F.length * 100) + '%';
+}
+const go = d => { step = Math.max(-1, Math.min(D.scenes[SC].frames.length - 1, step + d)); render(); if (step === D.scenes[SC].frames.length - 1) stop(); };
+const stop = () => { clearInterval(timer); timer = null; $('play').textContent = '自动播放'; };
+$('next').onclick = () => go(1); $('prev').onclick = () => go(-1);
+$('reset').onclick = () => { stop(); step = -1; render(); };
+$('play').onclick = () => { if (timer) return stop(); if (step === D.scenes[SC].frames.length - 1) step = -1; $('play').textContent = '暂停'; timer = setInterval(() => go(1), +$('speed').value); };
+$('speed').onchange = () => { if (timer) { stop(); $('play').click(); } };
+document.addEventListener('keydown', e => { if (e.target.closest('input,select')) return; if (e.key === 'ArrowRight') go(1); if (e.key === 'ArrowLeft') go(-1); });
+build(); render();
+window.__viz = {scenes: D.scenes.length, frames: D.scenes.map(s => s.frames.length), go, pick: i => $('scenes').querySelectorAll('button')[i]?.click()};
+
+try { mermaid.initialize({startOnLoad: false, theme: matchMedia('(prefers-color-scheme: dark)').matches || document.documentElement.dataset.theme === 'dark' ? 'dark' : 'default'}); mermaid.run({nodes: document.querySelectorAll('.mermaid')}); } catch (e) {}
+}
+</script>
+</body>
+</html>
