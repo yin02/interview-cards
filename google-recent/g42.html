@@ -258,6 +258,55 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:一个共享的index从左往右扫，碰到函数名就递归读左右两个参数再算</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def evaluate(expr: str) -&gt; int:
+    # 输入合法整数表达式 valid integer expression；返回求值结果。
+    # 每层只有一次 parse 调用，额外预留调用方已有栈帧的空间。
+    required_limit = 2 * len(expr) + 2000  # 所需递归上限 recursion limit。
+    if sys.getrecursionlimit() &lt; required_limit:
+        sys.setrecursionlimit(required_limit)
+    index = 0  # 所有递归层共享的位置 shared cursor。
+		1.先把递归上限调大，不然1000层嵌套会爆栈
+		2.index = 0，所有递归层共用这一个下标（nonlocal）
+		3.skip_spaces()：index一直往前跳，跳过所有空白
+		4.parse()：
+				先skip_spaces
+				如果当前是 &#x27;-&#x27; 或者数字：
+					read_integer读一个整数，顺便把index挪到数字后面
+					直接返回这个数
+				否则就是函数名：
+					index一直往前走，走过所有字母，切出name
+					跳空格，index += 1 吃掉 &#x27;(&#x27;
+					left_value = parse() #递归读左参数
+					跳空格，index += 1 吃掉 &#x27;,&#x27;
+					right_value = parse() #递归读右参数
+					跳空格，index += 1 吃掉 &#x27;)&#x27;
+					返回 apply_operation(name, left_value, right_value)
+		5.apply_operation里面 div 要特殊：
+				先拿绝对值做 //
+				两个数符号不一样就加负号 #向0截断，不能直接用python的 //
+		6.最外面 return parse()
+
+		例如 expr = &#x27;42&#x27;，整个输入就是一个整数。
+
+parse 一进来 skip_spaces，expr[0] = &#x27;4&#x27; 是数字，
+直接走 read_integer 那个分支，返回 42，根本不进函数名那段。
+再比如 &#x27;div(-7,2)&#x27;：左参数读到 -7，右参数 2，
+abs 之后 7 // 2 = 3，符号不同变 -3；如果直接 -7 // 2 会得到 -4，是错的。
+
+为什么能够保证 每个子调用都在外层用它之前算完，而且左右参数不会搞反？
+--递归天然是先把里面的算完再返回给外层，index只往前走不回头
+因为：
+- left_value = parse() 返回的时候，index 已经停在左参数整个括号的后面，正好是逗号。
+- 左参数先读、右参数后读，变量名写死了 left/right，sub 和 div 顺序不会颠倒。
+- index 是 nonlocal 共享的，没有切片复制子串，每个字符只看常数次。</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +367,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

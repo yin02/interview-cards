@@ -258,6 +258,58 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:从每栋楼出发BFS累加距离，用越来越小的标记只走前面所有楼都到过的空地</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def shortest_distance(grid: list[list[int]]) -&gt; int:
+    # 输入网格 grid；返回所有建筑到同一空地的最小距离和。
+    if not grid or not grid[0]:
+        return -1
+    row_count = len(grid)  # 行数 row count
+    column_count = len(grid[0])  # 列数 column count
+    working_grid = [row[:] for row in grid]  # 工作副本 working copy
+    distances = [[0] * column_count for _ in range(row_count)]  # 累计距离 distance sums
+    empty_value = 0  # 当前候选标记 current candidate marker，最终等于 -B
+    directions = ((1, 0), (-1, 0), (0, 1), (0, -1))  # 四邻方向 directions
+		1.空grid直接返回-1
+		2.复制一份working_grid（不改原来的），distances全0，empty_value = 0
+		3.遍历每个格子，只有是楼(1)的才开始BFS：
+				queue放(r, c, 0)，reached_empty = False
+				while queue：
+					popleft拿到当前格子和distance
+					四个方向看邻居：
+						出界就跳过
+						邻居不等于empty_value就跳过 #不是上一轮所有楼都到过的空地
+						把邻居标成 empty_value - 1
+						distances[邻居] += distance + 1
+						放进queue，reached_empty = True
+				如果这栋楼一个候选都没碰到：
+					直接返回-1
+				empty_value -= 1 #下一栋楼只认这一轮的标记
+		4.如果empty_value还是0，说明一栋楼都没有，返回-1
+		5.最后扫一遍，working_grid == empty_value 的格子里取最小的distances
+			返回结果，没找到就-1
+
+		例如 grid = [[1, 0, 2, 1]]。
+
+第一栋楼 (0,0) BFS：只有 (0,1) 是 0，标成 -1，distances = 1，reached_empty = True，
+empty_value 变成 -1。
+第二栋楼 (0,3)：左边 (0,2) 是障碍 2，右边出界，
+没有一个邻居等于 -1，reached_empty 还是 False，
+直接 return -1，后面的扫描根本不用做。
+
+为什么能够保证 最后留下来的格子是所有楼都能到的？
+--每栋楼只走上一栋楼刚标过的格子，然后再往下减1，标记一层一层传下去
+因为：
+- 第 k 栋楼只进 working_grid == -(k-1) 的格子，也就是前面 k-1 栋楼都到过的。
+- 走到了就标成 -k，没走到的那些永远停在更大的值，后面的楼看都不看。
+- 所以最后 == empty_value（也就是 -B）的格子，一定是 B 栋楼全都到过的，distances 里是完整的距离和。
+- 某栋楼一个候选都碰不到，说明没有公共空地了，直接 -1 提前结束。</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +370,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

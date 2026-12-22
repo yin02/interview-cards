@@ -258,6 +258,47 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:先建一个多一行一列0的前缀表，查的时候大块减上减左再加回左上</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">class NumMatrix:
+    def __init__(self, matrix: list[list[int]]) -&gt; None:
+        rows = len(matrix)  # 行数 row count
+        columns = len(matrix[0])  # 列数 column count
+        self.prefix = [[0] * (columns + 1) for _ in range(rows + 1)]  # 前缀表 prefix table
+	__init__()：
+		1.拿到rows和columns，建prefix，大小是(rows+1) x (columns+1)，第0行第0列全是0
+		2.双层遍历每个r，c：
+				prefix[r+1][c+1] = 当前值 + 上面prefix[r][c+1] + 左边prefix[r+1][c] - 左上prefix[r][c]
+				#左上那块上面和左边都算了一遍，所以要减掉一次
+	sumRegion()：
+		3.直接一行return：
+				右下大块prefix[r2+1][c2+1]
+				- 上面那条prefix[r1][c2+1]
+				- 左边那条prefix[r2+1][c1]
+				+ 左上prefix[r1][c1] #被减了两次，加回来一次
+			返回结果
+
+		例如 matrix = [[1,2,3],[4,5,6],[7,8,9]]，查 (0,1,1,2)，r1 = 0 贴着最上面。
+
+prefix 建出来是
+[[0,0,0,0],[0,1,3,6],[0,5,12,21],[0,12,27,45]]
+大块 prefix[2][3] = 21，
+上面 prefix[0][3] 就是补的那行0，
+左边 prefix[2][1] = 5，左上 prefix[0][1] 也是0，
+21 - 0 - 5 + 0 = 16，不用特判 r1 = 0 或 c1 = 0。
+
+为什么能够保证 每次查询都是 O(1) 而且边界不越界？
+--前缀表多开了一行一列0，查询永远只读四个格子
+因为：
+- prefix 下标整体往右下挪了1，r1 = 0 时读的是 prefix[0][...]，就是0行，不会变成 -1。
+- 建表的时候每个格子只用到上、左、左上三个已经算好的格子，一遍就填完。
+- sumRegion 里没有循环，就是四个数加加减减。</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +359,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

@@ -258,6 +258,40 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:只有根的孩子数等于度数，其它点都少一个父亲，所以找第一个度数&lt;=2的点</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def find_binary_root(graph: list[list[int]]) -&gt; int:
+    for node_index, neighbors in enumerate(graph):  # 节点下标 node index；邻居 neighbors
+        if len(neighbors) &lt;= 2:
+            return node_index
+    return -1
+		1.不用建图也不用BFS，graph本身就是邻接表
+		2.从小到大遍历每个node_index和它的neighbors：
+			如果len(neighbors) &lt;= 2：
+				它当根孩子最多2个，直接返回node_index（第一个就是最小下标）
+		3.全都是3个邻居才会走到最后，返回-1
+
+		例如 graph = [[1, 2, 3], [0], [0], [0]]，一个三叶的星星。
+
+node 0 有3个邻居，当根的话3个孩子，不行，跳过；
+node 1 只有1个邻居，
+触发 if len(neighbors) &lt;= 2:
+	return 1
+拎起来就是 1 -&gt; 0 -&gt; (2, 3)，0除了父亲1只剩2个孩子，合法。
+合法的树一定有叶子（度数&lt;=1），所以真实输入里return -1其实走不到。
+
+为什么能够保证 度数&lt;=2的点当根，整棵树就一定是二叉树？
+--换根只会改变根自己的孩子数，其它点永远是度数减1
+因为：
+- 非根的点有一个邻居是父亲，孩子数 = 度数 - 1 &lt;= 3 - 1 = 2，天然合法。
+- 根没有父亲，孩子数 = 度数，所以只要检查根的度数 &lt;= 2。
+- 从下标0往后扫，第一个满足的就return，就是最小下标。</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +352,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

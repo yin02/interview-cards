@@ -258,6 +258,49 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:每对相邻元素连一条边，Kahn 拓扑排序，队列里同时有两个就不唯一</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def merge(seqs: list[list[int]]):
+    adjacency, indegree = build_graph(seqs)
+    available = deque(value for value in indegree if indegree[value] == 0)
+    # 可用队列 available queue，存放当前没有前置约束的整数
+    order = []  # 合并顺序 merged order
+    unique = True  # 唯一标志 uniqueness flag
+		1.build_graph：每个数建一个点；每个序列里相邻两个连 前一个 -&gt; 后一个，用 set 去重，是新边才给后继入度 +1
+		2.入度为 0 的全放进 available，初始化 order，unique 先设 True
+		3.while available 不空：
+				如果队列里不止 1 个：
+					这一步有两种选法，unique = False
+				popleft 拿 value，append 进 order
+				遍历后继：
+					入度减 1
+					减到 0 就入队
+		4.如果 order 长度不等于点数：
+				有环，返回 (None, False)
+			否则返回 (order, unique)
+			
+		例如 [[1, 2], [2, 1]]。
+
+建图 1-&gt;2、2-&gt;1，两个点入度都是 1，available 一开始就是空的。
+while 一次都不进，order=[]，长度 0 不等于 2，触发
+if len(order) != len(indegree):
+	return None, False
+如果是 [[1, 2], [1, 2]]：第二个序列的 1-&gt;2 已经在 set 里，入度不会加两次，
+每一步队列里都只有一个，返回 ([1, 2], True)。
+
+为什么能够保证 每个原序列的先后顺序都保留？
+--只连相邻的边就够了，一路传递下去整条序列的顺序都有
+因为：
+- a 在 b 前面，中间每一对相邻都有边，拓扑序里一路往后排。
+- 一个数入度减到 0 才入队，所以它前面的数都已经在 order 里了。
+- 用 set 判重边，重复的约束不会把入度多加，不然会永远减不到 0。
+- 有环（比如两个序列顺序相反）就拿不满所有点，直接返回 None。</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +361,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

@@ -258,6 +258,60 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:三个状态CLOSED/OPEN/HALF_OPEN，每次call先看要不要拒绝，再执行任务按结果改状态</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">class CircuitBreaker:
+    def __init__(self, failure_threshold: int, recovery_timeout: int,
+                 success_threshold: int) -&gt; None:
+        self.failure_threshold = failure_threshold  # 失败阈值 failure limit
+        self.recovery_timeout = recovery_timeout  # 冷却时间 recovery delay
+        self.success_threshold = success_threshold  # 半开成功阈值 success limit
+        self._state = &#x27;CLOSED&#x27;  # 当前状态 current state
+        self.opened_at = 0  # 最近熔断时间 opening time
+        self.failure_count = 0  # 连续失败数 consecutive failures
+        self.success_count = 0  # 半开成功数 probe successes
+		__init__()：
+			1.存三个阈值，状态一开始是CLOSED
+			2.opened_at记最近一次熔断的时间，failure_count连续失败数，success_count半开时成功数
+		call(t, task)：
+			1.如果现在是OPEN：
+				冷却还没到（t - opened_at &lt; recovery_timeout）：直接返回REJECTED，task根本不跑
+				冷却到了：切成HALF_OPEN，success_count清0
+			2.用_execute_task跑task，抛异常也算失败
+			3.如果是CLOSED：
+				成功：failure_count清0（只数连续的）
+				失败：failure_count += 1
+					到了failure_threshold：变OPEN，opened_at = t，failure_count清0
+			4.不然就是HALF_OPEN：
+				失败：马上回OPEN，opened_at = t重新计时，success_count清0
+				成功：success_count += 1
+					到了success_threshold：回CLOSED，两个计数都清0
+			5.返回SUCCESS或FAILURE
+		state()：
+			1.返回_state
+
+		例如 CircuitBreaker(2, 10, 2)，调用 (1,F) (2,F) (5,S) (12,S) (13,S)。
+
+t=1 失败，failure_count=1，还是CLOSED；
+t=2 又失败，到2了，变OPEN，opened_at=2；
+t=5 时 5-2=3 &lt; 10，
+触发 if t - self.opened_at &lt; self.recovery_timeout:
+	return &#x27;REJECTED&#x27;
+t=12 时 12-2=10 不小于10，切HALF_OPEN，成功一次 success_count=1；
+t=13 再成功，到2了，回CLOSED。
+
+为什么能够保证 OPEN冷却期间下游一个请求都不会打过去？
+--REJECTED是在_execute_task之前就return的
+因为：
+- call一进来先检查OPEN，冷却没到直接return，后面执行task那行根本走不到。
+- 只有冷却到了才会改成HALF_OPEN再去执行task，等于放一个试探请求。
+- HALF_OPEN只要失败一次就回OPEN并且opened_at = t，冷却重新从现在算。</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +372,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

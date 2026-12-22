@@ -258,6 +258,51 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:跳过X，两边的L/R按顺序一一对上，L只能往左、R只能往右</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def can_transform(start: str, end: str) -&gt; bool:
+    if len(start) != len(end):
+        return False
+    length = len(start)  # 字符串长度 string length
+    start_index = 0  # 起点串扫描指针 source index
+    end_index = 0  # 目标串扫描指针 target index
+		1.长度不一样直接返回False
+		2.两个指针start_index、end_index，分别扫start和end
+		3.while 两个指针有一个还没到头：
+			start_index跳过所有X
+			end_index也跳过所有X
+			如果有一个已经到头了：
+				两个都到头才True，只有一个到头说明L/R个数对不上，False
+			拿start当前的字符character
+			如果跟end当前的字符不一样：
+				返回False（L/R的相对顺序变了，它们互相跨不过去）
+			如果是L，而且start_index &lt; end_index：
+				返回False（L要往右走，做不到）
+			如果是R，而且start_index &gt; end_index：
+				返回False（R要往左走，做不到）
+			两个指针都往后走一格
+		4.全部对上，返回True
+
+		例如 start = &quot;LX&quot;，end = &quot;XL&quot;。
+
+start_index=0 是 L，不用跳；
+end_index 跳过X走到1，也是 L，字符一样；
+但 L 而且 0 &lt; 1，意思是这个L要往右挪一格，
+触发 if character == &quot;L&quot; and start_index &lt; end_index:
+	return False。
+
+为什么能够保证 只要过了这些检查就一定能换过去？
+--L/R只能跟X换，所以它们之间的先后顺序永远不变，每个字母只能单向挪
+因为：
+- XL-&gt;LX是L往左走一格，RX-&gt;XR是R往右走一格，L和R互相不会跨过去，所以跳过X后的序列必须一模一样。
+- 第k个L在end里的位置不能比start里靠右，第k个R不能比start里靠左，这就是那两个if。
+- 两个指针每次同时+1，正好把第k个非X字母和第k个对上。</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +363,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

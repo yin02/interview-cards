@@ -258,6 +258,39 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:查询是有序的，一个价格指针只往前吃，最后吃到的那条就是当前价格</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def lookup_sorted(prices: list[tuple[int, int]], queries: list[int]) -&gt; list:
+    next_price_index = 0  # 下一条价格下标 next price index
+    current_price = None  # 当前生效价格 current effective price
+    answers = []  # 查询答案 query answers
+		1.next_price_index=0指向下一条还没吃的价格，current_price=None，answers=[]
+		2.遍历每个query_time：
+			while 还有价格并且这条价格的时间&lt;=query_time：
+				current_price更新成这条的价格
+				指针往后挪一格
+			answers.append(current_price)
+		3.返回answers
+
+		例如prices=[(2,10),(5,20),(5,25),(9,30)]，queries=[1,2,5,7,9,12]。
+
+query=1：第一条时间2&gt;1，while一次都不进，current_price还是None，答案None。
+query=2吃掉(2,10)得10；query=5连着吃掉(5,20)和(5,25)，留下25；
+7什么都不吃还是25；9吃掉(9,30)得30；12时指针已经到头，还是30。
+结果[None, 10, 25, 25, 30, 30]。
+
+为什么能够保证 指针不用往回走？
+--查询时间不减，前面已经生效的价格对后面的查询也生效
+因为：
+- queries非递减，上一个查询吃掉的价格时间也&lt;=这个查询
+- prices时间非递减，第一条没生效后面的也都没生效，while可以直接停
+- 同一时间的几条都会被一起吃掉，最后留下的就是最后一条</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +351,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

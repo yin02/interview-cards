@@ -258,6 +258,42 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:枚举分割点，左边往左扩记每种字符集合mask的个数，右边往右扩查同mask</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def count_pairs(s: str) -&gt; int:
+    length = len(s)  # 字符串长度 string length
+    total_pairs = 0  # 合法三元组总数 total valid triples
+		1.length，total_pairs=0
+		2.枚举分割点split_index（左段结尾j），从0到length-2：
+			left_counts = Counter()，left_mask = 0
+			从j往左扩start_index：
+				把这个字符的bit或进left_mask
+				left_counts[left_mask] += 1（这个字符集合对应的起点又多一个）
+			right_mask = 0
+			从j+1往右扩end_index：
+				字符bit或进right_mask
+				total_pairs += left_counts[right_mask]（左边有几个起点集合一样，就多几个三元组）
+		3.返回total_pairs
+
+		例如s=&#x27;abab&#x27;。
+
+j=0：左边{a}:1，右边b、ba、bab的集合是{b}、{a,b}、{a,b}，左边都没有，+0。
+j=1：左边b、ab得到{b}:1、{a,b}:1；右边a是{a}没有，ab是{a,b}，+1。
+j=2：左边{a}:1、{a,b}:2，但右边只有b，{b}查不到，+0。
+总共1。s=&#x27;ab&#x27;只有j=0，左{a}右{b}，返回0。
+
+为什么能够保证 只比字符集合、不管次数和顺序？
+--mask只做|=，出现一次和出现很多次都是同一位
+因为：
+- bit or是幂等的，aab和ab的mask一样
+- or跟顺序无关，ab和ba的mask一样
+- 左段从j往左、右段从j+1往右扩，两段一定紧挨着而且都不空</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +354,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

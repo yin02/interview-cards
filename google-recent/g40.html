@@ -258,6 +258,42 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:先把两个框都摆正，交集左取大右取小，和0比一下再相乘</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def iou(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -&gt; tuple[int, int, float]:
+    a_left, a_bottom, a_right, a_top = canonicalize(a)  # 框 A 边界 box A bounds
+    b_left, b_bottom, b_right, b_top = canonicalize(b)  # 框 B 边界 box B bounds
+		1.canonicalize先把每个框摆正，x取min当left取max当right，y同理，所以对角点给反了也没事
+		2.算交集的宽：min(两个right) - max(两个left)，再和0取max
+		3.交集的高同理：min(两个top) - max(两个bottom)，再和0取max
+		4.intersection = 宽 * 高
+		5.各自面积area_a，area_b = 宽 * 高
+		6.union = area_a + area_b - intersection #重叠那块只算一次
+		7.如果union &gt; 0：
+				iou_value = intersection / union
+			否则：
+				直接0.0，防止除0
+			返回 (intersection, union, iou_value)
+
+		例如 (0,0,2,2) 和 (2,2,4,4) 只碰一个角。
+
+宽 = min(2,4) - max(0,2) = 0，高也是0，
+intersection = 0，union = 4 + 4 - 0 = 8，返回 (0, 8, 0.0)。
+再比如两个都是线段 (1,0,1,2) 和 (0,1,2,1)，面积都是0，
+union = 0，走 else 分支，返回 (0, 0, 0.0)，不会除0。
+
+为什么能够保证 交集面积不会变成负数？
+--不重叠的时候右边界会比左边界小，减出来是负的，我直接和0取max
+因为：
+- overlap_width 和 overlap_height 都套了一层 max(0, ...)，分开就是0。
+- 只要有一个方向是0，乘出来 intersection 就是0，不会出现负×负=正的假交集。
+- canonicalize 先排好了 min/max，每个框自己的面积也一定 &gt;= 0。</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +354,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

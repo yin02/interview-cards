@@ -258,6 +258,54 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:1到9每张牌摸进来试一下，枚举对子，剩下的从最小牌开始拆刻子/顺子</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def waiting_tiles(hand: list[int]) -&gt; list[int]:
+    counts = _tile_counts(hand, 13)
+    if counts is None:
+        return [-1]
+    result = []  # 升序等待牌 ascending waiting tiles
+		1.先用_tile_counts把手牌变成9格的counts：
+			张数不是13、牌不在1-9、某种牌超过4张，都返回None
+		2.counts是None就直接返回[-1]
+		3.result存能胡的牌，从1到9遍历tile：
+			如果这种牌已经4张了：
+				continue，摸不到第5张
+			counts[tile-1] += 1，假装摸进来
+			调_ordinary_win(counts)：
+				枚举每一种&gt;=2张的牌当对子，减2
+				剩下的交给_split_groups去拆：
+					找最小的还有剩的牌first，没有了就True
+					first有&gt;=3张：先试刻子，减3递归，成了就True
+					first后面两张都有：再试顺子first,first+1,first+2，减1递归，成了就True
+					两个都不行就False
+				对子加回去，有一个成功就True
+			能胡就result.append(tile)
+			counts[tile-1] -= 1，撤回
+		4.result空就返回[-1]，不然返回result（本来就是升序）
+
+		例如 hand = [1]*13，13张全是1。
+
+_tile_counts 数到第5张1的时候 counts[0] &gt; 4，
+返回None，
+触发 if counts is None:
+	return [-1]。
+再比如 [1]*4 + [2]*4 + [5]*4 + [9]，
+1、2、5都已经4张了直接continue，摸其它牌都拆不完，
+result是空的，最后也是返回[-1]。
+
+为什么能够保证 拆牌不会漏掉能胡的拆法？
+--每次只看最小的那张牌，它只有两种去处，两种都试了
+因为：
+- 比first小的牌都没了，所以first要么在刻子first*3里，要么是顺子的开头first,first+1,first+2。
+- 刻子和顺子两条路都递归试过，一条失败会把counts加回去再试另一条。
+- 对子是在外面把9种都枚举一遍的，不会漏。</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +366,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

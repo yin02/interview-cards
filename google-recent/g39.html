@@ -258,6 +258,45 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:从2、3、5、7出发，每次在末尾补一位1/3/7/9，是质数才留下继续往下长</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def super_primes(n: int) -&gt; list[int]:
+    result = [number for number in (2, 3, 5, 7) if number &lt;= n]
+    next_index = 0  # 下一个待扩展位置 next queue index。
+		1.result先放一位数的质数2、3、5、7（只放&lt;=n的），result本身就当BFS队列用
+		2.next_index指着下一个要扩展的前缀
+		3.while next_index &lt; len(result)：
+			拿出prefix = result[next_index]，next_index += 1
+			遍历末尾要补的digit，只试1、3、7、9（补偶数或5肯定不是质数）：
+				candidate = prefix * 10 + digit
+				如果candidate &gt; n：
+					break，后面的digit更大，也都超了
+				_is_prime(candidate)是质数：
+					append到result，它之后也会被拿出来接着长
+		4.队列走完，返回result
+
+		例如 n = 13。
+
+result = [2, 3, 5, 7]；
+拿出2，candidate = 21 &gt; 13，
+触发 if candidate &gt; n:
+	break
+3、5、7也一样，31、51、71全都 &gt; 13，一个都没加；
+队列走完，返回 [2, 3, 5, 7]，13不在里面（删一位剩1，不是质数）。
+n = 1 的话一开始result就是空的，while一次都不跑，返回 []。
+
+为什么能够保证 不漏也不多？
+--super prime删掉最后一位还是super prime，所以每个答案都能从它的前缀长出来
+因为：
+- 一个super prime的所有前缀都是super prime，它的父亲一定早就在result里，扩展到父亲时就会试到它。
+- 只有_is_prime通过的才append，所以每个前缀都检查过质数，不会多。
+- result是一层一层按位数加的，同一层父亲从小到大、digit也从小到大，所以出来天然升序。</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +357,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

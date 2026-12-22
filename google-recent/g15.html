@@ -258,6 +258,53 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:按人数分桶，每个桶按到达顺序排，查的时候只比各桶桶头谁来得最早</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">class Waitlist:
+    def __init__(self, max_size: int = 20):
+        if max_size &lt; 1:
+            raise ValueError(&#x27;max_size must be positive&#x27;)
+        self.max_size = max_size  # 最大人数 maximum party size
+        self.buckets = [OrderedDict() for _ in range(max_size + 1)]  # 人数桶 size buckets
+        self.where = {}  # 名字到人数 name-to-size index
+        self.next_timestamp = 0  # 下次到达时间 next arrival timestamp
+		__init__()：
+			1.max_size小于1直接raise
+			2.开max_size+1个桶，每个桶是OrderedDict（name -&gt; 到达时间戳），where记name -&gt; 人数，next_timestamp从0开始
+		join()：
+			3.人数不在1..max_size就raise
+				先delete(name)把旧记录删掉（重复join = 重新排到队尾）
+				buckets[size][name] = next_timestamp，where记下人数
+				next_timestamp加1
+		delete()：
+			4.where里没有这个名字就返回False
+				从where里pop出人数，再去那个桶里del掉，返回True
+		find_first_match()：
+			5.earliest_timestamp = inf，matched_name = None
+			6.遍历人数1到min(table_size, max_size)：
+				桶不空：
+					拿桶头（OrderedDict第一个就是这个人数里最早来的）和它的时间戳
+					比earliest_timestamp还早就更新earliest和matched_name
+			7.找到了就delete掉（入座了），返回名字；没找到返回None
+
+		例如join(&#x27;Alice&#x27;, 4)、join(&#x27;Bob&#x27;, 2)、join(&#x27;Carol&#x27;, 3)。
+
+find_first_match(1)：只看桶1，是空的，matched_name还是None，不delete，直接返回None。
+find_first_match(3)：桶2头是Bob（时间1），桶3头是Carol（时间2），Bob更早，删掉Bob返回Bob。
+再比如join Alice(2)、Bob(2)、又join一次Alice(2)：Alice先被delete，再以时间戳2排到桶2队尾，find_first_match(2)返回Bob。
+
+为什么能够保证 拿到的是坐得下的人里最早来的？
+--每个桶内部本来就是按到达顺序排的，只用比桶头
+因为：
+- OrderedDict保留插入顺序，join只往桶尾加，桶头就是这个人数里最早的
+- 重复join先delete再加，拿的是新时间戳，不会插队
+- 只遍历1..table_size的桶，坐不下的桶根本不看</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +365,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

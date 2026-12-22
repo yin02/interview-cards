@@ -258,6 +258,43 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:按开始时间排，小根堆存正在开的会的结束时间，堆最大多大就要几间</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def min_rooms(intervals: list[list[int]]) -&gt; int:
+    ending_times = []  # 结束时间小根堆 min-heap of active end times
+    maximum_rooms = 0  # 最大并发数 maximum concurrency
+		1.初始化 ending_times 小根堆，存现在还在开的会什么时候结束
+		2.maximum_rooms 记最大并发
+		3.按开始时间从小到大遍历 sorted(intervals)：
+				while 堆不空而且堆顶结束时间 &lt;= 当前 start：
+					heappop，这间房空出来了
+				把当前会的 end push 进去
+				maximum_rooms 跟堆大小取 max
+			返回 maximum_rooms
+			
+		例如 [[0,10],[10,20]]。
+
+第一场 push 10，堆大小 1。
+第二场 start=10，堆顶 10 &lt;= 10，触发
+while ending_times and ending_times[0] &lt;= start:
+	heapq.heappop(ending_times)
+弹掉 10 再 push 20，堆大小还是 1，返回 1，同一间房接着用。
+如果是 [[0,30],[5,10],[15,20]]：5 那场时 30 还没结束，堆大小 2；15 那场先弹掉 10 再 push 20，还是 2，返回 2。
+空输入 for 不进，返回 0。
+
+为什么能够保证 堆的大小就是这一刻要的房间数？
+--先把结束了的弹掉，堆里剩的正好是 start 这一刻还在开的会
+因为：
+- 按开始时间排序，处理到当前会时，之前开始的会都已经 push 过了。
+- 每次先把 end &lt;= start 的都弹掉，用 &lt;= 是因为左闭右开，结束那一刻房间就能复用。
+- 剩下的都是 end &gt; start 的，跟当前会同时在开，每场占一间。
+- 并发数只会在有会开始的时候变大，所以每次 push 之后取 max 不会漏掉峰值。</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +355,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

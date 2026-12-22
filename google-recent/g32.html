@@ -258,6 +258,52 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:恰好k种 = 最多k种 - 最多k-1种，最多k种用滑动窗口数</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def count_k_distinct(nums: list[int], k: int) -&gt; int:
+    return count_at_most_k(nums, k) - count_at_most_k(nums, k - 1)
+def count_at_most_k(nums: list[int], k: int) -&gt; int:
+    if k &lt;= 0:
+        return 0
+    frequencies = {}  # 窗口频次 window frequencies
+    left = 0  # 最早合法左端 earliest valid left endpoint
+    total = 0  # 累计数量 total count
+		count_k_distinct()：
+			1.直接返回 count_at_most_k(k) - count_at_most_k(k-1)
+		count_at_most_k()：
+			1.k &lt;= 0 就返回0，最多0种的非空子数组不存在
+			2.frequencies记窗口里每个数出现几次，left是窗口左端，total累计答案
+			3.right从左往右遍历每个value：
+				frequencies[value] += 1，放进窗口
+				当窗口里种类 len(frequencies) &gt; k：
+					把nums[left]的次数减1
+					减到0就从dict里del掉
+					left += 1
+				现在[left, right]合法，以right结尾的合法子数组有 right-left+1 个，加到total
+			4.返回total
+
+		例如 nums = [2, 2, 2]，k = 1。
+
+count_at_most_k(nums, 1)：窗口一直只有一种，
+right=0,1,2 分别加 1,2,3，total=6；
+count_at_most_k(nums, 0)：
+触发 if k &lt;= 0:
+	return 0
+所以答案 6 - 0 = 6，所有子数组都恰好一种。
+
+为什么能够保证 right-left+1 数的都是合法的、也没漏？
+--left是以right结尾时最靠左的合法起点，往右的起点种类只会更少
+因为：
+- while只在种类&gt;k时才挪left，所以挪完后left是最小的合法左端。
+- 子数组越短种类越少，[left..right]合法，那left到right之间任何起点都合法。
+- right往右走left只会往右不会回头，所以每个right的个数都是对的。
+- 恰好k种的子数组，在最多k种里被数到、在最多k-1种里没被数到，一减正好剩下。</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +364,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

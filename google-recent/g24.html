@@ -258,6 +258,41 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:分数大根堆，刚发的广告先扣在堆外，下次pop完再放回去</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">class AdService:
+    def __init__(self):
+        self.heap = []  # 广告堆 ad heap
+        self.previous = None  # 暂扣广告 withheld previous ad
+        self.next_id = 0  # 插入序号 insertion ID
+		InsertAd()：
+			1.push (-score, next_id, content)进小根堆，负分让分高的先出，next_id让同分按插入顺序
+				next_id加1
+		GetAd()：
+			2.堆空就返回None
+			3.pop堆顶，就是这次要发的
+			4.previous（上次发的）不是None，就把它push回堆里
+			5.previous = (negative_score + 1, ad_id, content)，分数减一（存的是负数所以+1），先扣在堆外
+			6.返回content
+
+		例如只插了A(5)，连着GetAd两次。
+
+第一次：pop出A，previous是None不用放回，A变成(-4, 0, &#x27;A&#x27;)扣在previous，返回A。
+第二次：A还在previous里，堆是空的，第2步直接返回None；previous不动，A也没放回去。
+有A(5)、B(3)时连调四次就是A、B、A、B。
+
+为什么能够保证 不会连着发同一个广告？
+--刚发的那个扣在堆外，下一次先pop再放回
+因为：
+- 先pop本次再push上次，顺序不能反
+- 本次发的那个在previous里，下一次GetAd的时候根本不在堆里
+- 返回None那次不碰previous，限制不会被解除</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +353,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

@@ -258,6 +258,44 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:依赖建成 先修-&gt;后修 的图，Kahn 每次拿入度为 0 的课，拿不满 n 门就有环</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def find_order(n: int, prereq: list[list[int]]) -&gt; list[int]:
+    graph, indegree = build_graph(n, prereq)
+    available = deque(course for course in range(n) if indegree[course] == 0)
+    # 可修课程队列 available courses queue
+    order = []  # 已完成顺序 completed order
+		1.build_graph：[course, prerequisite] 建 prerequisite -&gt; course 的边，course 的入度 +1
+		2.入度为 0 的课全放进 available 队列，初始化 order
+		3.while available 不空：
+				popleft 拿一门 course，append 进 order
+				遍历它的后继 next_course：
+					入度减 1
+					如果减到 0：
+						先修都修完了，放进队列
+		4.order 长度等于 n 就返回 order
+			不等于就是有环，返回 []
+			
+		例如 n=3，prereq=[[1,0],[2,1],[1,2]]（1 和 2 互相是先修）。
+
+入度：0 是 0，1 是 2，2 是 1，队列里只有 0。
+弹出 0，order=[0]，1 的入度从 2 减成 1，不是 0，不入队。
+队列空了 while 结束，order 只有 1 门，触发
+return order if len(order) == n else []
+返回 []。
+
+为什么能够保证 返回的顺序里每条依赖都满足？
+--一门课只有入度减到 0（先修全修完了）才会进队列
+因为：
+- 入度 = 还没修完的先修数，每修完一门先修就减 1。
+- 只有减到 0 才 append 进 available，所以它进 order 之前所有先修都已经在 order 里了。
+- 环上的课入度永远减不到 0，进不了 order，所以 len(order) == n 就能判出有没有环。</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +356,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

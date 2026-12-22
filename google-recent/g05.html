@@ -258,6 +258,50 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:字典记每个拍卖的当前价，堆只管压，查的时候再把过期的堆顶弹掉</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">class Auction:
+    &quot;&quot;&quot;小根堆 min-heap 配合当前价格表 current prices。&quot;&quot;&quot;
+
+    def __init__(self):
+        self.heap = []  # 历史出价堆 historical bids，条目为 (price, aid)
+        self.alive = {}  # 当前有效价格 current price，aid -&gt; price
+		1.__init__()：
+				heap 存所有历史 (price, aid)，alive 存每个 aid 现在的价
+		2.bid()：
+				alive[aid] 直接覆盖成新价
+				(price, aid) 压进堆，旧的那条不管它
+		3.lowest()：
+				while 堆不空：
+					看堆顶的 price, aid（只看不弹）
+					如果 aid 还活着而且 alive[aid] == price：
+						是有效的，返回 (price, aid)
+					否则是过期的，heappop 扔掉
+				堆弹空了返回 None
+		4.remove()：
+				只 alive.pop(aid, None)，堆里不动，留给 lowest 去清
+			
+		例如 bid(2, 8)，bid(1, 8)，堆里有 (8,1)、(8,2)，lowest() 返回 (8, 1)，同价 aid 小的在堆顶。
+
+再 bid(1, 10)：alive[1]=10，堆里多一条 (10,1)，但 (8,1) 还在堆顶。
+lowest() 看到 (8,1)，alive[1] 是 10 不等于 8，过期了，触发
+heapq.heappop(self.heap)
+弹掉之后堆顶 (8,2) 是有效的，返回 (8, 2)。
+remove(2) 之后再 lowest()：(8,2) 的 aid 不在 alive 里，弹掉，返回 (10, 1)。
+再 remove(1)，lowest() 把 (10,1) 也弹掉，堆空了，返回 None。
+
+为什么能够保证 lowest 拿到的一定是当前有效的最低价？
+--堆顶只要跟字典对不上就扔，对得上才返回
+因为：
+- alive 永远是每个 aid 的最新价，bid 覆盖、remove 删除都只改它。
+- 每个有效价在堆里一定有一条，堆顶又是所有条目里最小的，比它小的都已经确认过期弹掉了。
+- 弹掉的条目以后就算同价再 bid，也会重新 push 一条，不怕删多了。</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +362,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

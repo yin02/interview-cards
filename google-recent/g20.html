@@ -258,6 +258,39 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:宽升序、同宽高降序排好，再对高度做LIS（tails+二分）</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def max_envelopes(envelopes: list[list[int]]) -&gt; int:
+    envelopes.sort(key=lambda envelope: (envelope[0], -envelope[1]))
+    tails = []  # 最小结尾高度 minimum tail heights
+		1.排序：宽升序，同宽的高降序
+		2.tails[i]存长度i+1的递增链里最小的结尾高度
+		3.遍历每个信封(width, height)，只看height：
+			红蓝二分，left=-1，right=len(tails)
+				tails[mid] &lt; height就是蓝区，left=mid；不然right=mid
+			right就是第一个&gt;=height的位置
+			right==len(tails)说明比所有结尾都高，append，链变长
+			不然tails[right] = height，同样长度换个更小的结尾
+		4.返回len(tails)
+
+		例如[[6,4],[6,7]]，宽一样，谁也套不进谁。
+
+排完是[6,7]、[6,4]：7进来tails=[7]；4进来二分right=0，替换成tails=[4]，返回1。
+要是同宽按高升序排成4、7，就会append成[4,7]，错答2。
+正常样例[[5,4],[6,4],[6,7],[2,3]]返回3。
+
+为什么能够保证 同宽的信封不会被当成能套？
+--同宽的高是降序进来的，后面的高不会比前面的大，接不上
+因为：
+- 二分找的是&gt;=height，相等也是替换不是append，tails严格递增
+- 同宽一组里后来的高度更小或相等，只会替换不会接在同宽的后面
+- 宽不同时前面的宽一定更小，高再严格递增就真的能套</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +351,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

@@ -258,6 +258,58 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:三色 DFS，遇到 %KEY% 就递归展开 KEY，撞到正在展开的就是环</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def expand_all(vars: dict[str, str]) -&gt; dict[str, str]:
+    states = {}  # 访问状态 visit states：0 未访问，1 正在访问，2 已完成
+    expanded_values = {}  # 展开缓存 expanded cache：变量名 -&gt; 最终字符串
+		1.初始化 states（0 没访问、1 正在展开、2 已完成）和缓存 expanded_values
+		2.expand_variable(name)：
+				name 不在 vars 里，raise KeyError
+				拿到它现在的颜色 state
+				如果是 1：
+					说明绕回来了，有环，raise ValueError
+				如果是 2：
+					直接返回缓存
+				标成 1，展开它的原始值存进缓存，再标成 2
+				返回缓存
+		3.expand_value(raw_value)：
+				pieces 存输出片段，position 从 0 开始扫
+				while 没扫完：
+					不是 %：
+						一直往后走到下一个 %，普通文本整段 append
+					是 %%：
+						append 一个字面量 %，position += 2
+					否则就是 %KEY% 开头：
+						往后 find 闭合的 %，找不到就 raise ValueError
+						中间的 KEY 递归 expand_variable，结果 append
+						position 跳到闭合 % 后面
+				join 起来返回
+		4.遍历所有变量名，每个都 expand_variable 一次
+			返回 {变量名: 缓存值}
+			
+		例如 {&quot;A&quot;: &quot;%B%&quot;, &quot;B&quot;: &quot;%A%&quot;}。
+
+expand_variable(A)：A 标 1，扫 &quot;%B%&quot; 找到 B，递归 expand_variable(B)。
+B 标 1，扫 &quot;%A%&quot; 找到 A，递归 expand_variable(A)。
+这时 A 还是 1（还在展开中），触发
+if state == 1:
+	raise ValueError(f&quot;Variable dependency cycle: {variable_name}&quot;)
+抛出 &quot;Variable dependency cycle: A&quot;。
+
+为什么能够保证 有环一定抓得到，没环每个变量只展开一次？
+--颜色 1 只在当前递归链上，再撞到 1 一定是绕回来了
+因为：
+- 进 expand_value 之前标 1，展开完才标 2，所以是 1 的变量都在当前这条递归链上。
+- 依赖又回到链上的变量，只能是环，直接 raise。
+- 标 2 的直接拿缓存，共享依赖（比如 A 里两次 %B%）不会重复展开。
+- 拼出来的结果直接 append 不再解析，展开出来的 % 不会被当成新的变量。</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +370,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

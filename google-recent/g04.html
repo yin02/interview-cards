@@ -258,6 +258,49 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:先把最小的数字填进最大最长的的row</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def rearrange(grid: list[list[int]]) -&gt; list[list[int]]:
+    counts = Counter(number for row in grid for number in row)  # 号码计数 number counts
+    result = [[] for row in grid]  # 重排结果 rearranged rows
+    row_heap = [(-len(row), row_index) for row_index, row in enumerate(grid) if row]
+    # 行堆 row heap：负容量 negative capacity，让最大容量最先弹出。
+    heapq.heapify(row_heap)
+		1.初始化Counter dict 统计 每个号码的和出现的频率
+		2.初始化结果list， 对于每个row建立初始化，rowheap，用tuple（-len(row),rowindex）#对于row来说
+		3.从小到大遍历有的数字：
+				暂存当前的pendingrow
+				遍历对于当前数字从出现的次数，要填进多少行
+					如果没有row heap：
+						就直接返回grid
+					拿到，当前最大的row的长度和index
+					结果的index，append（当前的数字）
+					当前row的长度缩小1（+1因为是负数）
+					如果 小于0就代表还有空间可以：
+						我们放进pendingrow里面
+				对于	每一个row entry在这个pending row里面
+					我们重新放进heap里面，这样保证当前的数字出现数字不会放进去同样的row
+			返回结果
+			
+		例如数字 7 出现了 100 次，但是只有 4 行。
+
+那么前 4 次 heappop 都能正常执行，
+第 5 次时 heap 已经为空，就会触发 
+if not row_heap: 
+	return grid。
+	
+为什么能够保证 Uniqueness？ 
+--加进去每个row就一次， 我loop里面只pop没有append
+因为在当前数字的整个内层循环中：
+- Heap 只执行删除，不执行插入。
+- 每个 row_index 在 heap 中最多出现一次。
+- 已经取出的 row_index 不可能再次被取出。</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +361,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

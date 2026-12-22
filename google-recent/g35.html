@@ -258,6 +258,50 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:先预处理每行每列每个字母最后出现在哪，然后从左上BFS看能不能到右下</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def can_reach(grid: list[str]) -&gt; bool:
+    row_count = len(grid)  # 行数 row count
+    column_count = len(grid[0])  # 列数 column count
+    row_last, column_last = build_graph(grid)  # 隐式邻接表 implicit adjacency tables
+    visited = [bytearray(column_count) for _ in range(row_count)]  # 访问表 visited cells
+    queue = deque([(0, 0)])  # BFS 队列 BFS queue
+    visited[0][0] = 1
+		1.拿到行数列数
+		2.build_graph预处理两张表：
+			row_last[r][字母] = 这一行里这个字母最后出现的列
+			column_last[c][字母] = 这一列里这个字母最后出现的行
+			从左上到右下扫一遍，后面的直接覆盖前面的，就是最后一个
+		3.visited全0，queue放(0,0)，起点标记访问过
+		4.while queue：
+			popleft拿到(r, c)
+			如果是右下角：直接返回True
+			拿当前格子的字母编号letter_index
+			两个候选：同行最后一个 (r, row_last[r][letter_index])，同列最后一个 (column_last[c][letter_index], c)
+				没访问过就标记visited，放进queue
+				（如果最后一个就是自己，自己早就visited了，自动跳过）
+		5.队列空了还没到右下，返回False
+
+		例如 grid = [&quot;ab&quot;, &quot;ba&quot;]。
+
+起点(0,0)是a，第0行最后一个a是(0,0)自己，第0列最后一个a也是(0,0)自己；
+两个候选都已经visited，什么都没放进去；
+queue空了，
+触发 return False。
+1x1 的 [&quot;a&quot;] 一pop出来就是右下角，直接True。
+
+为什么能够保证 每个格子只用看两个邻居、BFS也不会死循环？
+--题目规定只能跳到同行或同列「最后一个」同字母，所以一格最多两条出边
+因为：
+- row_last和column_last提前算好，找这两条边不用再扫整行整列。
+- 每个格子放进queue之前就标了visited，一个格子最多进队一次，绕圈也不会重复。
+- 能到的格子BFS一定都会扩展到，所以右下角没出过队就是真的到不了。</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +362,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

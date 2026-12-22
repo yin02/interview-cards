@@ -258,6 +258,50 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:逐格扫，碰到没访问过的 1 就岛数 +1，再 DFS 把整块淹成 2</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def num_islands(grid: list[list[str]]) -&gt; int:
+    &quot;&quot;&quot;统计四连通岛屿；原地将已访问陆地标成 &#x27;2&#x27;。&quot;&quot;&quot;
+    if not grid or not grid[0]:
+        return 0
+
+    row_count = len(grid)  # 行数 row count
+    column_count = len(grid[0])  # 列数 column count
+    directions = ((1, 0), (-1, 0), (0, 1), (0, -1))  # 四方向 offsets
+    island_count = 0  # 岛屿数 island count
+		1.空网格或者空行直接返回 0
+		2.初始化行数、列数、四个方向、island_count
+		3.flood_fill(r, c)：
+				先把当前格改成 &#x27;2&#x27;
+				遍历四个方向：
+					邻居没出界而且是 &#x27;1&#x27;：
+						递归 flood_fill
+		4.双层循环扫每个格子：
+				如果是 &#x27;1&#x27;：
+					island_count += 1
+					flood_fill 把整个岛淹掉
+			返回 island_count
+			
+		例如 [[&#x27;1&#x27;,&#x27;0&#x27;],[&#x27;0&#x27;,&#x27;1&#x27;]]，两个 1 只是对角接触。
+
+扫到 (0,0) 是 1，岛数 1，flood_fill 看上下左右，右边 (0,1) 和下面 (1,0) 都是 0，不递归。
+扫到 (1,1) 还是 &#x27;1&#x27;（没被淹到），岛数 2，返回 2。
+输入 [] 的话直接触发
+if not grid or not grid[0]:
+	return 0
+
+为什么能够保证 每个岛只被数一次？
+--数完就把整块淹成 2，后面再扫到就不是 1 了
+因为：
+- 只有 grid[r][c] == &#x27;1&#x27; 才 +1，&#x27;2&#x27; 和 &#x27;0&#x27; 都跳过。
+- flood_fill 一进来先改 &#x27;2&#x27; 再看邻居，同一格不会被递归两次。
+- 只走上下左右四个方向，对角线不算连着，所以斜着挨的是两个岛。</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +362,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

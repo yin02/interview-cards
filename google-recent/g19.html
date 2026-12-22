@@ -258,6 +258,35 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:ttl=1就是要完全图，总边数减去去重后的已有边数</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def min_new_ttl1(n: int, links: list[list[int]]) -&gt; int:
+    existing_edges = set()  # 不同有效无向边 unique valid undirected edges
+		1.existing_edges这个set存不同的无向边
+		2.遍历links每条(first_machine, second_machine)：
+			两端一样（自环）就continue
+			小的放前面大的放后面，(smaller, larger)加进set，[0,1]和[1,0]就是同一个key
+		3.ttl=1要求任意两台直连，完全图边数n*(n-1)//2
+		4.返回 完全图边数 - len(existing_edges)
+
+		例如n=4，links=[[0,1],[1,0],[1,2],[2,2]]。
+
+[2,2]是自环直接continue；[1,0]变成(0,1)，跟第一条撞了，set里还是一条。
+existing_edges={(0,1),(1,2)}，2条；完全图4*3//2=6条，返回6-2=4。
+n=1时完全图0条边，直接返回0。
+
+为什么能够保证 已有的边不会被重复扣？
+--方向统一成(小,大)，再用set去重
+因为：
+- 正反两个方向存成同一个tuple
+- set天然去重，重复给的边只算一次
+- 自环在完全图里不算边，continue掉不会多扣</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +347,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

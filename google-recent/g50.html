@@ -258,6 +258,42 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:按结束时间排好，每个工作选或不选，选的话二分找前面最后一个不冲突的接上</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def job_scheduling(start_time: list[int], end_time: list[int], profit: list[int]) -&gt; int:
+    jobs = _sorted_jobs(start_time, end_time, profit)
+    ends = [job[0] for job in jobs]  # 有序结束时间 sorted end times。
+    dp = [0] * (len(jobs) + 1)  # 前缀最优值 prefix optimum。
+		1._sorted_jobs把三个list zip起来，变成(end, start, reward, index)按end排序（是副本，不改输入）
+		2.ends单独拎出来给二分用，dp[i] = 前i个工作能拿到的最多钱，dp[0] = 0
+		3.遍历每个i（从1开始）和这个工作的end, start, reward：
+				compatible_count = _compatible_count(ends, start, i - 1)
+					#在前i-1个里二分，left = -1，right = i-1
+					#ends[mid] &lt;= start 就是蓝区 left = mid，否则 right = mid
+					#返回 left + 1，就是前面有几个工作能和它接上
+				dp[i] = max(不选：dp[i-1]，选：reward + dp[compatible_count])
+			返回dp[-1]
+
+		例如 start = [1,2,3,3]，end = [3,4,5,6]，profit = [50,10,40,70]。
+
+按end排完还是这个顺序，ends = [3,4,5,6]。
+i = 1：前面没工作，compatible = 0，dp[1] = 50。
+i = 2：start = 2，ends[0] = 3 &gt; 2 冲突，compatible = 0，选它只有10，不选是50，dp[2] = 50（走不选那条）。
+i = 3：start = 3，ends[0] = 3 &lt;= 3 端点相接可以接，compatible = 1，dp[3] = max(50, 40 + 50) = 90。
+i = 4：start = 3，compatible 还是 1，dp[4] = max(90, 70 + 50) = 120，返回 120。
+
+为什么能够保证 接上 dp[compatible_count] 就是选它之后最好的？
+--dp是前缀最优而且只增不减，最后一个能接上的位置之前的最优值已经包含了所有更早的选择
+因为：
+- 按 end 排序之后，能和当前工作接上的一定是前面连续的一段前缀，ends 是有序的才能二分。
+- 二分条件是 ends[mid] &lt;= start，相接也算兼容，等于 bisect_right。
+- dp[i] 每次都和 dp[i-1] 取 max，所以 dp 单调不减，取兼容前缀的最后一格就够了。</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +354,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

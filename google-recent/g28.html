@@ -258,6 +258,52 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:分数一遍扫三档计数；读书按顺序每晚能读整章就一直读</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def exam_buckets(scores: list[int]) -&gt; list[int]:
+    counts = [0, 0, 0]  # 档位计数 bucket counts，顺序为低、中、高
+def evenings(chapter: list[int], evening: list[int]) -&gt; int:
+    if not chapter:
+        return 0
+    chapter_index = 0  # 下一章下标 next chapter index
+		exam_buckets()：
+			1.初始化counts三个格子，低/中/高
+			2.遍历每个score：
+				小于50就低档+1
+				小于等于80就中档+1（50和80都算中档）
+				不然就高档+1
+			3.返回counts
+		evenings()：
+			1.没有章节就直接返回0
+			2.chapter_index指着下一章要读的
+			3.遍历每个晚上，evening_count从1开始数，capacity是今晚能读多久：
+				remaining_time = capacity
+				当还有章节、而且下一章整章塞得进剩下的时间：
+					remaining_time减掉这章
+					chapter_index往后走一格
+				如果chapter_index走到头了：
+					就返回evening_count
+			4.晚上都用完了还没读完，返回-1
+
+		例如 chapter = [3, 2]，evening = [2, 3]。
+
+第1晚 capacity=2，第一章要3塞不进，一章都没读；
+第2晚 capacity=3，读掉第一章，剩0，第二章要2塞不进；
+chapter_index=1 不等于 2，晚上用完了，
+跳出for，return -1。
+
+为什么能够保证 晚数最少？
+--每晚都按顺序读到塞不下为止，读多了永远不亏
+因为：
+- 章节必须按顺序读、不能拆，所以今晚能读哪几章只取决于从chapter_index开始往后塞。
+- 今晚多读一章，明天的起点只会更靠后，不会让后面更难。
+- 一读完就马上return evening_count，不会多算一晚。</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +364,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

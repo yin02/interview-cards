@@ -99,7 +99,7 @@ td code{font-size:13px;background:var(--card);padding:1px 6px;border-radius:6px}
 <div class="wrap">
 <h1>第 1 题 · 文件系统里最大的 k 个文件</h1>
 <p>骨架一句话：<b>遍历所有文件 + 一个只有 k 个座位的最小堆</b>。堆顶坐的是前 k 名里最差的那个，它就是守门员：新文件比它好才能进来，比它差直接走人。下面这段动画跑的是 Codex 写的真实代码，每一步都是执行时记录下来的。</p>
-<nav class="scroll"><a href="#stage">看动画</a><a href="#why">为什么是最小堆</a><a href="#ops">每个操作花多少</a><a href="#cmp">三种解法对比</a><a href="#uml">UML</a><a href="#code">完整代码</a></nav>
+<nav class="scroll"><a href="#stage">看动画</a><a href="#why">为什么是最小堆</a><a href="#ops">每个操作花多少</a><a href="#cmp">三种解法对比</a><a href="#uml">UML</a><a href="#draft">代码简化思路草稿</a><a href="#code">完整代码</a></nav>
 
 <div class="stage" id="stage">
   <div class="panel">
@@ -256,6 +256,53 @@ td code{font-size:13px;background:var(--card);padding:1px 6px;border-radius:6px}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:BFS 走完所有文件，只留一个大小为 k 的最小堆，堆顶当守门员</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def top_k_files(fs: FS, root: str, k: int) -&gt; list:
+    if k &lt;= 0:
+        return []
+    pending_paths = deque([root])  # BFS 队列 BFS queue，存待访问路径。
+    best_files = []  # 最小堆 min-heap，最多存 k 个 Candidate。
+		1.k&lt;=0 直接返回空list
+		2.初始化 BFS 队列 pending_paths 放 root，初始化 best_files 最小堆（Candidate 的 __lt__ 定义谁更差：size 小更差，同 size 时 path 大更差）
+		3.while 队列不空：
+				popleft 拿到 current_path
+				try get_size：
+					如果抛 IsADirectoryError 就是文件夹：
+						把 list_dir 的子项全 extend 进队列，continue
+				是文件就包成 candidate
+				如果堆还没满 k 个：
+					直接 heappush
+				否则如果守门员 best_files[0] &lt; candidate（新的更好）：
+					heappushpop，把守门员换掉
+				都不是就直接丢
+		4.堆里剩的 k 个按 (-size, path) 排序
+			返回 (path, size) 的list
+			
+		例如 /a/x.txt=100，/b.txt=50，/a/b/y.txt=70，k=2。
+
+BFS 顺序：/ 展开成 /a、/b.txt；/a 展开成 /a/x.txt、/a/b。
+/b.txt=50 进堆，/a/x.txt=100 进堆，堆满了，守门员是 50。
+/a/b 是文件夹，展开出 /a/b/y.txt。
+y.txt=70 比守门员 50 好，触发
+elif best_files[0] &lt; candidate:
+	heapq.heappushpop(best_files, candidate)
+50 被挤掉，最后排序返回 [(&#x27;/a/x.txt&#x27;, 100), (&#x27;/a/b/y.txt&#x27;, 70)]。
+k=0 的话第一行就 return []。
+
+为什么能够保证 堆里最后剩的就是前 k 名？
+--守门员是前 k 名里最差的，比它还差的肯定进不了前 k
+因为每处理完一个文件：
+- 堆里永远是「目前看过的文件」里的前 k 名，最多 k 个。
+- 新文件只跟堆顶比，比堆顶好才 pushpop，踢掉的是最差的那个。
+- 被丢掉的文件当时已经有 k 个比它好，后面只会更多，不可能再回到前 k。
+- 同 size 靠 path 打破平局，排名是唯一的。</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>

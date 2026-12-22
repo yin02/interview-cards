@@ -258,6 +258,39 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:每个预订只在开头加、结尾后一格减，最后从左往右累加一遍就是每个航班</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def flight_bookings(bookings: list[list[int]], n: int) -&gt; list[int]:
+    diff = [0] * (n + 1)  # 差分数组 difference array，末格是哨兵
+		1.diff开n+1格，多的最后一格当哨兵
+		2.遍历每个booking (first, last, seats)：
+				diff[first - 1] += seats #航班是1开始的，下标要减1，从这里开始多了seats
+				diff[last] -= seats #last后面那一格开始就不算了
+		3.answer = []，current_seats = 0
+		4.遍历0到n-1每个航班：
+				current_seats += diff[flight_index]
+				append进answer
+			返回answer
+
+		例如 bookings = [[1,2,10], [2,3,20], [2,5,25]]，n = 5。
+
+diff 填完是 [10, 45, -10, -20, 0, -25]，
+[2,5,25] 的 last = 5 = n，减到了 diff[5] 那个哨兵格上，不会越界，
+而且第二个 for 只走到下标 4，哨兵根本不会被加进去。
+累加：10，55，45，25，25，返回 [10, 55, 45, 25, 25]。
+
+为什么能够保证 每个航班加到的正好是覆盖它的那些预订？
+--一个预订在开头+seats、结尾后面-seats，前缀和走过区间内都带着它，走出区间就抵消了
+因为：
+- 下标 i 的前缀和 = 所有 first-1 &lt;= i 的 +seats，再减掉所有 last &lt;= i 的 -seats。
+- 也就是只剩下 first-1 &lt;= i &lt; last 的那些预订，正好是闭区间 [first, last] 覆盖的。
+- 多开的 diff[n] 让 last = n 也能直接写，不用特判。</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +351,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

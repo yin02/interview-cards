@@ -258,6 +258,42 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:权重做前缀和，随机1到total，二分找第一个&gt;=target的下标</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">class Solution:
+    def __init__(self, w: list[int]):
+        self.prefix_sums = []  # 前缀和 prefix sums，各下标累计权重
+        self.total = 0  # 总权重 total weight
+        for weight in w:  # 当前权重 current weight
+            self.total += weight
+            self.prefix_sums.append(self.total)
+		__init__()：
+			1.一边累加total，一边把前缀和append进prefix_sums，[1,3]变成[1,4]
+		pickIndex()：
+			2.target = randint(1, total)，两头都包含
+			3.红蓝二分，left=-1，right=len(prefix_sums)：
+				prefix_sums[mid] &lt; target是蓝区，left=mid
+				不然是红区，right=mid
+			4.返回right，就是第一个前缀和&gt;=target的下标
+
+		例如w=[1,3]，prefix_sums=[1,4]，total=4。
+
+target=1：第一个&gt;=1的是下标0，返回0；
+target=2、3、4：第一个&gt;=它的都是4，返回1。
+所以0占1/4，1占3/4。w=[5]时prefix_sums=[5]，target不管是1..5几都返回0。
+
+为什么能够保证 抽中概率正比于权重？
+--每个下标在1..total里正好管自己权重那么多个整数
+因为：
+- 下标i管的是(prefix[i-1], prefix[i]]这一段，长度就是w[i]
+- randint两头都包含，1..total每个整数概率一样
+- 找第一个&gt;=target，正好落在target所在的那段</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +354,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

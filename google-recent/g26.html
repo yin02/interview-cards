@@ -258,6 +258,43 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:每件重量都是1，按单价从大到小排，能拿多少拿多少</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def best_sort(items: list[tuple[int, int]], W: int) -&gt; int:
+    capacity_limit = W  # 容量上限 capacity limit，W 是合同要求的唯一单字母参数
+    # 按价格降序的物品 sorted items，每项是（价值 value，数量 count）。
+    ordered_items = sorted(items, key=lambda item: item[0], reverse=True)
+    remaining = capacity_limit  # 剩余容量 remaining capacity
+    answer = 0  # 已拿物品总价值 total value
+		1.capacity_limit就是W
+		2.按单价value从大到小排序
+		3.remaining = 剩余容量，answer = 0
+		4.遍历排好的每种(value, count)：
+			remaining已经是0就break
+			take = min(count, remaining)，能拿多少拿多少
+			answer += value * take
+			remaining -= take
+		5.返回answer
+
+		例如items=[(5,2),(3,4)]，W=3。
+
+先拿5：take=min(2,3)=2，answer=10，remaining=1；
+再拿3：take=min(4,1)=1，answer=13，remaining=0，返回13。
+W=0时第一种进来remaining就是0，直接break，返回0；
+W=100时两种全拿完循环自然结束，5*2+3*4=22。
+
+为什么能够保证 先拿贵的就是最优？
+--每件都只占一个位置，贵的换便宜的只会更多
+因为：
+- 每件重量一样，容量其实就是件数
+- 如果拿了便宜的却剩下贵的没拿，换一下总价值变大
+- 所以按单价降序拿满，就是最优</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +355,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

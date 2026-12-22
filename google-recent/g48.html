@@ -258,6 +258,59 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:枚举几个独住的人拿最小的k套，剩下的用最大的几套凑组，单人间越少越好</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def _best_plan(apartments, people, single_only=False):
+    ordered = sorted(apartments, key=lambda apartment: apartment[1])  # 容量升序 apartments
+    wanted_count = sum(bool(person[1]) for person in people)  # 合住人数 wanted count
+    private_count = len(people) - wanted_count  # 偏好独住人数 private count
+    private_limit = min(private_count, len(ordered))  # 指定独住人数上限 limit
+    if single_only:
+        private_limit = min(private_count, sum(capacity == 1 for _, capacity in ordered))
+    best_score = -1  # 最优得分 best score
+    best_plan = None  # 最优构造参数 best plan
+		1.公寓按容量从小到大排，数一下想合住的wanted_count和想独住的private_count
+		2.private_limit = 最多能让几个独住的人保证一人一套
+		3.枚举private_singles = k（0到private_limit）：
+				独住的k个人拿最小的k套，剩下的公寓reversed变成从大到小 remaining
+				remaining里容量 &gt;= 2 的做前缀和 group_prefix #只有这些能当组
+				remaining_count = 剩下的人数，filler_count = 剩下还没安排的独住的人（可以拿来凑数）
+				4.枚举singleton_count = S（剩下的人里一人住一套的个数），从小到大：
+						grouped_count = 剩下的人 - S，这些人要凑成每组 &gt;= 2 的组
+						如果grouped_count == 0：
+							group_count = 0
+						否则：
+							二分在group_prefix里找第一个 &gt;= grouped_count 的下标t #最大的t套刚好装得下
+							如果找不到 或者 2t &gt; grouped_count（人不够每组两个）：
+								continue，S再加1试
+						如果 t + S &gt; 剩下的公寓数：
+							continue
+						score = k + wanted_count - max(0, S - filler_count) #单间先给凑数的独住者，不够才委屈想合住的
+						比best_score大就更新best_plan = (ordered, k, S, t)
+						break #S最小的那个就是这一档最好的，不用再往大试
+			返回(best_score, best_plan)
+
+		例如 apartments = [(1,1), (2,1)]，people = [A想合住, B想合住]。
+
+k 只能是 0（没人想独住），remaining 两套都是容量1，group_prefix = [0]，没有能当组的。
+S = 0：grouped_count = 2，二分出来 right = len(group_prefix) = 1，找不到，continue；
+S = 1：grouped_count = 1，一样找不到，continue；
+S = 2：grouped_count = 0，t = 0，t + S = 2 &lt;= 2 可以，
+score = 0 + 2 - max(0, 2 - 0) = 0，返回 (0, (..., 0, 2, 0))，两个人只能各住一间，都不开心。
+
+为什么能够保证 每一档只要最小的那个 S 就够了？
+--单人间每多一个，最多多一个想合住的人被迫独住，分数只会掉不会涨
+因为：
+- score 里只有 - max(0, S - filler_count) 跟 S 有关，S 越大扣得越多或一样。
+- 第一个能放下的 S 就 break，后面更大的 S 不可能更好。
+- t 取的是前缀和第一个 &gt;= grouped_count 的位置，用最大的几套当组，组数最少，最容易满足 2t &lt;= 人数。
+- 独住的人拿最小的 k 套：他只要一个位置，把大公寓留给凑组不会变差。</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +371,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

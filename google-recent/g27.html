@@ -258,6 +258,51 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:二分重复子串的长度，每个长度用滚动双哈希扫一遍看有没有重复</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def longest_dup_substring(text: str) -&gt; str:
+    size = len(text)  # 字符串长度 string size
+    values = [ord(character) - ord(&#x27;a&#x27;) for character in text]  # 字符编码 values
+    left = -1  # 蓝区右边界 blue boundary：可行长度，-1 为虚拟哨兵
+    right = size  # 红区左边界 red boundary：不可行长度，N 不可能重复
+    answer_start = 0  # 答案起点 answer start
+		1.把每个字母转成0-25的编码values
+		2.初始化二分边界，left=-1是蓝区（能重复），right=size是红区（整串不可能重复），answer_start记答案起点
+		3.while left+1 != right 开始二分：
+			mid取中间，当前要检查的长度
+			如果mid是0就直接算可以（start=0），不然调_find_duplicate_start(values, mid)：
+				两个模数各一个hash，一路往右滚：hash*base + 当前字母
+				窗口超过mid了，就把最左边移出去的那个字母减掉（乘power）
+				窗口满了就拿(hash_one, hash_two)当指纹
+					指纹在seen里见过：就返回这个窗口的起点
+					没见过就加进seen
+				扫完都没重复，返回-1
+			start != -1 说明这个长度可以：
+				left=mid，往长了找，顺便记answer_start=start
+			否则：
+				right=mid，往短了找
+		4.返回text[answer_start : answer_start + max(left,0)]
+
+		例如 text = &quot;abcd&quot;，一个重复的都没有。
+
+left=-1, right=4，
+第一轮 mid=1，长度1扫一遍a b c d都不重复，返回-1，right=1；
+第二轮 mid=0，直接 start=0，left=0；
+这时候 left+1 == right 退出，
+return text[0:0] 就是空串 &quot;&quot;。
+
+为什么能够保证 二分出来的长度是最长的？
+--长的能重复，短的一定也能重复，所以能/不能是一刀切开的
+因为：
+- 长度L有两次出现，砍掉最后一个字母，那两个L-1的子串也还是一样的。
+- 所以可行的长度全在左边（蓝区），不可行的全在右边（红区）。
+- left只在可行时往右挪、right只在不可行时往左挪，最后left就停在蓝区最右边。</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +363,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

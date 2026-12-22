@@ -258,6 +258,45 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:先拿0当根，自底向上算子树大小和距离和，再自顶向下换根</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def sum_of_distances(n: int, edges: list[list[int]]) -&gt; list[int]:
+    # 输入 input：N 个节点和 N-1 条无向边；输出 output：按编号排列的距离和。
+    graph = build_graph(n, edges)  # 树的邻接表 tree adjacency list
+    parents = [-1] * n  # 父节点 parent nodes，根节点没有父节点
+    traversal_order = [0]  # 父先子后的顺序 parent-before-child order
+    order_index = 0  # 当前处理位置 current traversal index
+		1.build_graph建双向邻接表
+		2.临时拿0当根，BFS一遍，parents记父节点，traversal_order保证父在子前面：
+			遍历当前node的邻居：是parent就跳过，不然就是孩子，记parent，append进order
+		3.subtree_sizes全1（包含自己），distance_sums全0
+		4.倒着走traversal_order（子先父后），自底向上：
+			根（parent==-1）跳过
+			父的子树大小 += 我的子树大小
+			父的距离和 += 我的距离和 + 我的子树大小（父到我子树里每个点都多走一条边）
+		5.这时distance_sums[0]已经是根的真答案，正着走order换根：
+			根跳过
+			distance_sums[node] = distance_sums[parent] + n - 2*subtree_sizes[node]
+		6.返回distance_sums
+
+		例如n=1，edges=[]。
+
+traversal_order=[0]，两个循环都只有根，parent==-1全跳过，返回[0]。
+再看一条链n=3，[[0,1],[1,2]]：自底向上size[1]=2、dist[1]=1，size[0]=3、dist[0]=1+2=3；
+换根node1=3+3-2*2=2，node2=2+3-2*1=3，结果[3,2,3]。
+
+为什么能够保证 换根公式n - 2*size是对的？
+--根从parent挪到node，node子树里的点都近了1，剩下的点都远了1
+因为：
+- node子树里有subtree_sizes[node]个点，每个-1
+- 子树外有n - subtree_sizes[node]个点，每个+1
+- 正着走order，算node的时候parent已经是全树答案了</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +357,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

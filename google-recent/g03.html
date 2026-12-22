@@ -258,6 +258,46 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:相似能传递，就把电影建成无向图，DFS 拿整个连通块再取最高分</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def best_similar(rating: dict, pairs: list, movie):
+    graph = build_graph(rating, pairs)  # 无向图 undirected graph
+    candidates = similar_movies(graph, movie)  # 相似候选 similar candidates
+		1.build_graph()：
+				先给每部电影建一个空list，孤立的也要放进去
+				每个 pair 两边都 append，无向图
+		2.similar_movies()：
+				visited={movie}，stack=[movie]，candidates=[]
+				while stack 不空：
+					pop 出 current_movie
+					如果不是自己，就加进 candidates
+					遍历邻居：
+						没见过的：入栈的时候就标 visited，再 append 进栈
+				返回 candidates
+		3.best_similar()：
+				max(candidates, key=评分, default=None)
+			返回结果
+			
+		例如 rating A=8 B=9 C=10 D=7，pairs 是 A-B、B-C。
+
+查 C：DFS 从 C 走到 B，再从 B 走到 A，candidates=[&#x27;B&#x27;,&#x27;A&#x27;]，C 自己不算，max 是 B=9，返回 &#x27;B&#x27;。
+查 D：D 是孤立点，graph[&#x27;D&#x27;]=[]，弹完 D 栈就空了，candidates=[]，走到
+max(candidates, key=rating.__getitem__, default=None)
+返回 None，不会报错。
+
+为什么能够保证 拿到的是整个相似块里除了自己之外的最高分？
+--DFS 把连通块里每部电影都恰好收一次，最后整体取 max
+因为：
+- 邻接表两边都 append，相似是双向的，传递关系靠 DFS 一层层走出来。
+- 入栈的时候就加 visited，环和重复边都不会让同一部电影进两次。
+- if current_movie != movie 把自己排除，所以查最高分那部也会返回第二名。
+- default=None 兜住没有候选的情况。</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +358,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

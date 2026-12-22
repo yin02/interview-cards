@@ -258,6 +258,51 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:三元组set去重，按设备分组排序，双指针滑300秒窗口取最大和，再按分数排名</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def analyze(events: list[tuple[str, int, int]], window: int = 300) -&gt; tuple[int, int, int, list[tuple[str, int]]]:
+    if window &lt;= 0:
+        raise ValueError(&quot;window must be positive&quot;)
+    unique_events = set(events)  # 唯一三元组 unique event triples
+    device_events = {}  # 设备到事件列表 device to event list
+		1.window &lt;= 0直接raise
+		2.unique_events = set(events)，三个字段全一样才算重复
+		3.遍历去重后的事件，按device_id分组，每组放(timestamp, value)
+		4.ranking存每个设备的最高分，遍历每个设备的timeline：
+			timeline按时间排序
+			left = 0，current_sum = 0，best_score = 0
+			遍历每条(timestamp, value)，当它是窗口的右端：
+				current_sum加上value
+				当最左那条 timeline[left][0] &lt;= timestamp - window（已经出窗口了）：
+					current_sum减掉它
+					left += 1
+				best_score取max
+			ranking.append((device_id, best_score))
+		5.ranking按(-分数, device_id)排序，分高的在前，同分按名字
+		6.返回 总条数、去重后条数、重复条数（两个相减）、ranking
+
+		例如 events = [(&quot;a&quot;, 0, 5), (&quot;a&quot;, 300, 7)]，window = 300。
+
+走到 timestamp=300 时，current_sum = 5 + 7 = 12；
+timeline[0][0] = 0 &lt;= 300 - 300 = 0，
+触发 while timeline[left][0] &lt;= timestamp - window:
+	current_sum -= 5
+current_sum = 7，最后 a 的分是 7，不是 12。
+要是第二条是 299，0 &lt;= -1 不成立，就不会移出去，分是 12。
+
+为什么能够保证 恰好差300秒的两条不会算进同一个窗口？
+--窗口是左闭右开，while里用的是 &lt;=，差正好300的就被踢出去
+因为：
+- 以当前事件为右端，窗口是 (timestamp-300, timestamp]，&lt;= timestamp-300 的都不在里面。
+- 写成 &lt; 的话差300的那条会留下来，就是原题要debug的那个off-by-one。
+- 时间排好序了，出窗口的一定在最左边，left只往右走就够了。
+- 这样算的(e-300, e]跟题目的[t, t+300)取最大是一样的：最好的窗口往右挪到右端贴着一条事件，和不会变小。</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +363,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

@@ -258,6 +258,50 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:存一组排好序、互不相交的区间，加的时候二分找位置把能连上的全合并</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">class StoredRanges:
+    def __init__(self):
+        self.starts = []  # 区间起点 interval starts
+        self.ends = []  # 区间终点 interval ends
+		__init__()：
+			1.starts、ends两个list，下标对齐，一直保持按起点排好序、而且互相不重叠不挨着
+		AddRange(start, end)：
+			1.start &gt; end 就直接return，空区间
+			2.二分找第一个 ends[mid] &gt;= start-1 的区间：
+				left=-1蓝区（终点 &lt; start-1，跟新区间连不上），right=len红区
+				ends[mid] &lt; start-1 就left=mid，不然right=mid
+			3.first = right，就是第一个可能要合并的区间
+			4.last从first开始往右扫，只要 starts[last] &lt;= end+1（挨着也算）：
+				start取min，end取max，把它吞进来
+				last += 1
+			5.把 starts[first:last]、ends[first:last] 整段换成一个 [start]、[end]
+		IsPointInRange(point)：
+			1.二分找最后一个 starts &lt;= point 的区间：
+				starts[mid] &lt;= point 就left=mid，不然right=mid
+			2.返回 left &gt;= 0 而且 point &lt;= ends[left]
+
+		例如 先 AddRange(1, 5)，再 AddRange(6, 10)。
+
+第二次加的时候 start-1 = 5，ends[0]=5 不小于5，所以 right=0，first=0；
+starts[0]=1 &lt;= 10+1，把 [1,5] 吞进来，start=1, end=10；
+最后 starts=[1], ends=[10]，5和6挨着也合成一段了。
+再 AddRange(8, 7)，start &gt; end 直接return，什么都不变。
+还有空的时候 IsPointInRange(0)，left 一直是 -1，
+触发 left &gt;= 0 不成立，返回 False。
+
+为什么能够保证 查一个点只看一个区间就够了？
+--区间都排好序而且互不重叠，盖住point的只可能是起点&lt;=point里最靠右那个
+因为：
+- 每次AddRange都把有交集或者挨着的区间合成一个，所以list里永远是不相交的。
+- 合并完是整段slice替换，替换的位置正好是first，顺序不会乱。
+- 起点&lt;=point的里面最右那个区间如果都盖不到point，左边的终点更小，更盖不到。</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +362,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

@@ -258,6 +258,59 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:按/切段建Trie，查的时候用栈DFS，字面量先试，走不通再回溯走占位符</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">class _Node:
+    def __init__(self):
+        self.literals = {}  # 字面量分支 literal children
+        self.parameter = None  # 共用占位符分支 shared parameter child
+        self.handler = None  # 终点原始模式 original terminal pattern
+class Router:
+    def __init__(self):
+        self.root = _Node()  # 根节点 root node
+		_split_path()：先strip掉首尾所有的/，空的就是根路径[]，不然按/切段
+		processHandler()：注册
+			1.从root开始，遍历handler切出来的每一段：
+				如果是{xxx}占位符（长度&gt;2，{开头}结尾）：
+					当前节点没有parameter分支就new一个_Node
+					走到parameter分支
+				不然就是字面量：
+					literals里没有这一段就new一个
+					走到literals[segment]
+			2.走完了在最后这个节点存handler原字符串（同形的后注册直接覆盖）
+		getHandler()：查询
+			3.url也切段，pending栈先放(root, 0)，tuple是（节点，走到第几段）
+			4.栈不空就一直pop：
+				如果index已经等于段数：
+					节点上有handler就直接返回
+					没有就continue，去弹下一个状态（这就是回溯）
+				拿到当前段segment
+				segment非空并且有parameter分支：
+					先push (parameter, index+1)
+				literals里有这一段：
+					再push (literal_node, index+1)，后压的先弹，所以字面量优先
+			5.栈弹空了都没找到就返回None
+
+		例如先注册 /a/b/c 和 /a/{id}/d，再查 /a/b/d。
+
+pop到a节点时，段是b：先压{id}分支，再压b分支。
+先弹出b节点，段是d，b下面没有d也没有parameter，什么都不压。
+再弹出{id}节点，d在literals里，压进去；
+下一次pop时index=3等于段数，handler是/a/{id}/d，返回。
+要是查 /a/b：b节点和{id}节点都走到index=2=段数，但handler都是None，全continue，栈空返回None。
+
+为什么能够保证 字面量优先、走不通还能退回去试占位符？
+--先压parameter后压literal，栈是后进先出
+因为：
+- 每个状态自己带着(节点, index)，pop出来的分支互不影响
+- 字面量那条走死了只是continue，占位符那条还在栈里等着
+- 只有index等于段数并且节点有handler才return，半路匹配不算</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +371,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

@@ -258,6 +258,54 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:从左往右每组贪心拿最长的合法段，跨度超了才挪手</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def piano(notes: list[int], span: int = 4):
+    if span &lt; 0:
+        raise ValueError(&#x27;span must be nonnegative&#x27;)
+    groups = []  # 连续分组 consecutive groups
+    fingers = []  # 原序手指号 finger numbers in input order
+    note_count = len(notes)  # 音符总数 note count
+    start = 0  # 当前组起点 group start
+		1.span 是负数直接 raise
+		2.初始化 groups、fingers 两个list，start=0 是当前组的起点
+		3.while start &lt; note_count：
+				lowest、highest 都先设成 notes[start]，end=start+1
+				while end 没出界：
+					先算候选 next_lowest、next_highest（把 notes[end] 加进来之后的）
+					如果 next_highest - next_lowest &gt; span：
+						break，失败的候选不带进这组
+					合法就更新 lowest、highest，end += 1
+				group = notes[start:end]，append 进 groups
+				这时候 lowest 才定下来，fingers 按 note - lowest + 1 填
+				start = end，开下一组
+		4.movements = max(0, 组数 - 1)，第一次摆手不算
+			返回 movements, groups, fingers
+			
+		例如 [1, 2, 3, 4, 5, 6]，span=4。
+
+第一组 1 到 5 一路合法，lowest=1，highest=5。
+到 6 的时候候选 6 - 1 = 5 &gt; 4，触发
+if next_highest - next_lowest &gt; span:
+	break
+6 不进这组，group=[1,2,3,4,5]，手指 1..5。
+第二组从 6 开始，后面没了，group=[6]，lowest=6，手指 6-6+1=1。
+2 组，movements=1，返回 (1, [[1,2,3,4,5],[6]], [1,2,3,4,5,1])。
+空输入外层 while 一次都不进，max(0, -1) = 0，返回 (0, [], [])。
+
+为什么能够保证 组数最少？
+--每组都拿到最长，后面剩的只会更短，不会多出组来
+因为：
+- 内层 while 只有跨度真超了才 break，所以每组都是从 start 出发能拿到的最长合法段。
+- 任何别的方案第一组都不可能比它长；把它的第一组拉长到这里，后面的组只会被删掉或者变短。
+- 对剩下的后缀重复同样的道理，所以贪心的组数不会比任何方案多。
+- break 之前不更新 lowest/highest，失败的音符不会污染这组的极值和手指号。</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +366,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

@@ -258,6 +258,47 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:合法数只能先升后降，数位DP用mask去重，descending禁止降了再升</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def count_wake(n: int) -&gt; int:
+    if n &lt;= 0:
+        return 0
+    digits = tuple(map(int, str(min(n, 987654321))))  # 截断后的上界 bound digits
+		1.n&lt;=0直接返回0
+		2.n和987654321取min（各位不同不含0，最大也就这个数），拆成数位tuple
+		3.search(position, mask, last, descending, tight)，lru_cache记忆化：
+			position走到头：mask不为0（真放过数字）算1个，全是前导0不算
+			limit = tight就是上界这一位，不然是9
+			遍历这一位digit从0到limit：
+				next_tight = tight并且digit顶到limit
+				digit是0：
+					只有last也是0（前面全是前导0，数还没开始）才能往下走
+					continue
+				mask里已经用过这个数字就continue（不能重复）
+				已经在下降阶段还想往上（digit &gt; last）就continue（会出山谷）
+				往下递归：mask加上这一位，last=digit，descending = 之前就在降 或者 这一步比last小
+			返回total
+		4.返回search(0, 0, 0, False, True)
+
+		例如n=20，digits=(2,0)。
+
+第一位放0（前导0），第二位放1..9，就是9个一位数；
+第一位放1，第二位0不行（last=1不是0），1用过了，2..9都是往上走，8个；
+第一位放2是tight，第二位limit=0，只能放0，但last=2，continue掉。
+一共9+8=17，count_wake(20)=17。n=0时第1步直接返回0。
+
+为什么能够保证 不会出现山谷？
+--山谷就是降了又升，降过一次就不许再升
+因为：
+- descending记的是已经降过了，之后digit &gt; last直接continue
+- mask去重了，相邻两位不会相等，每一步不是升就是降
+- 所以活下来的数都是先升后降，中间位不可能比两边都小</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +359,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

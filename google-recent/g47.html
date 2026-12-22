@@ -258,6 +258,38 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:先把所有查询一口气全发出去让它们后台一起跑，再挨个join加起来</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def total_length(make_query, placements: list[tuple[int, int]]) -&gt; int:
+    queries = []  # 所有已发起查询 started queries
+		1.queries = []，存已经发出去的查询
+		2.遍历每个(server_id, doc_id)：
+				make_query(server_id, doc_id) 构造出来就已经在后台开始跑了
+				append进queries #这里不join，不等它
+		3.total = 0
+		4.遍历queries里每个query：
+				total += query.join() #阻塞等这个结果
+			返回total
+
+		例如 placements = [(1,101), (1,102), (2,201)]，长度是 10、20、5，每个查询都要 0.3 秒。
+
+第一个循环三个 make_query 全发出去，三个查询同时在后台跑；
+第二个循环 join 第一个等了 0.3 秒，这时候另外两个也跑完了，
+后面两个 join 马上返回，总共 35，墙钟大概 0.3 秒（串行要 0.9 秒）。
+如果 placements 是空的，两个 for 都不进，直接返回 0。
+
+为什么能够保证 按顺序 join 也不会变回串行？
+--所有查询在第一个循环就已经全部开始了，join只是收结果，不是开始跑
+因为：
+- make_query 一构造就在后台开始查，第一个循环里没有任何 join，不会卡住后面的发起。
+- 等第一个 join 的时候，其它查询也在同时跑，等待时间是重叠的。
+- 所以总等待大概是最慢的那个，不是全部加起来。</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +350,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

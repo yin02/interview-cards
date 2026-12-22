@@ -258,6 +258,52 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:Dijkstra，best 存每站最早到达时间，堆先处理最早到的站，只坐赶得上的车</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def earliest_arrival(legs, src, dst, start_time=0):
+    if src == dst:
+        return start_time
+
+    graph = build_graph(legs)
+    best = {src: start_time}  # 最早到达表 earliest known arrival by station
+    sequence = count()  # 唯一序号 tie breaker，避免同时间时比较不同类型的站名
+    heap = [(start_time, next(sequence), src)]  # 小根堆 min-heap
+		1.src 就是 dst，不用坐车，直接返回 start_time
+		2.build_graph：每个站存它发出去的车 (终点, 出发, 到达)
+		3.初始化 best、序号 sequence（同时间的时候不去比站名）、heap 放起点
+		4.while heap 不空：
+				pop 出最早的 current_time, station
+				如果 current_time 不等于 best[station]：
+					是过期记录，continue
+				如果 station 就是 dst：
+					返回 current_time
+				遍历这个站发出的车：
+					出发时间 &lt; current_time 赶不上，continue
+					终点没到过，或者这趟到得更早：
+						更新 best，push 进堆
+			堆空了还没到 dst，返回 None
+			
+		例如 车次 A-&gt;B 1点发3点到、B-&gt;C 3点发5点到、A-&gt;C 2点发8点到，从 A 出发，start_time=3。
+
+A 的两趟车出发时间 1 和 2 都 &lt; 3，触发
+if departure &lt; current_time:
+	continue
+两趟都赶不上，什么都没 push，堆空了，返回 None。
+如果 start_time=0：A 的两趟都能坐，best 里 B=3、C=8；先弹 (3, B)，B-&gt;C 3 点发车刚好赶上，C 更新成 5；
+再弹 (5, C)，是终点，返回 5，堆里那条 (8, C) 根本用不上。
+
+为什么能够保证 第一次弹出终点就是最早到达时间？
+--早到的站可以等车，早到一定不比晚到差，堆又是按时间从小到大弹
+因为：
+- 每趟车 arr &gt; dep &gt;= current_time，坐车只会让时间变大，后弹出的状态不可能把已经弹出的站改得更早。
+- best 只在到得更早的时候更新，同一个站的旧记录用 current_time != best[station] 跳掉。
+- departure &gt;= current_time 的车都会被松弛，等车也算进去了，不会漏路线。</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +364,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

@@ -258,6 +258,48 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:先扫一遍标记哪些行列有真值，只拷保留的行列，再用每行中位数填NaN</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def clean_heightmaps(maps: dict[str, list[list[float]]]) -&gt; dict[str, list[list[float]]]:
+    result = {}  # 清洗结果 cleaned maps
+		1.result = {}，存每张图洗完的结果
+		2.遍历每张图name, matrix：
+				如果matrix是空的：
+					continue跳过
+				3.row_has_value，column_has_value 全设False
+				双层遍历每个格子，只要不是NaN：
+					这一行标True，这一列标True
+				4.如果一行都没有真值（整张图全是NaN）：
+					continue，这张图直接不要
+				5.columns = 所有标了True的列下标
+				遍历每一行：
+					没标True的行跳过
+					按columns拷一份新的row
+					row_median = 这一行里不是NaN的那些数的median
+					NaN的位置换成row_median，其它照抄，append进cleaned
+				result[name] = cleaned
+			返回result
+
+		例如 maps = {&#x27;empty&#x27;: [[nan,nan],[nan,nan]], &#x27;b&#x27;: [[1,2,3,4],[nan,nan,nan,nan],[5,nan,7,8],[9,10,11,nan]]}。
+
+&#x27;empty&#x27; 扫完 row_has_value 全是 False，any 是 False，走第4步 continue，结果里根本没有它。
+&#x27;b&#x27;：第1行全NaN被跳过，四列都有真值全留。
+[5,nan,7,8] 的 median(5,7,8) = 7，填成 [5,7,7,8]；
+[9,10,11,nan] 的 median(9,10,11) = 10，填成 [9,10,11,10]。
+返回 {&#x27;b&#x27;: [[1,2,3,4],[5,7,7,8],[9,10,11,10]]}。
+
+为什么能够保证 留下来的每一行都算得出中位数？
+--留下来的行本来就至少有一个真值，删掉的列全是NaN，不会把这个真值删掉
+因为：
+- 行标记 True 的前提是这行至少有一个不是 NaN 的格子。
+- 那个格子所在的列也一定被标了 True，所以拷新 row 的时候它还在。
+- median 用的是拷贝出来的原始非 NaN 值，填进去的值不会影响同一行的中位数。</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +360,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

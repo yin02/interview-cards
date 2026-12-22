@@ -258,6 +258,43 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:得分拆成左端贡献+右端贡献，从左往右枚举右端，同时维护最好的左端</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def max_score(nums: list[int]) -&gt; tuple[int, list[int]]:
+    best_score = float(&#x27;-inf&#x27;)  # 最大得分 best score；无合法区间时为负无穷
+    best_interval = [-1, -1]  # 最优区间 best interval
+    best_left_value = float(&#x27;-inf&#x27;)  # 最优左端贡献 best left contribution
+    best_left_index = -1  # 最优左端下标 best left index
+    prefix_sum = 0  # 当前元素之前的前缀和 prefix before current element
+		1.初始化best_score=-inf，best_interval=[-1,-1]，best_left_value=-inf和它的下标，prefix_sum=0（当前数前面的和）
+		2.得分拆开：nums[L]+prefix[L+1]是左端贡献，nums[R]-prefix[R]是右端贡献
+		3.从左到右遍历，每个数当右端点R：
+			如果right_index&gt;=1（左边至少有一个能当左端）：
+				current_score = best_left_value + number - prefix_sum
+				比best_score大就更新分数和区间[best_left_index, right_index]
+			prefix_sum += number
+			算这个数当左端的贡献left_value = number + prefix_sum
+			比best_left_value大就更新它和best_left_index
+		4.返回best_score和best_interval
+
+		例如nums=[7]，只有一个数。
+
+right_index只有0，if right_index &gt;= 1一次都不进，
+best_score一直是-inf，区间还是初始的[-1, -1]，返回(-inf, [-1, -1])。
+正常的[3,1,2,5,4]：R=1时得4区间[0,1]，R=3时得7区间[2,3]，R=4时16+4-11=9，最后(9, [3, 4])。
+
+为什么能够保证 L一定在R左边、区间长度至少2？
+--先拿旧的左端算分，算完才把当前数放进左端候选
+因为：
+- 算current_score的时候，best_left_value里只有下标&lt;right_index的数
+- 当前数的left_value是在算分之后才更新的
+- right_index=0直接跳过，左边没东西不会凑出长度1的区间</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +355,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

@@ -258,6 +258,49 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:按右端点扫一遍，递增递减各记个数和总和，接得上就累加接不上就重置</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def consecutive_subarray_sum(nums: list[int]) -&gt; int:
+    inc_count = 0  # 递增个数 increasing count，以当前项结尾
+    dec_count = 0  # 递减个数 decreasing count，以当前项结尾
+    inc_sum = 0  # 递增总和 increasing sum，所有递增子数组的元素和之和
+    dec_sum = 0  # 递减总和 decreasing sum
+    answer = 0  # 累计答案 accumulated answer
+		1.inc_count/inc_sum记以当前这个数结尾的递增子数组有几个、和加起来多少，dec同理
+		2.遍历每个i和value，把value当右端点：
+				3.先更新递增这边，如果 value - 前一个 == 1：
+						inc_count += 1 #旧的每个都接上value，再多一个单独的value
+						inc_sum = inc_sum + inc_count * value #新个数个value全加上
+					否则：
+						inc_count = 1，inc_sum = value #接不上，只剩自己一个
+				4.再更新递减这边，如果 value - 前一个 == -1：
+						dec_count += 1
+						dec_sum = dec_sum + dec_count * value
+					否则：
+						dec_count = 1，dec_sum = value
+				5.answer += inc_sum + dec_sum - value #单个value两边都算了，减一次
+					每一步都 % MOD
+			返回answer
+
+		例如 nums = [7, 6, 1, 2]。
+
+i = 0，7：两边都重置成 1 个、和 7，answer = 7 + 7 - 7 = 7。
+i = 1，6：差 -1，inc 重置成 6；dec_count = 2，dec_sum = 7 + 2*6 = 19，answer += 6 + 19 - 6 = 19，变 26。
+i = 2，1：差 -5，两边都走 else 重置成 1，answer += 1 + 1 - 1 = 1，变 27。
+i = 3，2：差 +1，inc_count = 2，inc_sum = 1 + 2*2 = 5；dec 重置成 2，answer += 5 + 2 - 2 = 5，最后 32。
+
+为什么能够保证 每个子数组只算了一次？
+--长度&gt;=2的子数组要么递增要么递减，只有单个元素两边都算了，所以减一次value
+因为：
+- 相邻差不可能同时是 +1 和 -1，所以长度&gt;=2的同一个子数组不会同时在inc和dec里。
+- 单个元素在 inc 和 dec 里都是 count = 1 的那个，answer 那行减掉一个 value 刚好去重。
+- inc_count * value 里已经包含了新的单元素那一个，不用再额外加。</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +361,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

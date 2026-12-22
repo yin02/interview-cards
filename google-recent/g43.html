@@ -258,6 +258,49 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:先排序模拟一遍谁上了哪辆车，再从最后能挤进去的时间往前退到没人占的空位</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def latest_time_catch_the_bus(buses: list[int], passengers: list[int], capacity: int) -&gt; int:
+    &quot;&quot;&quot;统一容量；排序副本后模拟并向前寻找最晚空位。&quot;&quot;&quot;
+    sorted_buses = sorted(buses)  # 车辆副本 sorted buses
+    sorted_passengers = sorted(passengers)  # 乘客副本 sorted passengers
+    j = 0  # 下一个还没上车的人 next unboarded；j - 1 是最后已经上车的人
+		1.bus和passenger都排序（排副本，不改原来的list）
+		2.j = 0指着下一个还没上车的人
+		3.按发车时间遍历每一辆车：
+				seats_left = capacity，每辆车重新给座位
+				while 还有座位 并且 还有人 并且 sorted_passengers[j] &lt;= 发车时间：
+					j += 1 #这个人上车
+					seats_left -= 1
+		4.先假设我赶最后一班车，candidate_time = 最后的发车时间
+		5.如果最后一班车满了（seats_left == 0）：
+				candidate_time = 最后一个上车的人 sorted_passengers[j-1] #我得比他早才能把他挤掉
+		6.while j &gt; 0 并且 candidate_time 和 sorted_passengers[j-1] 撞了：
+				candidate_time -= 1
+				j -= 1 #往前退一个人一起比
+			返回candidate_time
+
+		例如 buses = [10, 20]，passengers = [2, 17, 18, 19]，capacity = 2。
+
+第一班10点：2上车，j = 1；
+第二班20点：17、18上车，j = 3，seats_left = 0，满了，19没上。
+满了所以 candidate_time = sorted_passengers[2] = 18，
+18 撞了 18 -&gt; 退到17，j = 2；17 撞了17 -&gt; 退到16，j = 1；
+16 != 2，停，返回 16。
+再比如 buses = [10]，passengers = [9, 10]，capacity = 3，没满，从10开始，10、9都被占，退到 8。
+
+为什么能够保证 退出来的时间是最晚而且一定上得了车？
+--从最晚可能的时间开始往前一格一格退，第一个没人占的就是答案
+因为：
+- 没满就是发车时间，满了就是最后上车那个人的时间，比这更晚一定上不去。
+- 往前退的时候我比原来那些人更早，只会排得更前面，还是能上车。
+- 乘客排过序，candidate 只可能和 j-1 这个人撞；j 跟着一起退，撞了就继续退，没撞就停。</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +361,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

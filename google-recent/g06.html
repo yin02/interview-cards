@@ -258,6 +258,49 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:上下班都变成时间点事件，排序扫一遍，每两个相邻时间点之间出一份在班名单</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def roster(shifts: list) -&gt; list:
+    events = build_events(shifts)  # 边界事件 boundary events
+    boundaries = sorted(events)  # 排序后的边界 sorted boundaries
+    active_counts = {}  # 在班次数 name -&gt; active shift count
+    segments = []  # 输出区间 output segments
+		1.build_events：每个班 start 记 (name, +1)，end 记 (name, -1)，同一个时间点的放一个list
+		2.所有时间点排序成 boundaries，初始化 active_counts（每个人现在有几个班在上）和 segments
+		3.遍历每对相邻的 boundaries[i]、boundaries[i+1]：
+				start = 当前时间点
+				遍历这个时间点上的所有事件：
+					active_counts[name] 加上 delta
+					如果减到 0：
+						就 del 掉这个人
+				在班名字 sorted 一下
+				append [start, 下一个时间点, staff]，名单空了也照样放
+			返回 segments
+			
+		例如 A 0-3、A 1-4（A 自己两个班重叠），B 2-2（零长度班）。
+
+时间点排完是 0,1,2,3,4。
+到 2：B 先 +1 再 -1，次数变 0 被 del，所以 [2,3] 还是只有 A。
+到 3：A 第一个班下班，次数从 2 减成 1，不是 0，进不了
+if active_counts[name] == 0:
+	del active_counts[name]
+所以 [3,4] 还是 [&#x27;A&#x27;]。
+最后一个时间点 4 不当起点，结果 [[0,1,[&#x27;A&#x27;]],[1,2,[&#x27;A&#x27;]],[2,3,[&#x27;A&#x27;]],[3,4,[&#x27;A&#x27;]]]。
+空输入 boundaries 是空的，range(-1) 不进循环，返回 []。
+
+为什么能够保证 每段名单都是对的，重叠的班不会被误删？
+--记的是每个人有几个班在上，不是在不在
+因为：
+- 同一时间点的上班、下班事件全处理完才出名单，所以名单就是 [start, 下一个点) 这一整段的状态。
+- 用计数不用 set，A 下一个班只减 1，减到 0 才 del。
+- 左闭右开：end 那个点就 -1，end 时刻不算在班。
+- 每段 staff 都是 sorted 新建的 list，后面再改 active_counts 不会污染已经输出的段。</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +361,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

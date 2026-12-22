@@ -258,6 +258,42 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:词先压掉连续重复字母建Trie，沿trail走，能到的节点集合只增不减</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def find_words(trail: str, words: list[str]) -&gt; list[str]:
+    children, endings = build_graph(words)
+    active_nodes = {0}  # 已可达节点 reachable nodes，根对应空前缀
+		1.build_graph把词表建成Trie：children是list of dict，下标就是节点编号；endings[node]存在这结束的原词
+			遍历每个词，从根0开始，记previous_character：
+				跟上一个字母一样就continue（google压成gogle，连续重复的只建一个节点）
+				没有这个孩子就新开节点，children和endings都append一个空的
+				走下去
+			词走完，把原词append进endings[node]
+		2.active_nodes = {0}，根代表空前缀，一开始就能到
+		3.遍历trail每个字符：
+			next_nodes放这一轮新走到的节点
+			对每个active节点，看children里有没有这个字符，有就加进next_nodes
+			这一轮结束再active_nodes.update(next_nodes)，只加不删（trail的字母可以跳过）
+		4.把所有active节点的endings倒进found这个set去重，返回sorted
+
+		例如trail=&#x27;gokgle&#x27;，words=[&#x27;google&#x27;, &#x27;google&#x27;]。
+
+build_graph时google压成g-o-g-l-e五个节点，两份google都挂在节点5，endings[5]=[&#x27;google&#x27;, &#x27;google&#x27;]。
+g走到1，o走到2，k谁都没有k孩子、集合不变，g从2走到3，l走到4，e走到5。
+found是set，两个google去重，返回[&#x27;google&#x27;]。
+
+为什么能够保证 按顺序匹配、一个trail字母只用一次？
+--这一轮新到的节点先放next_nodes，不参与这一轮
+因为：
+- 每轮只从旧的active_nodes往下走一步，所以一个字母最多推进一层
+- active只加不删，等于词可以跳过trail里任何字母
+- 连续重复字母建树时就压掉了，google的oo只要trail里有一个o</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +354,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

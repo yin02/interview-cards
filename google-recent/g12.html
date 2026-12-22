@@ -258,6 +258,41 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:无权图最短跳数就是 BFS，终点第一次出队时的距离就是答案</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def shortest(graph, start, target):
+    distances = {start: 0}  # 已发现节点的最短距离 shortest known distances
+    queue = deque([start])  # 按层处理的队列 BFS queue
+		1.distances 记已经发现的点的距离，起点是 0
+		2.queue 放起点，一层一层往外扩
+		3.while queue 不空：
+				popleft 拿 server
+				如果是 target：
+					返回 distances[server]
+				遍历邻居（graph.get 拿不到的点当孤立点）：
+					已经在 distances 里，continue
+					距离 = 当前 + 1，append 进队列
+		4.队列空了还没碰到 target，返回 -1
+			
+		例如 边 A-B、B-C、A-D、D-C，再加一个孤立点 isolated，查 A 到 isolated。
+
+BFS 依次出队 A、B、D、C，没有一个点连到 isolated。
+队列空了，走到最后一行
+return -1
+如果查 A 到 C：A 出队放进 B、D（距离 1），B 出队放进 C（距离 2），D 看到 C 已经在 distances 里跳过，C 出队是 target，返回 2。
+
+为什么能够保证 第一次碰到 target 就是最少跳数？
+--BFS 是一圈一圈往外扩的，近的一定先出队
+因为：
+- 队列先进先出，距离 d 的点全部在距离 d+1 的点之前出队。
+- 一个点第一次被发现就写进 distances 并入队，后面再看到直接 continue，距离不会被改大。
+- 第一次发现它的那个点已经是最近的一层，所以 +1 就是最短距离。</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +353,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

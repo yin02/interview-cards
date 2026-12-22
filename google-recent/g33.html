@@ -258,6 +258,51 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:顺着走的边权0、逆着走的边权1，用0-1 BFS求s到t最短路</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def min_reversals(n: int, roads: list[tuple[int, int]], s: int, t: int) -&gt; int:
+    graph = build_graph(n, roads)  # 拆边图 expanded graph
+    distances = [float(&#x27;inf&#x27;)] * n  # 最短距离 shortest distances
+    distances[s] = 0
+    pending = deque([(0, s)])  # 双端队列 deque，存 (距离 distance, 节点 node)
+		1.build_graph建图：每条路source-&gt;target
+			graph[source]加(target, 0)，顺着走不花钱
+			graph[target]加(source, 1)，逆着走要掉头一次
+		2.distances全是inf，起点s设0
+		3.pending是deque，先放(0, s)
+		4.while pending：
+			popleft拿到cost和node
+			cost跟distances[node]对不上就continue，是过期的旧记录
+			node就是t：直接返回cost
+			遍历node的每个(neighbor, weight)：
+				candidate = cost + weight
+				如果candidate比distances[neighbor]小：
+					更新distances[neighbor]
+					weight是0就appendleft放队头
+					weight是1就append放队尾
+		5.队列空了都没碰到t，返回-1
+
+		例如 n = 2，roads = [(1, 0)]，s = 0，t = 1。
+
+只有一条 1-&gt;0 的路，所以 graph[0] = [(1, 1)]，从0去1要逆行；
+pop (0, 0)，邻居1，candidate=1，append到队尾；
+pop (1, 1)，node == t，return 1。
+要是 roads = [] 两个点不连通，
+pop完(0, 0)没邻居，队列空了，
+触发 return -1。
+
+为什么能够保证 第一次pop到t的时候cost就是最少掉头次数？
+--deque里永远是前面距离d、后面d+1，等于手动排好序的Dijkstra
+因为：
+- 权0的边新距离还是d，appendleft放前面；权1的是d+1，append放后面，队列一直有序。
+- 所以popleft出来的总是当前最小距离，跟Dijkstra的小根堆一样。
+- 同一个点可能被放进去好几次，cost != distances[node]的旧记录直接跳过。</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +363,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');

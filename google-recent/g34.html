@@ -258,6 +258,50 @@ td code{overflow-wrap:anywhere;word-break:break-all}
 </div>
 </section>
 
+<!-- draft:begin -->
+<section class="band full" id="draft" style="background:var(--skyp)">
+<div class="wrap">
+<h2>代码简化思路草稿（默写骨架用）</h2>
+<p class="big" style="font-weight:600">核心思路:从左往右扫，每天假设今天卖，跟之前的最低价比，记下标</p>
+<pre style="tab-size:4;-moz-tab-size:4;white-space:pre-wrap;word-break:break-word;max-height:none">def best_trade(prices: list[int]) -&gt; tuple[int, int]:
+    if len(prices) &lt; 2:
+        return (-1, -1)
+
+    minimum_price = prices[0]  # 历史最低价格 historical minimum price
+    minimum_index = 0  # 最低价最早下标 earliest minimum index
+    best_profit = 0  # 最大正利润 best positive profit
+    best_pair = (-1, -1)  # 最优下标对 best index pair
+		1.少于2天没法买卖，直接返回(-1, -1)
+		2.初始化最低价minimum_price和它的下标minimum_index都是第0天，best_profit=0，best_pair=(-1,-1)
+		3.sell_index从1开始遍历每一天：
+			price是今天的价格
+			profit = price - minimum_price，今天卖最多赚多少
+			如果profit &gt; best_profit（严格大于）：
+				更新best_profit
+				best_pair = (minimum_index, sell_index)
+			如果price &lt; minimum_price（严格小于）：
+				更新最低价和它的下标为今天
+		4.返回best_pair
+
+		例如 prices = [7, 6, 4, 3, 1]，一路跌。
+
+每天 profit 都是负的，从来不会 &gt; best_profit=0，
+best_pair 一直没被改过；
+最低价倒是每天都在更新，但没用，
+最后 return (-1, -1)。
+要是 prices = [4] 只有一天，
+直接触发 if len(prices) &lt; 2:
+	return (-1, -1)。
+
+为什么能够保证 买入日一定在卖出日前面？
+--先拿旧的最低价算利润，再用今天更新最低价，顺序不能反
+因为：
+- 算profit的时候minimum_index只来自sell_index之前的天。
+- 今天的价格是算完利润之后才可能变成最低价，所以不会出现同一天买卖。
+- 两个比较都是严格的，平局不更新，所以留下的是最早的那一对。</pre>
+</div>
+</section>
+<!-- draft:end -->
 <section class="band full" id="code-all">
 <div class="wrap">
 <h2>完整代码（Codex 写，测试和暴力对拍都过了）</h2>
@@ -318,7 +362,7 @@ const RED = new Set(); LINES.forEach((l, i) => { if (l.includes('\u{1F534}')) { 
 
 /* ---------- 静态部分 ---------- */
 $('lead').innerHTML = D.lead;
-const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ['code-all', '完整代码']];
+const navs = [...(D.understand ? [['und', '先读懂题目']] : []), ['stage', '看动画'], ['why', D.why.nav || '为什么这样做'], ['scale', '规模一变谁先扛不住'], ['ops', '每个操作花多少'], ['cmp', '解法对比'], ...(D.extra || []).map(x => [x.id, x.nav || x.title]), ['uml', 'UML'], ...(document.getElementById('draft') ? [['draft', '代码简化思路草稿']] : []), ['code-all', '完整代码']];
 $('nav').innerHTML = navs.map(([id, t]) => '<a href="#' + id + '">' + esc(t) + '</a>').join('');
 $('whyT').textContent = D.why.title;
 $('whyI').innerHTML = (D.why.intro || []).map(p => '<p>' + p + '</p>').join('');
