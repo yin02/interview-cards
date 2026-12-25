@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>破甲案例库</title>
+<meta name="claude:search" content="一个攻防系统设计案例库，按案例拆解客户端如何应对站点防护、防守方又该如何分层设计。第一个案例是开源跨平台视频客户端遇到站点人机验证时的设计：可逐步回放的架构动画、设计取舍对比、防守方措施工作台和面试答法。深蓝底色的交互式讲解页，类似系统设计白板加攻防演练。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@300;400;600;700&family=Noto+Sans+SC:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#0a2540;--bg2:#0d2d4d;--card:#10355a;--line:#24527c;--ink:#f2f7fc;--mute:#a9c3da;--sky:#8fd3ff;--pink:#ff5c8a;--ok:#7ee0b2}
+:root[data-theme=light],:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.6 'Hanken Grotesk','Noto Sans SC','PingFang SC',system-ui,sans-serif;overflow-x:clip}
+a{color:var(--sky)}
+.band{padding-block:clamp(24px,4vw,56px);padding-inline:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+header.band{padding-bottom:12px}
+h1{font-weight:300;font-size:clamp(34px,5vw,52px);line-height:1.05;margin:0 0 10px}
+h2{font-weight:600;font-size:clamp(24px,3vw,32px);line-height:1.15;margin:0 0 6px}
+h3{font-size:18px;margin:0 0 6px}
+.lede{color:var(--mute);max-width:70ch;margin:0}
+.cases{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}
+.cases button{font:inherit;font-size:15px;border:1px solid var(--line);background:transparent;color:var(--mute);border-radius:999px;padding:10px 16px;min-height:44px;cursor:pointer}
+.cases button[aria-pressed=true]{background:var(--sky);color:#062033;border-color:var(--sky);font-weight:600}
+button:focus-visible,input:focus-visible{outline:3px solid var(--pink);outline-offset:2px}
+.stage{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:20px;align-items:stretch}
+@media(max-width:860px){.stage{grid-template-columns:minmax(0,1fr)}}
+.board{background:var(--bg2);border:1px solid var(--line);border-radius:16px;padding:10px;overflow-x:auto}
+.board svg{display:block;width:100%;min-width:560px;height:auto}
+.panel{background:var(--card);border-radius:16px;padding:20px;display:flex;flex-direction:column;gap:12px}
+.stepno{color:var(--sky);font-weight:600;font-size:15px}
+.panel h3{font-size:22px;line-height:1.25}
+.panel p{margin:0;color:#dbe8f4}
+.why{border-left:3px solid var(--pink);padding:6px 12px;background:rgba(255,92,138,.08);border-radius:0 8px 8px 0;font-size:15px}
+.ctl{display:flex;gap:8px;flex-wrap:wrap;margin-top:auto}
+.ctl button{font:inherit;font-size:15px;min-height:44px;padding:8px 16px;border-radius:10px;border:1px solid var(--line);background:#0b2a47;color:var(--ink);cursor:pointer}
+.ctl button.main{background:var(--pink);border-color:var(--pink);color:#fff;font-weight:600}
+.dots{display:flex;gap:6px;flex-wrap:wrap}
+.dots button{width:30px;height:30px;border-radius:50%;border:1px solid var(--line);background:transparent;color:var(--mute);font:inherit;font-size:13px;cursor:pointer;padding:0}
+.dots button[aria-current=true]{background:var(--sky);color:#062033;border-color:var(--sky);font-weight:700}
+.src{font-size:13px;color:var(--mute)}
+.grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:14px;margin-top:16px}
+.dec{background:var(--card);border-radius:14px;padding:16px}
+.dec h3{margin-bottom:10px}
+.lv{display:grid;grid-template-columns:62px minmax(0,1fr);gap:8px;padding:7px 0;border-top:1px solid var(--line);font-size:15px}
+.lv b{font-weight:700}.lv .bad{color:var(--pink)}.lv .good{color:var(--sky)}.lv .great{color:var(--ok)}
+.atk{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}
+.atk button{font:inherit;font-size:15px;min-height:44px;padding:8px 14px;border-radius:10px;border:1px solid var(--line);background:transparent;color:var(--mute);cursor:pointer;text-align:left}
+.atk button[aria-pressed=true]{border-color:var(--pink);color:var(--ink);background:rgba(255,92,138,.12)}
+.cost{background:var(--card);border-radius:14px;padding:16px;margin-bottom:14px}
+.meter{height:16px;border-radius:8px;background:#0b2a47;overflow:hidden;margin-top:8px}
+.meter i{display:block;height:100%;background:linear-gradient(90deg,var(--sky),var(--pink));transition:width .4s}
+.ms{display:grid;gap:8px}
+.m{display:grid;grid-template-columns:auto minmax(0,1fr) 110px;gap:12px;align-items:start;background:var(--bg2);border:1px solid var(--line);border-radius:12px;padding:12px}
+.m input{width:22px;height:22px;margin-top:3px;accent-color:var(--pink)}
+.m label{cursor:pointer}
+.m .t{font-weight:600}
+.m .d{font-size:14px;color:var(--mute)}
+.bar{height:10px;border-radius:5px;background:#0b2a47;overflow:hidden;margin-top:8px}
+.bar i{display:block;height:100%;background:var(--sky)}
+.eff{font-size:13px;color:var(--mute);text-align:right}
+@media(max-width:600px){.m{grid-template-columns:auto minmax(0,1fr)}.m .eff{grid-column:2;text-align:left}}
+.note{font-size:13px;color:var(--mute);margin-top:10px}
+.frontier{background:var(--pink);color:#fff;border-radius:16px;padding:20px;margin-top:18px}
+.frontier h3{font-size:20px}
+.frontier ul{margin:8px 0 0;padding-left:20px}
+.qa{background:var(--card);border-radius:14px;padding:16px;margin-top:14px}
+.qa .q{font-weight:600;margin-bottom:6px}
+.qa .a{white-space:pre-wrap;color:#dbe8f4}
+.copy{font:inherit;font-size:14px;min-height:40px;padding:6px 14px;border-radius:8px;border:1px solid var(--line);background:#0b2a47;color:var(--ink);cursor:pointer;margin-top:10px}
+.files{columns:2 260px;font-size:14px;color:var(--mute);padding-left:18px}
+.files code{color:var(--sky)}
+.empty{background:var(--card);border-radius:16px;padding:24px;max-width:760px}
+.empty ol{padding-left:20px;color:#dbe8f4}
+footer{color:var(--mute);font-size:13px}
+@media(prefers-reduced-motion:reduce){.meter i{transition:none}}
+</style>
+</head>
+<body>
+<header class="band"><div class="wrap">
+  <h1>破甲案例库</h1>
+  <p class="lede">一个案例一个系统：客户端怎么应对站点防护、为什么这么设计，以及站在网站这边该怎么分层防守、对方用上最强模型之后又该怎么变。只讲架构和设计理由，不讲可照做的绕过方法。</p>
+  <div class="cases" role="group" aria-label="案例">
+    <button id="c1" aria-pressed="true">案例一 · HGhubX：站点人机验证</button>
+    <button id="c2" aria-pressed="false">案例二 · 待收集</button>
+  </div>
+</div></header>
+
+<main id="case1">
+<section class="band" style="padding-top:12px"><div class="wrap">
+  <div class="stage">
+    <div class="board"><svg id="svg" viewBox="0 0 780 440" role="img" aria-label="客户端应对人机验证的架构动画"></svg></div>
+    <div class="panel" aria-live="polite">
+      <div class="stepno" id="stepno"></div>
+      <h3 id="steph"></h3>
+      <p id="stepp"></p>
+      <div class="why" id="stepw"></div>
+      <div class="src" id="steps"></div>
+      <div class="dots" id="dots" role="group" aria-label="步骤"></div>
+      <div class="ctl">
+        <button id="prev">上一步</button>
+        <button id="play" class="main">自动播放</button>
+        <button id="next">下一步</button>
+      </div>
+    </div>
+  </div>
+</div></section>
+
+<section class="band" style="background:var(--bg2)"><div class="wrap">
+  <h2>四个设计决定：直觉做法会在哪里坏</h2>
+  <p class="lede">每张卡从「第一天你会怎么写」开始，到 HGhubX 实际做到的程度。</p>
+  <div class="grid3" id="decs"></div>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <h2>换到网站这边：你是风控负责人，怎么防</h2>
+  <p class="lede">选一种对手，勾上你打算上的措施，看每招对这种对手有多大用、代价落在谁身上。</p>
+  <div class="atk" role="group" aria-label="对手" id="atk"></div>
+  <div class="cost">
+    <div><b id="costT"></b></div>
+    <div class="meter"><i id="costM" style="width:0"></i></div>
+    <div class="note" id="costN"></div>
+  </div>
+  <div class="ms" id="ms"></div>
+  <p class="note">每招对三类对手的效果分是按业界通用经验给的相对判断（一到三档），不是测量数据；具体数值要看你自己站点的流量。</p>
+  <div class="frontier">
+    <h3>对方换成最先进的多模态模型或会操作电脑的 agent 时</h3>
+    <ul>
+      <li>「题目难不难」不再是防线：模型能看图、能点按钮，单次验证只能证明那一刻那个环境像真人。</li>
+      <li>防守重心转向成本和信号：长期行为、设备与网络信誉、操作节奏、账号的经济成本、单位时间能拿走多少资源。</li>
+      <li>让真实设备替你担保（设备证明、隐私通行令牌），让批量变贵（工作量证明、按资源计价的配额）。</li>
+      <li>高价值资源做服务端授权和短时签名，而不是只靠前端挑战挡在门口。</li>
+      <li>代价要算清：隐私、无障碍用户、共用出口网络的真人都会被误伤，误报处理也要人力。</li>
+    </ul>
+  </div>
+</div></section>
+
+<section class="band" style="background:var(--bg2)"><div class="wrap">
+  <h2>面试怎么讲</h2>
+  <div id="qas"></div>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <h2>去仓库里看原文</h2>
+  <ul class="files">
+    <li><code>docs/subsystems/source-plugins.md</code> 第九、十条：隔离取页、人机协作卡片、统一 Cookie 罐</li>
+    <li><code>docs/source-plugins/host.md</code>：network.mode、host.browserFetch、九十秒交互窗口</li>
+    <li><code>src-tauri/src/source/clearance.rs</code>：按源和站点隔离的 Cookie 罐、十五分钟租约、三十秒冷却</li>
+    <li><code>src-tauri/src/source/browser_fetch.rs</code>：挑战识别、统一状态机</li>
+    <li><code>docs/subsystems/platform-shells.md</code> 第十二条：各端薄驱动，TV 端走局域网同步</li>
+  </ul>
+  <footer>仓库：HGhubX（PolyForm Noncommercial 许可）。配套视频在 Notion「HGhubX 工程思维」页的系统设计篇第六章。</footer>
+</div></section>
+</main>
+
+<main id="case2" hidden>
+<section class="band"><div class="wrap">
+  <div class="empty">
+    <h2>案例二还没收集</h2>
+    <p class="lede">下一个案例按同一个模板拆：</p>
+    <ol>
+      <li>目标系统是什么，防护层有几层</li>
+      <li>客户端或对手的整体思路（只讲架构和取舍）</li>
+      <li>四个关键设计决定：直觉做法、怎么坏、改进、实际做法</li>
+      <li>防守方工作台：三类对手 × 可选措施 × 代价</li>
+      <li>对方用最先进模型时防守怎么变</li>
+      <li>面试一段能直接说出口的回答</li>
+    </ol>
+  </div>
+</div></section>
+</main>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+const N = {
+  plugin:{x:110,y:60,t:'插件 host.fetch',k:'c'},
+  http:{x:110,y:200,t:'原生 HTTP',k:'r'},
+  jar:{x:110,y:360,t:'Cookie 罐',s:'按源 + 站点隔离',k:'s'},
+  mem:{x:390,y:40,t:'内存状态',s:'租约 · 冷却',k:'s'},
+  detect:{x:390,y:150,t:'挑战识别',k:'g'},
+  wv:{x:390,y:290,t:'隔离 WebView',k:'r'},
+  user:{x:390,y:400,t:'用户本人',s:'应用内验证卡片',k:'u'},
+  site:{x:670,y:200,t:'源站 + 防护层',k:'e'},
+  tv:{x:670,y:380,t:'TV 端',s:'局域网加密同步',k:'c'}
+};
+const E = [['plugin','http'],['http','site'],['site','detect'],['detect','wv'],['wv','site'],['wv','user'],['wv','jar'],['jar','http'],['mem','http'],['mem','detect'],['jar','tv']];
+const KC = {c:['#123f6b','#8fd3ff'],r:['#3b2a1c','#ffb07a'],s:['#0f3b3a','#7ee0d2'],g:['#3a3417','#ffd86b'],e:['#2e2440','#c8a8ff'],u:['#3d1a2a','#ff8fb1']};
+
+const S = [
+  {h:'平时：插件发请求，原生 HTTP 直接拿到页面',p:'插件只能调用宿主给的 host.fetch。授权同源的普通请求走原生 HTTP 客户端，多数时候站点直接回页面。',w:'先走最便宜的路：原生 HTTP 快、省电、不开浏览器。只有被拦了才升级。',src:'host.md · network.mode 默认 http',on:['plugin','http','site'],path:['plugin','http','site']},
+  {h:'撞墙：站点回了一张人机验证页',p:'防护层返回 403 或 503 的验证页，或带 cf-mitigated 挑战标记。客户端先判断这是不是真挑战，排除正常页里那段无感探测脚本带来的假阳性。',w:'识别要准：把正常页误判成挑战，会无端弹窗打扰用户；漏判则插件拿到一堆验证页 HTML 当数据。',src:'source-plugins.md 第九条 · is_http_challenge_response',on:['http','site','detect'],path:['plugin','http','site','detect'],bad:['site']},
+  {h:'升级：交给隔离的应用内 WebView 静默取页',p:'识别为挑战后，在隔离的 WebView 里重新打开这一页。很多时候浏览器环境本身就能通过，全程后台静默，用户无感。',w:'隔离是关键：每个源一个干净会话，导航每一跳仍要过网络策略和白名单，WebView 不是能随便上网的后门。',src:'browser_fetch.rs · 统一状态机',on:['detect','wv','site'],path:['detect','wv','site']},
+  {h:'还过不去：弹出卡片，让用户本人完成验证',p:'如果页面持续停在交互验证页超过宽限期，并且这次请求来自用户主动操作，就弹出应用内验证界面，由用户自己完成。一次交互预算九十秒，同一轮最多自动弹一次。',w:'人机协作而不是自动解题：文档写明绝不自动点击或绕过验证码。挑战还是由真人回答，客户端只负责把它好好呈现出来。',src:'source-plugins.md 第九条 · host.md 九十秒交互窗口',on:['wv','user'],path:['wv','user','wv']},
+  {h:'回写：通过后的 Cookie 和真实 UA 存进这个源自己的罐',p:'同源 Cookie 和学到的真实浏览器 UA 增量合并进该源的 cookies.json：文件权限六零零、原子写入、过滤掉临时挑战状态 Cookie，已有登录 Cookie 不被覆盖。',w:'按源加站点隔离，防止一个源的凭证串到另一个源；Cookie 原值不进日志、不回前端、不进分享链接。',src:'clearance.rs 文件头注释 · source-plugins.md 第十条',on:['wv','jar'],path:['wv','jar']},
+  {h:'复用：后面的请求自动带上它们，走回快路径',p:'之后同一个源、同一个站点的 host.fetch 会自动带上罐里的 Cookie 和 UA，又回到原生 HTTP 快路径。绝不发给发布域、一键检测或跨源重定向。',w:'这就是一次验证、多次复用。站在网站角度看，这正是防守要处理的点：验证证明的是某一刻某个浏览器像真人，凭证却能被后续请求复用。',src:'clearance::prepare_http_request',on:['jar','http','site'],path:['jar','http','site']},
+  {h:'防守方加码：严格 TLS 指纹校验',p:'如果站点校验 TLS 指纹，带着凭证的原生 HTTP 仍会被拦。客户端在内存里开十五分钟浏览器快路径租约，这段时间直接走 WebView；过检失败则冷却三十秒。',w:'对防守方的启示：把凭证和客户端指纹绑在一起，确实逼得对方只能用真浏览器，成本明显上升。冷却也说明客户端在主动限制自己的重试频率。',src:'clearance.rs · PREFER_BROWSER_TTL 十五分钟 · SOLVE_FAILURE_COOLDOWN 三十秒',on:['mem','http','wv'],path:['mem','http','site'],bad:['http']},
+  {h:'换代理：只剥掉 cf clearance，登录 Cookie 留着',p:'用户切换代理时，客户端清掉所有源里的 cf clearance 和内存里的路由、冷却状态，其余登录 Cookie 完整保留。退出登录则只清当前源。',w:'仓库没写原因。业界常见的解释是通行凭证通常和出口 IP 绑定，换了出口旧凭证多半作废；登录态和出口无关，没必要让用户重新登录。',src:'source-plugins.md 第十条 · proxy_set / api_logout',on:['jar','mem'],path:['mem','jar'],bad:[]},
+  {h:'TV 端：遥控器点不了验证，就从手机同步',p:'电视的方向键没法可靠操作网页验证，TV 端只静默取页，不弹交互窗口；需要验证时引导用户从已配对的手机或电脑，经加密局域网把站点 Cookie 同步过来。',w:'跨端一致不等于每端同一种交互：能力不足的端换一条路达成同样的结果，而不是悄悄少一个功能。',src:'platform-shells.md 第十二条',on:['tv','jar'],path:['tv','jar']}
+];
+
+const svg = $('svg');
+let cur = 0, t0 = performance.now(), timer = null, raf = 0;
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+function draw(now) {
+  const st = S[cur], on = new Set(st.on), bad = new Set(st.bad || []);
+  const hot = new Set();
+  for (let i = 0; i + 1 < st.path.length; i++) { hot.add(st.path[i] + '>' + st.path[i + 1]); hot.add(st.path[i + 1] + '>' + st.path[i]); }
+  let h = '<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill="#4c78a3"/></marker><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill="#ffd86b"/></marker></defs>';
+  h += '<rect x="22" y="12" width="490" height="420" rx="16" fill="none" stroke="#2b5b88" stroke-dasharray="6 6"/><text x="38" y="430" font-size="13" fill="#7fa6c8">客户端（每个源一个沙箱和一个罐）</text>';
+  for (const [a, b] of E) {
+    const A = N[a], B = N[b], k = hot.has(a + '>' + b);
+    const dx = B.x - A.x, dy = B.y - A.y, L = Math.hypot(dx, dy), f = Math.min(80 / Math.abs(dx || 1e-9), 30 / Math.abs(dy || 1e-9), 0.45);
+    h += `<line x1="${A.x + dx * f}" y1="${A.y + dy * f}" x2="${B.x - dx * f}" y2="${B.y - dy * f}" stroke="${k ? '#ffd86b' : '#33618e'}" stroke-width="${k ? 3 : 1.6}" marker-end="url(#${k ? 'ah' : 'a'})"/>`;
+  }
+  for (const id in N) {
+    const n = N[id], [fill, stroke] = KC[n.k], isOn = on.has(id), isBad = bad.has(id);
+    const op = isOn || isBad ? 1 : 0.4;
+    h += `<g opacity="${op}"><rect x="${n.x - 78}" y="${n.y - 27}" width="156" height="54" rx="12" fill="${isBad ? '#4a1626' : fill}" stroke="${isBad ? '#ff5c8a' : stroke}" stroke-width="${isOn || isBad ? 3 : 1.5}"/>`;
+    h += `<text x="${n.x}" y="${n.y + (n.s ? -2 : 6)}" text-anchor="middle" font-size="16" font-weight="700" fill="#f2f7fc">${esc(n.t)}</text>`;
+    if (n.s) h += `<text x="${n.x}" y="${n.y + 17}" text-anchor="middle" font-size="12" fill="#c6d8ea">${esc(n.s)}</text>`;
+    h += '</g>';
+  }
+  if (st.path.length > 1) {
+    const hop = 900, hops = st.path.length - 1, per = hops * hop + 500;
+    let u = reduce ? hops : (Math.max(0, now - t0) % per) / hop;
+    if (u > hops) u = hops;
+    const k = Math.min(Math.floor(u), hops - 1), f = u - k, e = f * f * (3 - 2 * f);
+    const A = N[st.path[k]], B = N[st.path[k + 1]];
+    const x = A.x + (B.x - A.x) * e, y = A.y + (B.y - A.y) * e;
+    const red = (st.bad || []).includes(st.path[st.path.length - 1]) && u >= hops - 0.02;
+    h += `<circle cx="${x}" cy="${y}" r="10" fill="${red ? '#ff5c8a' : '#ffd86b'}" stroke="#0a2540" stroke-width="3"/>`;
+  }
+  svg.innerHTML = h;
+  if (!reduce) raf = requestAnimationFrame(draw);
+}
+
+function show(i) {
+  cur = (i + S.length) % S.length; t0 = performance.now();
+  const st = S[cur];
+  $('stepno').textContent = `第 ${cur + 1} 步 / 共 ${S.length} 步`;
+  $('steph').textContent = st.h; $('stepp').textContent = st.p; $('stepw').textContent = st.w; $('steps').textContent = '出处：' + st.src;
+  for (const b of $('dots').children) b.setAttribute('aria-current', String(+b.dataset.i === cur));
+  try { localStorage.setItem('pj-step', cur); } catch (e) {}
+  if (reduce) draw(performance.now());
+}
+$('dots').innerHTML = S.map((s, i) => `<button data-i="${i}" aria-label="第 ${i + 1} 步">${i + 1}</button>`).join('');
+$('dots').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { stop(); show(+b.dataset.i); } });
+$('prev').onclick = () => { stop(); show(cur - 1); };
+$('next').onclick = () => { stop(); show(cur + 1); };
+function stop() { clearInterval(timer); timer = null; $('play').textContent = '自动播放'; }
+$('play').onclick = () => { if (timer) return stop(); $('play').textContent = '暂停'; timer = setInterval(() => show(cur + 1), 6500); };
+document.addEventListener('keydown', e => { if (e.target.closest('input')) return; if (e.key === 'ArrowRight') { stop(); show(cur + 1); } if (e.key === 'ArrowLeft') { stop(); show(cur - 1); } });
+let saved = 0; try { saved = +(localStorage.getItem('pj-step') || 0); } catch (e) {}
+show(saved || 0);
+if (!reduce) raf = requestAnimationFrame(draw);
+
+const D = [
+  {t:'被拦了怎么办', bad:'被拦就报错，让用户自己去浏览器里打开网站。', good:'被拦就自动改用内置浏览器取页。', great:'先原生 HTTP，识别真挑战后升级到隔离 WebView；排除假阳性；带凭证仍被拦时开十五分钟浏览器租约，失败冷却三十秒。'},
+  {t:'交互验证谁来做', bad:'写脚本自动点验证框，或者接打码服务。', good:'弹出网页让用户自己点。', great:'只在用户主动操作时弹统一的应用内验证界面，九十秒预算，一轮最多自动弹一次，保留原生验证控件，绝不自动点击或绕过。'},
+  {t:'凭证存哪里', bad:'全局一个 Cookie 罐，所有源共用。', good:'每个源一个罐。', great:'按源加站点隔离，文件六零零权限原子写入，临时挑战 Cookie 不落盘，原值不进日志、前端和分享链接，路由冷却态只在内存。'},
+  {t:'环境变了怎么办', bad:'什么都不清，旧凭证一直用到报错。', good:'换代理就清空全部 Cookie。', great:'换代理只剥 cf clearance 和内存冷却态，登录态保留；退出登录只清当前源；TV 端改走局域网同步。'}
+];
+$('decs').innerHTML = D.map(d => `<div class="dec"><h3>${esc(d.t)}</h3><div class="lv"><b class="bad">直觉</b><span>${esc(d.bad)}</span></div><div class="lv"><b class="good">改进</b><span>${esc(d.good)}</span></div><div class="lv"><b class="great">实际</b><span>${esc(d.great)}</span></div></div>`).join('');
+
+const A = [
+  {id:'bot', t:'普通脚本爬虫', s:'没有浏览器环境，批量直接请求'},
+  {id:'reuse', t:'复用凭证的第三方客户端', s:'真浏览器加真人过一次验证，之后复用，像本案例'},
+  {id:'ai', t:'前沿模型或电脑操作 agent', s:'能看图、能点按钮，可以批量过验证'}
+];
+const M = [
+  {t:'交互式挑战页', w:'挡住没有浏览器环境的脚本', c:'真人多等几秒；读屏和行动不便的用户最受影响', e:[3,1,1]},
+  {t:'通行凭证绑定出口 IP 和客户端指纹', w:'凭证拿走换个环境就失效，逼对方每次都用真浏览器', c:'换网络、换设备的真人要重新验证', e:[3,2,1]},
+  {t:'缩短凭证有效期', w:'复用窗口变短', c:'真人被打断得更频繁', e:[2,2,1]},
+  {t:'按账号、IP 和资源的速率限制', w:'限制单位时间能拿走多少', c:'校园网、公司网这类共用出口会被误伤', e:[3,2,2]},
+  {t:'会话行为异常检测', w:'只打接口不加载页面资源、节奏过于规律、路径异常', c:'要建模型、处理误报，需要持续人力', e:[2,3,2]},
+  {t:'媒体地址签名 + 短时令牌', w:'资源地址和会话绑定，拿到链接也很快过期', c:'CDN 缓存命中下降，实现和排错更复杂', e:[3,2,2]},
+  {t:'高价值内容放到登录和风控之后', w:'把匿名批量变成需要账号的行为，可以按账号追责和封禁', c:'注册门槛影响转化', e:[3,3,2]},
+  {t:'设备证明 / 隐私通行令牌', w:'让真实设备的平台替你担保，不用让真人做题', c:'只覆盖部分平台和浏览器，依赖第三方', e:[3,2,3]},
+  {t:'工作量证明', w:'每次请求要算一会儿，批量的成本线性上升', c:'低端手机耗电、变慢', e:[2,1,2]},
+  {t:'蜜罐资源和陷阱链接', w:'真人看不见、程序会去抓，一碰就标记', c:'要维护，还要给正规搜索引擎留白名单', e:[3,2,2]},
+  {t:'服务条款和法律手段', w:'对能找到主体的商业对手有威慑', c:'慢、贵，对匿名个人基本无效', e:[1,2,2]}
+];
+let atk = 1, picked = new Set([0, 1, 3]);
+try { const s = JSON.parse(localStorage.getItem('pj-def') || 'null'); if (s) { atk = s.a; picked = new Set(s.p); } } catch (e) {}
+$('atk').innerHTML = A.map((a, i) => `<button data-i="${i}"><b>${esc(a.t)}</b><br><span style="font-size:13px">${esc(a.s)}</span></button>`).join('');
+$('atk').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { atk = +b.dataset.i; renderDef(); } });
+function renderDef() {
+  for (const b of $('atk').children) b.setAttribute('aria-pressed', String(+b.dataset.i === atk));
+  const order = M.map((m, i) => i).sort((x, y) => M[y].e[atk] - M[x].e[atk]);
+  $('ms').innerHTML = order.map(i => { const m = M[i]; return `<div class="m"><input type="checkbox" id="m${i}" data-i="${i}" ${picked.has(i) ? 'checked' : ''}><label for="m${i}"><div class="t">${esc(m.t)}</div><div class="d">挡住：${esc(m.w)}</div><div class="d">代价：${esc(m.c)}</div></label><div class="eff">对这类对手<div class="bar"><i style="width:${m.e[atk] / 3 * 100}%"></i></div>${['', '弱', '中', '强'][m.e[atk]]}</div></div>`; }).join('');
+  let left = 1; for (const i of picked) left *= 1 - M[i].e[atk] * 0.22;
+  const cost = Math.round((1 - left) * 100);
+  $('costT').textContent = `已选 ${picked.size} 招，对「${A[atk].t}」的综合拦截强度约 ${cost} 分（满分一百）`;
+  $('costM').style.width = cost + '%';
+  const weak = M.map((m, i) => i).filter(i => !picked.has(i) && M[i].e[atk] === 3).map(i => M[i].t);
+  $('costN').textContent = weak.length ? '对这类对手还没用上的强招：' + weak.join('、') : '对这类对手的强招都已经用上，接下来该算误伤和成本了。';
+  try { localStorage.setItem('pj-def', JSON.stringify({a: atk, p: [...picked]})); } catch (e) {}
+}
+$('ms').addEventListener('change', e => { const i = +e.target.dataset.i; if (e.target.checked) picked.add(i); else picked.delete(i); renderDef(); });
+renderDef();
+
+const Q = [
+  {q:'面试官：你是网站的风控负责人，发现有第三方客户端在复用通行凭证，你怎么设计防护？',a:'我会先承认一点：人机验证只能证明某一刻某个浏览器环境像真人，凭证本身是可以被复用的。\n所以我不会只把题目做难，而是分三层：\n第一层，把凭证和出口 IP、客户端指纹绑定，缩短有效期，让凭证离开那个环境就失效。\n第二层，高价值资源做服务端授权：媒体地址签名加短时令牌，绑定会话，按账号和资源限速。\n第三层，看长期行为：只打接口不加载页面、节奏异常、单账号拿走的资源量，把可疑会话降级而不是直接封。\n每一层我都会同时盯误伤：共用出口的校园网、读屏用户、换网络的移动用户。'},
+  {q:'追问：如果对方用最先进的多模态模型来批量过验证呢？',a:'那单次验证基本就不可信了，防守重心要从「题难不难」转到「成本和信号」。\n一是让真实设备替我担保，比如隐私通行令牌这类设备证明；二是让批量变贵，比如工作量证明和按资源计价的配额；三是把判断放到长期行为和账号经济成本上。\n这些手段都有代价，所以我会分级：普通浏览只做轻量信号，下载和批量接口才上重的。'},
+  {q:'如果问你这个客户端本身的设计亮点？',a:'它没有去自动解验证码，而是做了人机协作：先走原生 HTTP，被拦后升级到隔离 WebView，过不去才在用户主动操作时弹卡片让本人完成，一轮最多一次、九十秒预算。\n凭证按源加站点隔离、原子写盘、不进日志；带凭证还被拦就开十五分钟浏览器租约，失败冷却三十秒；换代理只剥 cf clearance。\n本质上是把一个不可靠的外部依赖，包进了有状态、有退避、有隔离的状态机里。'}
+];
+$('qas').innerHTML = Q.map((x, i) => `<div class="qa"><div class="q">${esc(x.q)}</div><div class="a" id="qa${i}">${esc(x.a)}</div><button class="copy" data-i="${i}">复制回答</button></div>`).join('');
+$('qas').addEventListener('click', async e => { const b = e.target.closest('.copy'); if (!b) return; try { await navigator.clipboard.writeText(Q[+b.dataset.i].a); b.textContent = '已复制'; } catch (err) { b.textContent = '复制不了，请手动选中'; } setTimeout(() => b.textContent = '复制回答', 1800); });
+
+function pickCase(n) {
+  $('case1').hidden = n !== 1; $('case2').hidden = n !== 2;
+  $('c1').setAttribute('aria-pressed', String(n === 1)); $('c2').setAttribute('aria-pressed', String(n === 2));
+  history.replaceState(null, '', n === 2 ? '#case-2' : '#case-1');
+}
+$('c1').onclick = () => pickCase(1); $('c2').onclick = () => pickCase(2);
+pickCase(location.hash === '#case-2' ? 2 : 1);
+addEventListener('hashchange', () => pickCase(location.hash === '#case-2' ? 2 : 1));
+}
+</script>
+</body>
+</html>
